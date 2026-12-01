@@ -1,25 +1,39 @@
 import { defineConfig } from '@playwright/test'
+import { fixtureName } from './fixtures'
 
 /**
  * Full-stack e2e: real PocketBase, the demo app and Caddy, all started from
  * `scripts/stack.sh` (native binaries, no Docker).
  *
- * Two topologies, one suite. C11N_FIXTURE selects the upstream the proxy sits
- * in front of, and the specs that only make sense for one of them skip
- * themselves:
- *   vite  demo-vue served by the vite dev server on :15173 (HMR, today's dev)
- *   go    the built demo-vue served by examples/demo-go-server on :15174
- *         (the production topology from ADR 0001)
+ * Three topologies, one suite. C11N_FIXTURE selects the upstream the proxy sits
+ * in front of:
+ *   vite       demo-vue served by the vite dev server on :15173 (HMR, today's dev)
+ *   go         the built demo-vue served by examples/demo-go-server on :15174
+ *              (the production topology from ADR 0001)
+ *   realworld  the Phase 4 target, mutoe/vue3-realworld-example-app @ the pin,
+ *              via its own vite dev on :15175 (ADR 0009). Only
+ *              specs/upstream-compat.spec.ts runs; the demo specs assert on
+ *              demo-vue's DOM and would fail on their first locator.
  *
- * The two runs are separate invocations (`npm run e2e:vite`, `npm run e2e:go`)
- * because each needs its own fresh stack: globalSetup wipes PocketBase's data
- * and brings the stack up for the fixture in the environment.
+ * Selection for the realworld run is a `testMatch`, not a dozen `test.skip`s:
+ * the demo specs are not selected at all there. The reverse direction (the
+ * compat spec under a demo fixture) is a describe-level skip inside the spec,
+ * matching topology.spec.ts's existing pattern.
+ *
+ * Each run is a separate invocation (`npm run e2e:vite`, `e2e:go`,
+ * `e2e:realworld`) because each needs its own fresh stack: globalSetup wipes
+ * PocketBase's data and brings the stack up for the fixture in the environment.
  *
  * One shared stack and one worker: PocketBase keeps a single SQLite file and
  * the specs assert on global row sets, so parallel workers would race each
  * other's fixtures.
  */
-const fixture = process.env.C11N_FIXTURE ?? (process.env.C11N_E2E_EXTERNAL === '1' ? 'go' : 'vite')
+const fixture = fixtureName()
+
+// testMatch patterns are matched against each spec's ABSOLUTE path and get a
+// `**/` prefix when they lack one, so a bare 'upstream-compat.spec.ts' matches
+// that file under testDir without repeating './specs/'.
+const testMatch = fixture === 'realworld' ? ['upstream-compat.spec.ts'] : ['**/*.spec.ts']
 
 // In external mode the origin is whatever the operator points at (normally a
 // port-forward of the cluster's Service). The default is the native stack.
@@ -27,6 +41,7 @@ const baseURL = (process.env.C11N_E2E_BASE_URL ?? 'http://127.0.0.1:18080').repl
 
 export default defineConfig({
   testDir: './specs',
+  testMatch,
   globalSetup: './global-setup.ts',
   globalTeardown: './global-teardown.ts',
   // Whole-suite ceiling. `up` alone can take ~20 s on a cold cache (plus the
@@ -47,7 +62,11 @@ export default defineConfig({
     baseURL,
     actionTimeout: 10_000,
     navigationTimeout: 15_000,
-    trace: 'retain-on-failure',
+    // Traces for the realworld fixture are off: this run is a compatibility
+    // probe whose every failing check states its own evidence, and the pinned
+    // app's artifacts are not this repo's to keep. CI uploads the stack logs
+    // for it (task 4.4), never a trace.
+    trace: fixture === 'realworld' ? 'off' : 'retain-on-failure',
     viewport: { width: 1280, height: 720 },
   },
 })

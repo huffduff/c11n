@@ -6,11 +6,16 @@
 #   upstream   :15173  (C11N_FIXTURE=vite, the default: demo-vue via vite dev)
 #              :15174  (C11N_FIXTURE=go: the built demo-vue served by
 #                       examples/demo-go-server, the production topology)
+#              :15175  (C11N_FIXTURE=realworld: the Phase 4 target,
+#                       mutoe/vue3-realworld-example-app @ REALWORLD_REF via
+#                       vite dev, from an unmodified checkout)
 #   caddy      :18080  (deploy/Caddyfile via C11N_* env overrides)
 #
-# The two fixtures exist because the dogfood app is served by Vite in dev and
+# The demo fixtures exist because the dogfood app is served by Vite in dev and
 # by a Go backend in production (ADR 0001). The proxy has to be proven in front
-# of both, so the same suite runs twice, once per fixture, with a fresh stack.
+# of both, so the same generic suite runs twice, once per demo fixture. The
+# realworld fixture runs the compatibility probe against a third-party app
+# (ADR 0009) and never the demo specs.
 #
 # Binaries resolve through scripts/tools-lib.sh: $CADDY_BIN / $POCKETBASE_BIN
 # when set, else .tools/ (run scripts/fetch-tools.sh first).
@@ -19,6 +24,7 @@
 #   <svc>.log      service stdout/stderr
 #   <svc>.pid      PID of the service's process group leader (setsid)
 #   creds.json     superuser credentials + base URLs for the e2e suite
+#   realworld.json the realworld checkout path + API origin (that fixture only)
 #
 # `down` kills only what our pidfiles point at, by process group. It never
 # uses pkill/pgrep patterns: a `pkill -f` pattern matches the shell running it
@@ -36,21 +42,35 @@ PB_PORT=18090
 DEMO_PORT=15173
 # Keep in sync with GO_PORT in e2e/fixtures.ts (specs cannot read this file).
 GO_PORT=15174
+# Keep in sync with REALWORLD_PORT in e2e/fixtures.ts.
+REALWORLD_PORT=15175
 CADDY_PORT=18080
 FIXTURE="${C11N_FIXTURE:-vite}"
 case "$FIXTURE" in
-vite | go) ;;
+vite | go | realworld) ;;
 *)
-	printf "error: C11N_FIXTURE must be 'vite' or 'go' (got '%s')\n" "$FIXTURE" >&2
+	printf "error: C11N_FIXTURE must be 'vite', 'go' or 'realworld' (got '%s')\n" "$FIXTURE" >&2
 	exit 1
 	;;
 esac
+# The pinned upstream (realworld) lives with the other pins.
+# shellcheck source=scripts/tools.env
+. "$SCRIPT_DIR/tools.env"
 # The port Caddy proxies to, and the port preflight must guard.
-if [ "$FIXTURE" = go ]; then
+case "$FIXTURE" in
+go)
 	UPSTREAM_PORT="$GO_PORT"
-else
+	;;
+realworld)
+	UPSTREAM_PORT="$REALWORLD_PORT"
+	;;
+*)
 	UPSTREAM_PORT="$DEMO_PORT"
-fi
+	;;
+esac
+# The upstream origin. Every fixture here is plain http: the realworld app's
+# vite dev server speaks http on 127.0.0.1 (ADR 0009).
+UPSTREAM_URL="http://127.0.0.1:$UPSTREAM_PORT"
 # The demo vite is the workspace's hoisted install: never `npx vite`, which
 # would silently download an unpinned copy when node_modules is missing.
 DEMO_DIR="$REPO_ROOT/examples/demo-vue"
@@ -104,7 +124,10 @@ service_markers() {
 	case "$1" in
 	pocketbase) printf '%s\n' 'pocketbase serve' ;;
 	caddy) printf '%s\n' 'caddy run' ;;
-	demo) printf '%s\n' "--port $DEMO_PORT" "$GO_BIN --addr 127.0.0.1:$GO_PORT" ;;
+	demo)
+		printf '%s\n' "--port $DEMO_PORT" "--port $REALWORLD_PORT" \
+			"$GO_BIN --addr 127.0.0.1:$GO_PORT"
+		;;
 	*) return 1 ;;
 	esac
 }
@@ -149,16 +172,17 @@ port_in_use() {
 # foreign listener would otherwise answer the health checks while our own
 # process died ("port in use"), and caddy would happily proxy it.
 #
-# Both fixture ports are checked whichever fixture was selected: switching
-# C11N_FIXTURE between runs is normal, and a stack left behind by the other
-# fixture still owns its upstream port.
+# Both demo fixture ports and the realworld upstream port are checked whichever
+# fixture was selected: switching C11N_FIXTURE between runs is normal, and a
+# stack left behind by another fixture still owns its upstream port.
 preflight_ports() {
 	local port name busy=""
-	for port in "$PB_PORT" "$DEMO_PORT" "$GO_PORT" "$CADDY_PORT"; do
+	for port in "$PB_PORT" "$DEMO_PORT" "$GO_PORT" "$REALWORLD_PORT" "$CADDY_PORT"; do
 		case "$port" in
 		"$PB_PORT") name=pocketbase ;;
 		"$DEMO_PORT") name="demo upstream (vite fixture)" ;;
 		"$GO_PORT") name="demo upstream (go fixture)" ;;
+		"$REALWORLD_PORT") name="realworld upstream (realworld fixture)" ;;
 		*) name=caddy ;;
 		esac
 		if port_in_use "$port"; then
@@ -168,7 +192,7 @@ preflight_ports() {
 	done
 	if [ -n "$busy" ]; then
 		log "refusing to start: those ports belong to a process that is not this stack"
-		log "  inspect the owner with: ss -ltnp | grep -E ':($PB_PORT|$DEMO_PORT|$GO_PORT|$CADDY_PORT)\\b'"
+		log "  inspect the owner with: ss -ltnp | grep -E ':($PB_PORT|$DEMO_PORT|$GO_PORT|$REALWORLD_PORT|$CADDY_PORT)\\b'"
 		log "  or stop a previous stack with: scripts/stack.sh down"
 		exit 1
 	fi
@@ -302,6 +326,253 @@ build_go_fixture() {
 	fi
 }
 
+# ---- realworld fixture (ADR 0009) -------------------------------------------
+# The Phase 4 target is a PUBLIC app that must run at a pinned commit from an
+# UNMODIFIED checkout, because "the probe passed" has to mean "this commit
+# passed". Two ways to get one:
+#   - C11N_REALWORLD_DIR set: use that checkout, but only if HEAD is exactly
+#     REALWORLD_REF and its TRACKED files are clean.
+#   - otherwise: a shallow clone of REALWORLD_REF into $STATE_DIR, reused by a
+#     later run only after the same checks.
+# A different commit or a dirty tree is refused; C11N_REALWORLD_ALLOW_DIRTY=1
+# is the explicit opt-out for someone testing a local change (it warns loudly:
+# a pass is then not evidence about the pin). Untracked files are ignored —
+# node_modules is the only thing an install writes there, and it is gitignored.
+#
+# `pnpm install --frozen-lockfile` runs the checkout's own `prepare` script
+# (simple-git-hooks), which would write .git/hooks and so MODIFY the checkout.
+# SKIP_INSTALL_SIMPLE_GIT_HOOKS=1 is simple-git-hooks' documented switch for
+# that, and the install is followed by a check that no non-sample hook exists,
+# so a future version of that package that ignores the switch fails loudly here
+# instead of silently dirtying the pin. No tracked file is written: the install
+# stamp lives in $STATE_DIR, not in the checkout.
+
+realworld_dir() { printf '%s' "${C11N_REALWORLD_DIR:-$STATE_DIR/vue3-realworld-example-app}"; }
+
+# realworld_node_version: the node the checkout's vite runs on.
+#
+# The checkout has no .tool-versions of its own, and its engines allow
+# node >= 20. Running it on c11n's pinned node (the one this suite already
+# uses) is what keeps a run reproducible on a box whose global node is
+# something else: ASDF_NODEJS_VERSION overrides the per-directory resolution
+# for asdf's nodejs plugin, and is harmless where asdf is not installed.
+realworld_node_version() {
+	local v="${C11N_REALWORLD_NODE_VERSION:-}"
+	if [ -z "$v" ]; then
+		v="$(awk '$1 == "nodejs" { print $2; exit }' "$REPO_ROOT/.tool-versions" 2>/dev/null || true)"
+	fi
+	[ -n "$v" ] || die "could not determine a node version for the realworld fixture (set C11N_REALWORLD_NODE_VERSION)"
+	printf '%s' "$v"
+}
+
+# realworld_tracked_changes <dir>: porcelain for TRACKED files only.
+#
+# The one definition of "the tree the probe sees is the pinned tree": the
+# env-dir branch, the managed-clone branch and the post-install re-check all go
+# through it, so they cannot drift apart.
+realworld_tracked_changes() {
+	git -C "$1" status --porcelain --untracked-files=no 2>/dev/null || true
+}
+
+# realworld_check_tracked_clean <dir> <label>...
+# <label> is how the caller names the checkout to the operator ("C11N_REALWORLD_DIR=<dir>"
+# or "realworld checkout at <dir>"), so the fix-it advice points at the right knob.
+realworld_check_tracked_clean() {
+	local dir="$1" label="$2" dirty
+	dirty="$(realworld_tracked_changes "$dir")"
+	[ -n "$dirty" ] || return 0
+	if [ "${C11N_REALWORLD_ALLOW_DIRTY:-0}" = 1 ]; then
+		log "WARNING: $label has uncommitted changes to tracked files; a pass is NOT evidence about the pin (C11N_REALWORLD_ALLOW_DIRTY=1):"
+		printf '%s\n' "$dirty" | sed 's/^/  /' >&2
+		return 0
+	fi
+	die "$label has uncommitted changes to tracked files:
+$(printf '%s\n' "$dirty" | sed 's/^/  /')
+The probe must run against a clean checkout of REALWORLD_REF. Commit or stash them (untracked files such as node_modules are fine), or set C11N_REALWORLD_ALLOW_DIRTY=1 to run against that tree anyway (a pass is then not evidence about the pin)."
+}
+
+# realworld_check_no_hooks <dir>: the install must not have written .git/hooks.
+# The checkout is unmodified apart from gitignored node_modules; a hook is not
+# tracked, so `git status` would never show it, and the next `git commit` in
+# that tree would run it.
+realworld_check_no_hooks() {
+	local dir="$1" stray
+	stray="$(find "$dir/.git/hooks" -maxdepth 1 -type f ! -name '*.sample' 2>/dev/null || true)"
+	[ -z "$stray" ] && return 0
+	die "the dependency install wrote git hooks into $dir/.git/hooks:
+$(printf '%s\n' "$stray" | sed 's/^/  /')
+The checkout must stay unmodified apart from node_modules. Delete those hooks and investigate why SKIP_INSTALL_SIMPLE_GIT_HOOKS=1 was not honoured."
+}
+
+ensure_realworld_checkout() {
+	local dir url head reused=0
+	: "${REALWORLD_REPO:?REALWORLD_REPO is not set in scripts/tools.env}"
+	: "${REALWORLD_REF:?REALWORLD_REF is not set in scripts/tools.env}"
+	dir="$(realworld_dir)"
+
+	if [ -n "${C11N_REALWORLD_DIR:-}" ]; then
+		[ -d "$dir/.git" ] || die "C11N_REALWORLD_DIR=$dir is not a git checkout"
+		head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+		if [ "$head" != "$REALWORLD_REF" ]; then
+			if [ "${C11N_REALWORLD_ALLOW_DIRTY:-0}" = 1 ]; then
+				log "WARNING: realworld checkout HEAD ${head:0:12} != REALWORLD_REF ${REALWORLD_REF:0:12}; a pass is NOT evidence about the pin (C11N_REALWORLD_ALLOW_DIRTY=1)"
+			else
+				die "C11N_REALWORLD_DIR=$dir is at ${head:0:12} (${head:-no HEAD}), but REALWORLD_REF is ${REALWORLD_REF:0:12}. Check out the pin (git -C $dir fetch origin $REALWORLD_REF && git -C $dir checkout --detach $REALWORLD_REF), or set C11N_REALWORLD_ALLOW_DIRTY=1 to run against that tree anyway (a pass is then not evidence about the pin)."
+			fi
+		fi
+		realworld_check_tracked_clean "$dir" "C11N_REALWORLD_DIR=$dir"
+		log "realworld: using C11N_REALWORLD_DIR=$dir @ ${head:0:12}"
+		return 0
+	fi
+
+	url="https://github.com/${REALWORLD_REPO}.git"
+	if [ -d "$dir/.git" ] && git -C "$dir" rev-parse --verify -q "$REALWORLD_REF^{commit}" >/dev/null; then
+		reused=1
+	else
+		log "realworld: cloning $REALWORLD_REPO @ ${REALWORLD_REF:0:12} into $dir"
+		rm -rf "$dir"
+		mkdir -p "$dir"
+		git -C "$dir" init -q
+		git -C "$dir" remote add origin "$url"
+		# The repo is public, so no credential is involved anywhere here. One
+		# commit deep, no tags: the clone is only ever the pin.
+		if ! git -C "$dir" fetch -q --depth 1 --no-tags "$url" "$REALWORLD_REF" \
+			>>"$(log_file realworld-checkout)" 2>&1; then
+			log "---- $(log_file realworld-checkout) (tail) ----"
+			tail -n 20 "$(log_file realworld-checkout)" >&2 || true
+			die "git fetch of $REALWORLD_REPO@$REALWORLD_REF failed (network, or the pin no longer exists upstream)"
+		fi
+		if ! git -C "$dir" checkout -q --detach "$REALWORLD_REF" >>"$(log_file realworld-checkout)" 2>&1; then
+			die "checking out $REALWORLD_REF in $dir failed (see $(log_file realworld-checkout))"
+		fi
+	fi
+	head="$(git -C "$dir" rev-parse HEAD)"
+	[ "$head" = "$REALWORLD_REF" ] ||
+		die "realworld checkout at $dir is at $head, expected $REALWORLD_REF"
+	# The reuse path is a checkout a previous run (or a person) left behind, so
+	# it gets the same rule as a caller-supplied tree.
+	realworld_check_tracked_clean "$dir" "realworld checkout at $dir"
+	# Logged only now that HEAD is verified and the tree is clean: a "reusing"
+	# line printed before the check would be a claim the run had not tested yet.
+	if [ "$reused" = 1 ]; then
+		log "realworld: reusing $dir @ ${head:0:12}"
+	else
+		log "realworld: checked out ${head:0:12} in $dir"
+	fi
+}
+
+# realworld_pnpm: the pinned pnpm through corepack, never a global install.
+# The checkout pins the same version in `packageManager`, and a mismatch is
+# refused: the lockfile's shape depends on the major, so "close enough" is not.
+realworld_pnpm_version() {
+	local dir="$1" declared
+	declared="$(sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([^"]*\)".*/\1/p' "$dir/package.json")"
+	[ -n "$declared" ] ||
+		die "the realworld checkout at $dir declares no pnpm packageManager; this fixture only runs an app pinned to a pnpm version"
+	[ "$declared" = "$REALWORLD_PNPM" ] ||
+		die "the realworld checkout pins pnpm@$declared but scripts/tools.env says REALWORLD_PNPM=$REALWORLD_PNPM. Bump the pin in the same commit as REALWORLD_REF."
+	printf '%s' "$declared"
+}
+
+# realworld_install_deps: install only when the manifests changed, from the
+# checkout's frozen lockfile.
+#
+# The stamp is `<dir> <sha256 of package.json + pnpm-workspace.yaml +
+# pnpm-lock.yaml>` in $STATE_DIR, NOT in the checkout: a stamp inside the tree
+# would itself be a modification, and pnpm already writes node_modules there
+# (gitignored).
+realworld_install_deps() {
+	local dir stamp want log_path pnpm_version node_version
+	dir="$(realworld_dir)"
+	stamp="$STATE_DIR/realworld-pnpm-install.stamp"
+	[ -f "$dir/package.json" ] ||
+		die "the realworld checkout at $dir has no package.json"
+	for f in pnpm-lock.yaml pnpm-workspace.yaml; do
+		[ -f "$dir/$f" ] ||
+			die "the realworld checkout at $dir has no $f; the fixture installs only from the pinned, frozen lockfile"
+	done
+	pnpm_version="$(realworld_pnpm_version "$dir")"
+	node_version="$(realworld_node_version)"
+	want="$dir $(cat "$dir/package.json" "$dir/pnpm-workspace.yaml" "$dir/pnpm-lock.yaml" | sha256sum | cut -d' ' -f1)"
+	if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ] && [ -x "$dir/node_modules/.bin/vite" ]; then
+		log "realworld: node_modules matches the manifests (skipping install)"
+	else
+		command -v corepack >/dev/null 2>&1 ||
+			die "corepack is required for C11N_FIXTURE=realworld (it ships with node; this stack pins node $(grep '^nodejs' "$REPO_ROOT/.tool-versions" 2>/dev/null | awk '{print $2}'))"
+		log_path="$(log_file realworld-install)"
+		log "realworld: pnpm@$pnpm_version install --frozen-lockfile in $dir (node $node_version)"
+		if ! (cd "$dir" &&
+			ASDF_NODEJS_VERSION="$node_version" \
+				SKIP_INSTALL_SIMPLE_GIT_HOOKS=1 \
+				COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+				corepack "pnpm@$pnpm_version" install --frozen-lockfile) >>"$log_path" 2>&1; then
+			log "---- $log_path (tail) ----"
+			tail -n 40 "$log_path" >&2 || true
+			die "pnpm install --frozen-lockfile in $dir failed"
+		fi
+		printf '%s\n' "$want" >"$stamp"
+	fi
+	# Both checks are about the checkout, not about whether we installed this
+	# time: a tree left dirty or hook-y by an earlier run must fail just the same.
+	realworld_check_no_hooks "$dir"
+	realworld_check_tracked_clean "$dir" "realworld checkout at $dir (after pnpm install)"
+}
+
+# realworld_api_host <dir>: the origin the app's own bundle calls, i.e. what the
+# browser mocks in e2e/specs/upstream-compat.spec.ts must intercept. Read from
+# the checkout's .env (Vite loads it in dev) and handed to the specs through
+# $STATE_DIR/realworld.json, so the mocks can never target a different host
+# than the one the app resolves.
+realworld_api_host() {
+	local dir="$1" host
+	[ -f "$dir/.env" ] ||
+		die "the realworld checkout at $dir has no .env; VITE_API_HOST is what decides the API origin, and the probe's mocks must target it"
+	host="$(sed -n 's/^[[:space:]]*VITE_API_HOST[[:space:]]*=[[:space:]]*//p' "$dir/.env" | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+	host="${host%\"}"
+	host="${host#\"}"
+	host="${host%\'}"
+	host="${host#\'}"
+	[ -n "$host" ] || die "no VITE_API_HOST set in $dir/.env"
+	printf '%s' "${host%/}"
+}
+
+# write_realworld_env: $STATE_DIR/realworld.json, the fixture's facts the specs
+# cannot derive (the checkout path and the mocked API origin).
+write_realworld_env() {
+	local dir api
+	dir="$(realworld_dir)"
+	api="$(realworld_api_host "$dir")"
+	case "$dir$api" in
+	*\"* | *\\*)
+		die "the realworld checkout path or API host contains a quote or backslash ($dir, $api); refusing to write $STATE_DIR/realworld.json"
+		;;
+	esac
+	printf '{"dir":"%s","apiHost":"%s"}\n' "$dir" "$api" >"$STATE_DIR/realworld.json"
+}
+
+# start_realworld_upstream: the checkout's own vite on 127.0.0.1:$REALWORLD_PORT,
+# plain http, --strictPort (the port is ours; a silent fallback would let the
+# proxy talk to something else).
+#
+# The binary is node_modules/.bin/vite from the frozen install, never `npx
+# vite` (which downloads an unpinned copy when the install is missing) and never
+# `pnpm dev` (its `--port 4173` default and an extra process between the group
+# leader and vite would both hide the real server from `down`). `env` execs, so
+# the session leader IS vite.
+start_realworld_upstream() {
+	local dir vite_bin node_version
+	dir="$(realworld_dir)"
+	vite_bin="$dir/node_modules/.bin/vite"
+	[ -x "$vite_bin" ] || die "$vite_bin is missing after the dependency install"
+	node_version="$(realworld_node_version)"
+	(
+		cd "$dir"
+		start_service demo env \
+			ASDF_NODEJS_VERSION="$node_version" \
+			"$vite_bin" --host 127.0.0.1 --port "$REALWORLD_PORT" --strictPort
+	)
+}
+
 cmd_up() {
 	local svc pid pw pb caddy running
 	running="$(running_services | tr '\n' ' ')"
@@ -326,18 +597,26 @@ cmd_up() {
 		;;
 	esac
 
-	[ -x "$VITE_BIN" ] ||
-		die "$VITE_BIN is missing; run 'npm ci' at the repo root (the demo must not fetch its own vite)"
+	if [ "$FIXTURE" != realworld ]; then
+		[ -x "$VITE_BIN" ] ||
+			die "$VITE_BIN is missing; run 'npm ci' at the repo root (the demo must not fetch its own vite)"
+	fi
 
 	[ -f "$REPO_ROOT/packages/overlay/dist/overlay.js" ] ||
 		die "packages/overlay/dist/overlay.js is missing; run 'npm run build' at the repo root"
 
-	# Fail fast: the go fixture's build is the slowest and most failure-prone
-	# step of `up`, so it runs before anything is started (and before the EXIT
-	# trap can have a service to clean up).
+	# Fail fast: the go fixture's build and the realworld checkout + frozen
+	# install are the slowest and most failure-prone steps of `up`, so they run
+	# before anything is started (and before the EXIT trap can have something to
+	# clean up).
 	if [ "$FIXTURE" = go ]; then
 		mkdir -p "$STATE_DIR"
 		build_go_fixture
+	elif [ "$FIXTURE" = realworld ]; then
+		mkdir -p "$STATE_DIR"
+		ensure_realworld_checkout
+		realworld_install_deps
+		write_realworld_env
 	fi
 
 	C11N_UP_OK=0
@@ -403,20 +682,22 @@ cmd_up() {
 		start_service demo "$GO_BIN" \
 			--addr "127.0.0.1:$GO_PORT" \
 			--dir "$DEMO_DIR/dist"
+	elif [ "$FIXTURE" = realworld ]; then
+		start_realworld_upstream
 	else
 		(
 			cd "$DEMO_DIR"
 			start_service demo "$VITE_BIN" --host 127.0.0.1 --port "$DEMO_PORT" --strictPort
 		)
 	fi
-	wait_for demo "http://127.0.0.1:$UPSTREAM_PORT/"
+	wait_for demo "$UPSTREAM_URL/"
 
 	(
 		export C11N_LISTEN=":$CADDY_PORT"
 		export C11N_PB_ADDR="127.0.0.1:$PB_PORT"
 		export C11N_OVERLAY_DIR="$REPO_ROOT/packages/overlay/dist"
 		export C11N_SIGNIN_DIR="$REPO_ROOT/packages/signin"
-		export C11N_UPSTREAM="http://127.0.0.1:$UPSTREAM_PORT"
+		export C11N_UPSTREAM="$UPSTREAM_URL"
 		# Always "verify": the upstream is plain http (see the guard in up), and
 		# an empty value would make Caddy read it as set.
 		export C11N_UPSTREAM_TLS="verify"
@@ -433,8 +714,11 @@ cmd_up() {
 
 	log "caddy:      http://127.0.0.1:$CADDY_PORT (overlay + proxied PocketBase)"
 	log "pocketbase: http://127.0.0.1:$PB_PORT (admin: /_/)"
-	log "upstream:   http://127.0.0.1:$UPSTREAM_PORT ($FIXTURE fixture)"
+	log "upstream:   $UPSTREAM_URL ($FIXTURE fixture)"
 	log "credentials: $STATE_DIR/creds.json (superuser $ADMIN_EMAIL)"
+	if [ "$FIXTURE" = realworld ]; then
+		log "realworld:  $(realworld_dir) @ ${REALWORLD_REF:0:12} (specs read $STATE_DIR/realworld.json)"
+	fi
 	C11N_UP_OK=1
 	trap - EXIT
 	log "stack is up"

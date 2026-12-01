@@ -11,29 +11,63 @@ from `scripts/stack.sh` (native binaries, no Docker). `global-setup.ts` wipes
 # 1. once per checkout: pinned tools (PocketBase download + Caddy build)
 scripts/fetch-tools.sh
 
-# 2. the suite against both fixtures (builds the overlay first)
+# 2. the demo suite against both topologies (builds the overlay first)
 npm run e2e
 
 # or one fixture at a time
 npm run e2e:vite
 npm run e2e:go
+npm run e2e:realworld
 ```
 
-## Two fixtures, one suite
+## Fixtures, one suite
 
 The dogfood app is served by Vite in dev and by a Go backend in production
-(ADR 0001), so the same suite runs against both topologies, each with its own
-fresh stack:
+(ADR 0001), so the same generic suite runs against both of those topologies,
+each with its own fresh stack. The third fixture is Phase 4's third-party
+target (ADR 0009) and runs only the compatibility probe:
 
-| `C11N_FIXTURE` | upstream | port |
-| --- | --- | --- |
-| `vite` (default) | `examples/demo-vue` via the vite dev server (HMR) | 15173 |
-| `go` | the built `examples/demo-vue/dist` via `examples/demo-go-server` | 15174 |
+| `C11N_FIXTURE` | upstream | port | specs |
+| --- | --- | --- | --- |
+| `vite` (default) | `examples/demo-vue` via the vite dev server (HMR) | 15173 | all except `upstream-compat.spec.ts` |
+| `go` | the built `examples/demo-vue/dist` via `examples/demo-go-server` | 15174 | all except `upstream-compat.spec.ts` |
+| `realworld` | `mutoe/vue3-realworld-example-app` @ the pin, its own vite dev | 15175 | `upstream-compat.spec.ts` only |
 
 `stack.sh` builds the SPA and the Go binary into `.stack/` for the `go`
 fixture. Upstreams are otherwise interchangeable: Caddy's config is identical,
 and `specs/topology.spec.ts` holds the specs that only make sense for one side
-(each skips on the other). CI runs the matrix over both fixtures.
+(each skips on the other).
+
+## The realworld fixture (Phase 4)
+
+`C11N_FIXTURE=realworld` reviews the pinned `mutoe/vue3-realworld-example-app`
+in its own Vite dev server. `scripts/tools.env` pins `REALWORLD_REPO`,
+`REALWORLD_REF` (a full commit sha) and `REALWORLD_PNPM`; the app's API is
+mocked in the browser by the probe from the checkout's own
+`playwright/fixtures/*.json`, so nothing here calls the live demo API.
+
+The checkout is used **read-only, at the pin**:
+
+- `C11N_REALWORLD_DIR=/path/to/checkout` uses that tree, but only at
+  `REALWORLD_REF` with no changes to tracked files. (CI passes a checkout this
+  way; a local run does not need to.)
+- otherwise `stack.sh` shallow-clones the pin into
+  `.stack/vue3-realworld-example-app`, and reuses a previous clone only after
+  the same HEAD + clean-tracked-files check.
+- `C11N_REALWORLD_ALLOW_DIRTY=1` downgrades those refusals to a loud warning,
+  for someone deliberately probing a local change — a pass is then not evidence
+  about the pin.
+- dependencies come from `pnpm install --frozen-lockfile` at the pinned pnpm
+  version through corepack. The install runs the app's own `prepare` script
+  (simple-git-hooks), so it runs with `SKIP_INSTALL_SIMPLE_GIT_HOOKS=1`, and a
+  check afterwards refuses to continue if any non-sample hook appeared in
+  `.git/hooks`. The install stamp (manifests + lockfile hash) lives in `.stack`,
+  never in the checkout; `node_modules` is the only thing written there.
+
+`.stack/realworld.json` records the checkout path and the API origin the app's
+own `.env` resolves, which is what the probe's mocks target. Both fixture ports
+are preflighted like the others, and the upstream is plain http (as the app's
+dev server is), so `C11N_UPSTREAM_TLS` stays `verify`.
 
 `fetch-tools.sh` builds Caddy with xcaddy (needs `go`, pinned in
 `.tool-versions`; `asdf install` if the shim says no version is set) and the
@@ -43,8 +77,8 @@ build, point `CADDY_BIN` / `POCKETBASE_BIN` at prebuilt binaries —
 `fetch-tools.sh` is idempotent: an existing `.tools/caddy` of the pinned version
 (and `.tools/pocketbase` reporting the pinned version) is left alone.
 
-`stack.sh up` refuses to start when 18090, 15173, 15174 or 18080 is already
-listening — both fixture ports, so a stack left behind by the other fixture is
+`stack.sh up` refuses to start when 18090, 15173, 15174, 15175 or 18080 is already
+listening — every fixture port, so a stack left behind by another fixture is
 caught too — on 127.0.0.1 or ::1, and it will not adopt a foreign process. It
 stops whatever it did start if any step fails, and the `go` fixture is built
 before anything starts, so a build error leaves nothing running.

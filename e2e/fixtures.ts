@@ -24,6 +24,44 @@ export interface Creds {
  */
 export const GO_PORT = 15174
 
+/**
+ * Port of the realworld fixture's vite dev server. Keep in sync with
+ * `REALWORLD_PORT` in scripts/stack.sh (same reason as GO_PORT).
+ */
+export const REALWORLD_PORT = 15175
+
+/**
+ * The fixture under test. One definition for everything that branches on it:
+ * `e2e/playwright.config.ts` (spec selection, project name, trace policy) and
+ * `upstreamUrl()` below. C11N_E2E_EXTERNAL=1 keeps its old meaning: the stack
+ * lives elsewhere, so the default topology is the production-like `go` one.
+ */
+export function fixtureName(): string {
+  return process.env.C11N_FIXTURE ?? (process.env.C11N_E2E_EXTERNAL === '1' ? 'go' : 'vite')
+}
+
+/**
+ * Origin of the fixture upstream itself, i.e. the app WITHOUT the proxy in
+ * front of it. `upstream-compat.spec.ts` loads the same route there in a
+ * separate context and diffs the console output, which is the only way to tell
+ * "the app logs this" from "the proxy introduced it".
+ *
+ * All three fixtures are plain http (the realworld app's Vite dev server
+ * included, ADR 0009), so a direct context needs no TLS exception.
+ */
+export function upstreamUrl(): string {
+  const override = process.env.C11N_E2E_UPSTREAM
+  if (override) return override.replace(/\/+$/, '')
+  switch (fixtureName()) {
+    case 'go':
+      return `http://127.0.0.1:${GO_PORT}`
+    case 'realworld':
+      return `http://127.0.0.1:${REALWORLD_PORT}`
+    default:
+      return 'http://127.0.0.1:15173'
+  }
+}
+
 export type Role = 'owner' | 'team' | 'client' | 'agent'
 
 export interface PbUser {
@@ -91,6 +129,39 @@ export function stackLog(name: 'pocketbase' | 'caddy' | 'demo'): string {
   } catch {
     return ''
   }
+}
+
+export interface RealworldEnv {
+  /** The pinned checkout scripts/stack.sh ran (managed clone or C11N_REALWORLD_DIR). */
+  dir: string
+  /** Origin of the API the app's bundle calls, from the checkout's own .env. */
+  apiHost: string
+}
+
+/**
+ * Facts about the realworld fixture that only the stack knows: which checkout
+ * it ran and which origin the app's bundle will call. Written by stack.sh to
+ * `$STATE_DIR/realworld.json` so the probe can read the app's own fixtures from
+ * that checkout (never a copy) and mock exactly the origin the app resolves.
+ *
+ * Read lazily, on purpose: the demo runs load this module too (the compat spec
+ * is skipped there by a describe-level skip, not by testMatch alone when a
+ * spec is collected), and they have no realworld.json.
+ */
+export function realworldEnv(): RealworldEnv {
+  if (EXTERNAL) throw new Error('realworldEnv() is local-stack only: C11N_FIXTURE=realworld starts its own stack')
+  const file = path.join(stateDir, 'realworld.json')
+  let parsed: Partial<RealworldEnv>
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<RealworldEnv>
+  } catch (err) {
+    throw new Error(
+      `cannot read ${file} (${(err as Error).message}). It is written by scripts/stack.sh up for ` +
+        `C11N_FIXTURE=realworld; run 'C11N_FIXTURE=realworld scripts/stack.sh up' or npm run e2e:realworld.`,
+    )
+  }
+  if (!parsed.dir || !parsed.apiHost) throw new Error(`${file} is missing dir/apiHost`)
+  return { dir: parsed.dir, apiHost: parsed.apiHost }
 }
 
 export interface BootstrapInvite {

@@ -461,9 +461,10 @@ ensure_realworld_checkout() {
 	fi
 }
 
-# realworld_pnpm: the pinned pnpm through corepack, never a global install.
-# The checkout pins the same version in `packageManager`, and a mismatch is
-# refused: the lockfile's shape depends on the major, so "close enough" is not.
+# realworld_pnpm_version: the pinned pnpm, resolved from the checkout's own
+# declaration. The checkout pins it in `packageManager` and a mismatch with
+# REALWORLD_PNPM is refused: a lockfile's shape depends on the major, so
+# "close enough" is not. corepack runs that version without a global install.
 realworld_pnpm_version() {
 	local dir="$1" declared
 	declared="$(sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([^"]*\)".*/\1/p' "$dir/package.json")"

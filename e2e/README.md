@@ -49,8 +49,9 @@ mocked in the browser by the probe from the checkout's own
 The checkout is used **read-only, at the pin**:
 
 - `C11N_REALWORLD_DIR=/path/to/checkout` uses that tree, but only at
-  `REALWORLD_REF` with no changes to tracked files. (CI passes a checkout this
-  way; a local run does not need to.)
+  `REALWORLD_REF` with no changes to tracked files. (A caller that already has
+  a checkout — a CI job with its own cache, say — can pass it this way; a local
+  run does not need to.)
 - otherwise `stack.sh` shallow-clones the pin into
   `.stack/vue3-realworld-example-app`, and reuses a previous clone only after
   the same HEAD + clean-tracked-files check.

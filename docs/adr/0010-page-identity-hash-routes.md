@@ -33,4 +33,15 @@ those would split one page's comments across its anchors.
 - A site that uses `#/...` fragments for something other than routing
   would get per-fragment pages. We accept that; if it ever shows up, a
   per-site override is the escape hatch.
+- A cold deep link to a hash route while signed out lands back on `/` after
+  signing in. The fragment never reaches the server (Caddy's
+  `X-Forwarded-Uri` carries the request URI, and browsers do not send the
+  fragment), so the gate cannot put it in `next`; the in-page path — an
+  overlay request 401ing while the reviewer is already on the route — does
+  keep it (`goToSignIn` now includes `location.hash`). Known limit.
+- Anything a hash app puts after `?` in its router part (`#/reset?token=…`)
+  is part of the stored page key, exactly like a query on a normal URL, so
+  it is visible in the project sidebar's page list. Same class of exposure
+  as the existing `?token=`-in-path case; nothing new, but the hash form is
+  now stored where it used to be dropped.
 - No migration: no real comments are stored yet.

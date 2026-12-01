@@ -506,6 +506,16 @@ test.describe('realworld upstream compatibility', () => {
 
       // (e) no failed same-origin request, and no API request the mocks missed.
       expect(net.failed, `failed same-origin requests on ${route.path}`).toEqual([])
+      // Bounded, not just logged. Only one list GET is ever in flight (a new
+      // path load replaces the previous one), so a navigation cancels at most
+      // one; measured over this check's two navigation boundaries the count is
+      // 0 or 1 (1 on the profile route, where the route's own list was still
+      // running when the in-app navigation started). More than one would mean
+      // overlapping GETs — the loop this bound exists to catch.
+      expect(
+        net.abortedCommentLists.length,
+        `comment-list loads cancelled by navigation on ${route.path}`,
+      ).toBeLessThanOrEqual(1)
       // The one exclusion collectNetwork() grants is the overlay's own
       // EventSource aborting on a document load. This route performs exactly
       // one such load after the baseline, so more than one abort would mean
@@ -624,6 +634,15 @@ test.describe('realworld upstream compatibility', () => {
       .poll(() => net.realtimeStreams, { message: 'overlay stream on the settings document load' })
       .toBe(streamsBefore + 1)
     expect(net.failed, 'failed same-origin requests on /#/settings').toEqual([])
+    // Same one-GET-at-a-time argument as the per-route checks, and measured:
+    // this path produced 0. Two boundaries exist (landing → /#/settings
+    // same-document, /#/settings → reload) but the settings list's response is
+    // awaited above before the reload, so only the landing GET could be the
+    // one cancelled. More than one means overlapping list GETs.
+    expect(
+      net.abortedCommentLists.length,
+      'comment-list loads cancelled by navigation on /#/settings',
+    ).toBeLessThanOrEqual(1)
 
     // Sign out through the app's own control (Settings.vue → updateUser(null)).
     await page.getByRole('button', { name: 'Logout' }).click()
@@ -717,6 +736,51 @@ test.describe('realworld upstream compatibility', () => {
       { timeout: 2_000 },
     )
     expect(mocked.unmocked, 'API requests with no mock on the hash-route pages').toEqual([])
+  })
+
+  /**
+   * Round-3 review fix: the 401 path must remember the hash route.
+   *
+   * `goToSignIn` used to build `next` from `pathname + search` only, so a
+   * reviewer whose session died on `/#/article/<slug>` signed in again and
+   * landed on `/`. This is the real overlay path (an API call answers 401, the
+   * backend hands the reviewer to the sign-in page), on the real fixture with
+   * its hash router — not a stub. The round trip after the sign-in page is
+   * covered by next-redirect.spec.ts, which needs a magic link this spec has
+   * no landing spot for.
+   */
+  test('a dead session on a hash route hands off to sign-in with that route as next', async ({ page }) => {
+    await installApiMocks(page.context())
+    await signInAs(page)
+    await landingReady(page)
+
+    // On the article route — the deep link a reviewer is reading when the
+    // session dies. Its chunk is loaded while the session is still good.
+    await page.goto(ARTICLE_PATH)
+    await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
+
+    // Expire the session the way an expiry does: the cookie is still there but
+    // its token no longer verifies, so the next overlay request is a 401.
+    // (Clearing the cookie entirely is NOT equivalent — PocketBase answers an
+    // unauthenticated list with an empty 200 — and any app navigation now
+    // would also 401 the route's lazy chunk, which is the gate doing its job,
+    // not the overlay's 401 path.)
+    await page.context().clearCookies()
+    await page.context().addCookies([{ name: 'c11n_session', value: 'expired-token', url: REVIEW_ORIGIN }])
+
+    // Opening the comment list makes the overlay fetch the project-wide list;
+    // that 401 goes through the backend's dead-session path to sign-in.
+    await page.locator('.c11n-sidebar-toggle').click()
+    await page.waitForURL(/\/__c11n\/auth\//)
+
+    const url = new URL(page.url())
+    expect(url.searchParams.get('reason')).toBe('expired')
+    expect(url.searchParams.get('next'), 'the hash route survives into next').toBe(ARTICLE_PATH)
+    console.log(`\n[compat sign-in] next after a dead session on a hash route: ${url.searchParams.get('next')}`)
+    // The server accepted it and the sign-in page would assign it: next-redirect
+    // .spec.ts drives `/#/article/x` through the claim and asserts the landing
+    // URL. Here the review stops at the hand-off, which is the part this fix
+    // owns (a real round trip needs a fresh magic link).
   })
 
   test("the overlay's shadow-DOM styles do not leak into the app", async ({ page, browser }) => {

@@ -1,9 +1,13 @@
 <script setup lang="ts">
 // Project-wide comment list: slide-in right panel, unresolved/resolved tabs,
 // grouped by page path with the current page first. Rows on the current page
-// open the thread + flash the anchored element; rows on other pages do a full
-// navigation (the proxy serves the SPA on every path, so location.assign is
-// an acceptable v1 cross-page jump — no SPA-router integration yet).
+// open the thread + flash the anchored element; rows on another page navigate
+// to its stored key (the proxy serves the SPA on every path, so location.assign
+// is an acceptable v1 cross-page jump — no SPA-router integration yet). For a
+// path-keyed page that is a full document load; for a hash-routed app's key
+// (`/#/article/x`, ADR 0010) the pathname does not change, so it is a
+// same-document navigation the app's own router handles and the overlay
+// re-anchors off the hashchange.
 import { computed, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
@@ -77,7 +81,11 @@ function onRowClick(c: CommentRec) {
     store.openThread(c.id)
     flash(c)
   } else {
-    // Full page load; the overlay re-injects and re-anchors on the new path.
+    // Navigate to the stored key. Normal paths: a full page load (the
+    // overlay re-injects and re-anchors on the new path). Hash routes: the
+    // pathname is unchanged, so this is a same-document navigation — the
+    // app's router sees the fragment, and the overlay re-anchors off the
+    // hashchange (ADR 0010).
     location.assign(c.path)
   }
 }

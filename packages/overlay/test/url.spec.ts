@@ -167,12 +167,18 @@ describe('onNavigate', () => {
   })
 
   it('fires on hashchange when the hash route changed', () => {
-    history.replaceState(null, '', '/#/a')
+    // Captured BEFORE subscribing: calling the saved original changes the URL
+    // while bypassing onNavigate's wrapper, which is exactly what
+    // `location.hash = '#/b'` (or an anchor click) does in a browser — same
+    // document, no history method call, one hashchange afterwards. Driving it
+    // through `history.replaceState` instead would let the wrapper do the
+    // emitting and keep this test green with the hashchange listener deleted.
+    const original = history.replaceState
+    original.call(history, null, '', '/#/a')
     const cb = vi.fn()
     cleanup = onNavigate(cb)
-    // jsdom does not emit hashchange for replaceState; simulate the browser's
-    // event after the fragment moved (what `location.hash = '#/b'` produces).
-    history.replaceState(null, '', '/#/b')
+    original.call(history, null, '', '/#/b')
+    expect(cb, 'the URL changed behind the wrapper: nothing may emit yet').toHaveBeenCalledTimes(0)
     window.dispatchEvent(new HashChangeEvent('hashchange'))
     expect(cb).toHaveBeenCalledTimes(1)
     expect(cb).toHaveBeenLastCalledWith('/#/b')
@@ -188,22 +194,35 @@ describe('onNavigate', () => {
   })
 
   it('does not fire for an anchor-only change', () => {
-    history.replaceState(null, '', '/pricing')
+    const original = history.replaceState
+    original.call(history, null, '', '/pricing')
     const cb = vi.fn()
     cleanup = onNavigate(cb)
-    history.replaceState(null, '', '/pricing#faq')
+    original.call(history, null, '', '/pricing#faq')
     window.dispatchEvent(new HashChangeEvent('hashchange'))
     expect(cb).toHaveBeenCalledTimes(0)
   })
 
   it('cleanup removes the hashchange listener', () => {
-    history.replaceState(null, '', '/#/a')
+    const original = history.replaceState
+    const pristinePush = history.pushState
+    original.call(history, null, '', '/#/a')
     const cb = vi.fn()
     const unsub = onNavigate(cb)
-    unsub()
-    history.replaceState(null, '', '/#/b')
+    // Live first: a behind-the-back change plus hashchange emits exactly once,
+    // so the "nothing after cleanup" below is about the removal, not about a
+    // listener that was never installed.
+    original.call(history, null, '', '/#/b')
     window.dispatchEvent(new HashChangeEvent('hashchange'))
-    expect(cb).toHaveBeenCalledTimes(0)
+    expect(cb).toHaveBeenCalledTimes(1)
+    unsub()
+    // Sanity: the wrapper really is gone too, so a later change cannot emit
+    // through it instead of through the listener.
+    expect(history.pushState).toBe(pristinePush)
+    original.call(history, null, '', '/#/c')
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    expect(cb).toHaveBeenCalledTimes(1)
+    expect(cb).toHaveBeenLastCalledWith('/#/b')
   })
 
   it('never resurrects a callback under out-of-order cleanup', () => {

@@ -46,6 +46,29 @@ test.describe('I2 next cannot leave the origin', () => {
     expect(new URL(page.url()).origin).toBe(ORIGIN)
   })
 
+  /**
+   * ADR 0010 / round-3: `next` may carry a hash-router route
+   * (`/#/article/x`), which the overlay now sends when a session dies on one.
+   * `#` is not a control character or a backslash, and the value starts with a
+   * single `/`, so safeNext keeps it — and the redirect the browser follows
+   * must land on the route, fragment included. The whole round trip: the
+   * encoded `%23` reaches the hook as `#`, the claim answers with it, and
+   * signin/index.html assigns it.
+   */
+  test('a hash-router path in next survives the round trip', async ({ page }) => {
+    const link = await magicLinkFor(`i2-hash-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.test`)
+    // Pre-encoded, not the raw `#`: `withRawNext` concatenates, so a raw `#`
+    // would end the query and make the rest of the value the sign-in page's
+    // own fragment instead of part of `next`.
+    await page.goto(withRawNext(link, encodeURIComponent('/#/article/x')))
+    await page.locator('#signin-continue').click()
+    await page.waitForURL((url) => url.hash === '#/article/x')
+    const url = new URL(page.url())
+    expect(url.origin).toBe(ORIGIN)
+    expect(url.pathname).toBe('/')
+    expect(url.hash).toBe('#/article/x')
+  })
+
   test('the sign-in redirect built from X-Forwarded-Uri drops a hostile next', async ({
     request,
   }) => {

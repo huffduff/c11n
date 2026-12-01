@@ -638,10 +638,10 @@ describe('subscribe', () => {
 })
 
 describe('M-4 a 401 from any call sends the user to sign-in', () => {
-  /** jsdom-less location stub: goToSignIn reads pathname/search and assigns. */
+  /** jsdom-less location stub: goToSignIn reads pathname/search/hash and assigns. */
   function stubLocation() {
     const assign = vi.fn()
-    vi.stubGlobal('location', { assign, pathname: '/pricing', search: '?x=1' })
+    vi.stubGlobal('location', { assign, pathname: '/pricing', search: '?x=1', hash: '' })
     return assign
   }
 
@@ -663,6 +663,28 @@ describe('M-4 a 401 from any call sends the user to sign-in', () => {
 
     expect(assign).toHaveBeenCalledWith(
       `/__c11n/auth/?reason=expired&next=${encodeURIComponent('/pricing?x=1')}`,
+    )
+  })
+
+  it('a 401 on a hash route returns to that route, not to /', async () => {
+    const { backend, pb } = setup()
+    await authenticate(backend, userRecord)
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign, pathname: '/', search: '', hash: '#/article/x' })
+    pb.collection('comments').create.mockRejectedValue({ status: 401 })
+
+    await expect(
+      backend.createComment({
+        project: 'proj1',
+        path: '/#/article/x',
+        selector: 'h1',
+        anchorMeta: null,
+        body: 'hash route',
+      }),
+    ).rejects.toBeTruthy()
+
+    expect(assign).toHaveBeenCalledWith(
+      `/__c11n/auth/?reason=expired&next=${encodeURIComponent('/#/article/x')}`,
     )
   })
 

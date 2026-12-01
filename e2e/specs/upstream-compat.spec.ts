@@ -1,0 +1,733 @@
+import { expect, test, type Browser, type BrowserContext, type ConsoleMessage, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fixtureName, listComments, realworldEnv, resetData, signInAs, upstreamUrl } from '../fixtures'
+
+/**
+ * Compatibility probe: the Phase 4 target — mutoe/vue3-realworld-example-app at
+ * the pin, in its own Vite dev server — behind the proxy (ADR 0009).
+ *
+ * The app is a Vue 3 SPA on HASH routing (`/#/article/:slug`): the URL path is
+ * always `/`, only the fragment changes. Its API is cross-origin
+ * (`VITE_API_HOST`, https://api.realworld.show by default), so it never goes
+ * through c11n's proxy: the probe mocks it in the browser from the PINNED
+ * CHECKOUT'S OWN fixtures (`playwright/fixtures/*.json`, read at runtime — never
+ * copied here), exactly like the app's own Playwright suite does. A catch-all
+ * for the API origin records and aborts anything no mock answers, and every
+ * test asserts that list is empty, so a missing mock fails loudly instead of
+ * quietly reaching the live demo API.
+ *
+ * Each route check compares the proxy against the same route loaded DIRECTLY on
+ * the upstream (http://127.0.0.1:15175) in a separate context with the same
+ * mocks and the same viewport: that is the only way to tell "the app logs
+ * this" from "the proxy introduced it".
+ *
+ * c11n's own identity gate still applies in front of the app, which is why
+ * every test signs in first. The app's own sign-in is mocked (that is the point
+ * of the mocks) and is exercised once, end to end.
+ *
+ * A failing check is a FINDING, not something to fix here: it is committed as
+ * `test.fail()` with the symptom and the evidence in the annotation and the
+ * comments. Fixes belong to task 4.3.
+ */
+const fixture = fixtureName()
+const UPSTREAM = upstreamUrl()
+const REVIEW_ORIGIN = new URL(process.env.C11N_E2E_BASE_URL ?? 'http://127.0.0.1:18080').origin
+
+/** The app's own selectors, taken from the pinned checkout's source. */
+const ARTICLE_ANCHOR = '[data-testid=article-body] h1'
+const ARTICLE_PATH = '/#/article/article-title'
+const PROFILE_PATH = '/#/profile/ma0dong'
+
+// ---------------------------------------------------------------------------
+// API mocks (the checkout's fixtures, served from the browser)
+// ---------------------------------------------------------------------------
+
+let cachedEnv: { dir: string; apiHost: string } | null = null
+function appEnv(): { dir: string; apiHost: string } {
+  cachedEnv ??= realworldEnv()
+  return cachedEnv
+}
+
+/** Parse one of the pinned checkout's own fixture files, at run time. */
+function appFixture(name: string): unknown {
+  const file = path.join(appEnv().dir, 'playwright', 'fixtures', name)
+  return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+
+/** 1x1 PNG: the fixtures point their avatars at external hosts. */
+const PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+interface JsonMock {
+  /** How the request is named in the failure message. */
+  label: string
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  /** Matched on the API path only (query string excluded). */
+  path: RegExp
+  /** Fixture file name under the checkout's playwright/fixtures/, or a literal body. */
+  fixture?: string
+  json?: unknown
+  status?: number
+}
+
+/**
+ * What the pinned app asks for on the routes this probe visits — read off its
+ * own suite and its composables, not guessed:
+ *   /api/articles?limit=10&offset=0        home feed (use-articles.ts)
+ *   /api/articles?author=<u>&limit=..      profile feed
+ *   /api/tags                              popular tags (use-tags.ts)
+ *   /api/articles/<slug>                   article detail
+ *   /api/articles/<slug>/comments          article comments
+ *   /api/profiles/<username>               profile header, comment-form avatar
+ *   /api/users/login                       mocked sign-in
+ */
+const MOCKS: JsonMock[] = [
+  { label: 'articles (feed)', method: 'GET', path: /^\/api\/articles$/, fixture: 'articles.json' },
+  { label: 'articles feed (my feed)', method: 'GET', path: /^\/api\/articles\/feed$/, fixture: 'articles.json' },
+  { label: 'tags', method: 'GET', path: /^\/api\/tags$/, fixture: 'tags.json' },
+  { label: 'article comments', method: 'GET', path: /^\/api\/articles\/[^/]+\/comments$/, fixture: 'article-comments.json' },
+  { label: 'article detail', method: 'GET', path: /^\/api\/articles\/[^/]+$/, fixture: 'article.json' },
+  { label: 'profile', method: 'GET', path: /^\/api\/profiles\/[^/]+$/, fixture: 'profile.json' },
+  { label: 'login', method: 'POST', path: /^\/api\/users\/login$/, fixture: 'user.json' },
+]
+
+/**
+ * The app's own HTML and fixtures point at public CDNs: an icon font and three
+ * webfonts (code.ionicframework.com, fonts.googleapis.com, fonts.gstatic.com)
+ * and the avatars on the fixture articles (static.realworld.io,
+ * 64.media.tumblr.com). None of them is the reviewed app or the proxy, and this
+ * box (like CI) has no outbound DNS, so every load would log
+ * `net::ERR_NAME_NOT_RESOLVED` — and whether that lands before or after the
+ * settle window is a timing accident, which is exactly the kind of noise a
+ * like-for-like console comparison must not depend on. Answering them (empty
+ * stylesheet, 1x1 image) keeps the run offline and both loads identical.
+ */
+const VENDOR_HOSTS: Array<{ host: string; type: string }> = [
+  { host: 'code.ionicframework.com', type: 'text/css' },
+  { host: 'fonts.googleapis.com', type: 'text/css' },
+  { host: 'fonts.gstatic.com', type: 'text/css' },
+  { host: 'static.realworld.io', type: 'image/png' },
+  { host: '64.media.tumblr.com', type: 'image/png' },
+]
+
+async function installVendorMocks(context: BrowserContext): Promise<void> {
+  for (const { host, type } of VENDOR_HOSTS) {
+    await context.route(`https://${host}/**`, (route) =>
+      route.fulfill({
+        status: 200,
+        headers: { 'content-type': type },
+        body: type === 'image/png' ? PIXEL_PNG : '/* offline */',
+      }),
+    )
+  }
+}
+
+interface Mocked {
+  /** `${method} ${url}` for every API request no mock answered, in order. */
+  unmocked: string[]
+  /** The same for requests the mocks answered: proves the mocks were used, not bypassed. */
+  answered: string[]
+}
+
+/**
+ * Install the API mocks on a CONTEXT, so every page in it (the probe's page and
+ * any it opens) sees the same API — and so the direct-load comparison gets the
+ * identical table. Returns live arrays the caller asserts on at the end.
+ *
+ * Every request the app makes carries `content-type: application/json` (and an
+ * Authorization header once signed in), which is not CORS-safelisted, so each
+ * one is preceded by an OPTIONS preflight. A cross-origin fulfill is subject to
+ * the browser's CORS check like a real response, so both the preflight and the
+ * answer carry the headers the live API sends.
+ */
+async function installApiMocks(context: BrowserContext): Promise<Mocked> {
+  const { apiHost } = appEnv()
+  const apiOrigin = new URL(apiHost).origin
+  const mocked: Mocked = { unmocked: [], answered: [] }
+  await installVendorMocks(context)
+
+  await context.route(`${apiOrigin}/**`, async (route) => {
+    const request = route.request()
+    const method = request.method()
+    const url = new URL(request.url())
+    const cors = {
+      'access-control-allow-origin': request.headers().origin ?? '*',
+      'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'access-control-allow-headers': 'content-type, authorization',
+    }
+    if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: cors })
+
+    // Avatars in the fixtures live on the API host. Answering them keeps the
+    // "unmocked" list about the API, not about image 404s, and the app's <img>
+    // loads are not CORS-checked.
+    if (method === 'GET' && url.pathname.startsWith('/images/')) {
+      mocked.answered.push(`${method} ${url.href}`)
+      return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'image/png' }, body: PIXEL_PNG })
+    }
+
+    const mock = MOCKS.find((m) => m.method === method && m.path.test(url.pathname))
+    if (!mock) {
+      mocked.unmocked.push(`${method} ${url.href}`)
+      return route.abort()
+    }
+    mocked.answered.push(`${method} ${url.href}`)
+    const body = mock.json !== undefined ? mock.json : appFixture(mock.fixture!)
+    return route.fulfill({
+      status: mock.status ?? 200,
+      headers: { ...cors, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  })
+  return mocked
+}
+
+// ---------------------------------------------------------------------------
+// error / network collectors
+// ---------------------------------------------------------------------------
+
+/** Origins differ between the two loads; normalize so equal errors compare equal. */
+const ORIGIN_RE = /\b(?:https?|wss?):\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+/g
+
+function normalize(text: string): string {
+  return text
+    .replace(ORIGIN_RE, '<origin>')
+    .replace(/([?&])token=[^&\s]*/g, '$1token=<redacted>')
+}
+
+interface ErrorSet {
+  console: string[]
+  pageerror: string[]
+}
+
+interface Collected extends ErrorSet {
+  clear: () => void
+  snapshot: () => ErrorSet
+}
+
+/**
+ * Everything that counts as "the page complained", as Chromium reports it.
+ * `clear()` opens a new observation window; `snapshot()` freezes the current
+ * one, so a later phase (an in-app navigation) cannot retroactively join the
+ * set being compared against a single direct route load.
+ */
+function collectErrors(page: Page): Collected {
+  const out: Collected = {
+    console: [],
+    pageerror: [],
+    clear() {
+      out.console.length = 0
+      out.pageerror.length = 0
+    },
+    snapshot() {
+      return { console: [...out.console], pageerror: [...out.pageerror] }
+    },
+  }
+  page.on('console', (msg: ConsoleMessage) => {
+    if (msg.type() === 'error') out.console.push(normalize(msg.text()))
+  })
+  page.on('pageerror', (err) => out.pageerror.push(normalize(err.message)))
+  return out
+}
+
+function flatten(c: ErrorSet): string[] {
+  return [...c.console.map((t) => `console: ${t}`), ...c.pageerror.map((t) => `pageerror: ${t}`)]
+}
+
+/**
+ * Same-origin (review host) responses >= 400 and aborted requests, plus the
+ * overlay's realtime SSE activity.
+ *
+ * An `ERR_ABORTED` on the overlay's own EventSource is not a failure: one
+ * long-lived stream per document, and every document load aborts the previous
+ * one. The exclusion is ONLY that URL and ONLY ERR_ABORTED — a 4xx/5xx there,
+ * or an abort anywhere else, still fails. `realtimeStreams` counts ESTABLISHED
+ * streams, so the exclusion can never hide a route that opened none: the route
+ * tests assert the exact delta per document load.
+ */
+const REALTIME_PATH = '/__c11n/pb/api/realtime'
+
+interface Network {
+  failed: string[]
+  abortedSse: string[]
+  realtimeStreams: number
+}
+
+function collectNetwork(page: Page): Network {
+  const net: Network = { failed: [], abortedSse: [], realtimeStreams: 0 }
+  page.on('response', (res) => {
+    if (res.url().includes(REALTIME_PATH) && res.status() === 200) net.realtimeStreams++
+    if (res.url().startsWith(REVIEW_ORIGIN) && res.status() >= 400) {
+      net.failed.push(`${res.status()} ${res.request().method()} ${normalize(res.url())}`)
+    }
+  })
+  page.on('requestfailed', (req) => {
+    if (!req.url().startsWith(REVIEW_ORIGIN)) return
+    const entry = `requestfailed ${req.method()} ${normalize(req.url())} (${req.failure()?.errorText ?? '?'})`
+    if (req.url().includes(REALTIME_PATH) && req.failure()?.errorText === 'net::ERR_ABORTED') {
+      net.abortedSse.push(entry)
+      return
+    }
+    net.failed.push(entry)
+  })
+  return net
+}
+
+/**
+ * A context on the upstream itself: no proxy, the same API mocks, and the same
+ * viewport as the proxy-side page (the app's layout responds to width, and a
+ * different window size would make "same console output" a description of two
+ * different pages).
+ */
+async function openDirect(
+  browser: Browser,
+  source: Page,
+  route: string,
+  ready: string,
+): Promise<{ page: Page; errors: Collected; mocked: Mocked; close: () => Promise<void> }> {
+  const context = await browser.newContext({ viewport: source.viewportSize() })
+  const mocked = await installApiMocks(context)
+  const page = await context.newPage()
+  const errors = collectErrors(page)
+  await page.goto(`${UPSTREAM}${route}`)
+  await expect(page.locator(ready).first()).toBeVisible()
+  // Same settle window as the proxy load: enough for the vite client and the
+  // app's post-mount fetches to have spoken.
+  await page.waitForTimeout(750)
+  return { page, errors, mocked, close: () => context.close() }
+}
+
+function printSets(label: string, direct: ErrorSet, proxy: ErrorSet): void {
+  console.log(
+    `\n[compat ${label}] console/pageerror sets` +
+      `\n  direct  (${UPSTREAM}): ${JSON.stringify(direct, null, 1)}` +
+      `\n  through (${REVIEW_ORIGIN}): ${JSON.stringify(proxy, null, 1)}`,
+  )
+}
+
+/**
+ * Wait for the app's FIRST route to have rendered.
+ *
+ * The app is a hash-routing SPA whose initial navigation is async (it lazy-loads
+ * the Home chunk before the router is settled). Signing in lands on the home
+ * feed; changing the hash before that first navigation completes loses the race
+ * — the router finishes its initial navigation afterwards and navigates back to
+ * `/`. This wait is the app being ready, not a timeout bump: the feed's own
+ * first article proving the router has settled.
+ */
+async function landingReady(page: Page): Promise<void> {
+  await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
+}
+
+/** Fill the app's own login form; the mocked POST answers with user.json. */
+async function appSignIn(page: Page): Promise<void> {
+  await page.getByPlaceholder('Email').fill('plumrx@example.com')
+  await page.getByPlaceholder('Password').fill('12345678')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'plumrx', exact: true })).toBeVisible()
+}
+
+/** Create one c11n comment on `anchor` through the overlay's own UI. */
+async function commentOn(page: Page, anchor: string, body: string): Promise<void> {
+  await page.locator('.c11n-mode-toggle').click()
+  await page.locator(anchor).click()
+  await expect(page.locator('.c11n-composer textarea')).toBeVisible()
+  await page.locator('.c11n-composer textarea').fill(body)
+  await page.locator('.c11n-composer-save').click()
+  await expect(page.locator('.c11n-composer')).toHaveCount(0)
+}
+
+// ---------------------------------------------------------------------------
+
+test.describe('realworld upstream compatibility', () => {
+  test.skip(fixture !== 'realworld', 'realworld fixture only; run npm run e2e:realworld')
+
+  test.beforeEach(async () => {
+    // Comments are global state; every test starts from "no comments".
+    await resetData()
+  })
+
+  /**
+   * The four routes a reviewer can reach without the app's own account. Every
+   * one of them is `/#/...`: the document path is `/` throughout, so switching
+   * hash routes is a client-side navigation and only `reload()` is a document
+   * load — which is exactly what the per-route checks below measure.
+   *
+   * `next` is the in-app navigation each route exercises: from the home feed it
+   * is the app's own "Read more..." link (so the target is the fixture's slug),
+   * everywhere else the navbar's Home link.
+   */
+  const ROUTES = [
+    { label: 'home feed', path: '/#/', ready: '[data-testid=article-preview]', next: { how: 'preview-link' } },
+    {
+      label: 'article',
+      path: ARTICLE_PATH,
+      ready: '[data-testid=article-body]',
+      next: { how: 'Home', path: '/#/', ready: '[data-testid=article-preview]' },
+    },
+    {
+      label: 'profile',
+      path: PROFILE_PATH,
+      ready: '.profile-page h4',
+      next: { how: 'Home', path: '/#/', ready: '[data-testid=article-preview]' },
+    },
+    {
+      label: 'login',
+      path: '/#/login',
+      ready: '.auth-page form',
+      next: { how: 'Home', path: '/#/', ready: '[data-testid=article-preview]' },
+    },
+  ] as const
+
+  for (const route of ROUTES) {
+    test(`${route.label} (${route.path}): overlay injected, no proxy-only errors, stays on the review host`, async ({
+      page,
+      browser,
+    }) => {
+      const mocked = await installApiMocks(page.context())
+      const errors = collectErrors(page)
+      const net = collectNetwork(page)
+
+      await signInAs(page)
+      await landingReady(page)
+      // From here the collector covers exactly ONE route's document load: the
+      // sign-in landing is not the route under test and has no counterpart on
+      // the direct side.
+      errors.clear()
+
+      // The stream count is cumulative and the landing page opened one of its
+      // own: wait for it and take it as the baseline.
+      await expect
+        .poll(() => net.realtimeStreams, { message: 'overlay stream on the sign-in landing' })
+        .toBeGreaterThan(0)
+      const streamsBefore = net.realtimeStreams
+
+      // Same-document hash change, then a real document load of that route.
+      // The route is allowed to finish loading before the reload: reloading in
+      // the middle of its lazy chunk import would abort that request, and a
+      // navigation abort is the harness's doing, not the proxy's.
+      await page.goto(route.path)
+      await expect(page.locator(route.ready).first()).toBeVisible()
+      await page.reload()
+      await expect(page.locator(route.ready).first()).toBeVisible()
+
+      // (a) the overlay is mounted on the real app's page
+      await expect(page.locator('#c11n-root')).toBeAttached()
+      await expect(page.locator('.c11n-toolbar')).toBeVisible()
+
+      // (b) still the review host, never the upstream
+      expect(new URL(page.url()).origin, `after loading ${route.path}`).toBe(REVIEW_ORIGIN)
+
+      // Settle, freeze the proxy's error set for THIS load, then read the same
+      // route straight off the upstream.
+      await page.waitForTimeout(750)
+      const proxyRoute = errors.snapshot()
+      const direct = await openDirect(browser, page, route.path, route.ready)
+      let routeDirect: string[] = []
+      try {
+        printSets(`${route.label} (document load)`, direct.errors, proxyRoute)
+        routeDirect = flatten(direct.errors)
+        const extras = flatten(proxyRoute).filter((entry) => !routeDirect.includes(entry))
+        expect(extras, `errors only the proxy introduces on ${route.path}`).toEqual([])
+      } finally {
+        await direct.close()
+      }
+
+      // (c) one in-app navigation: still the review host, no new document, no
+      // proxy-only output. Its console set is compared against a direct load of
+      // the TARGET plus the route load's own set (errors the load already
+      // produced are the app's, not the navigation's).
+      //
+      // From the home feed the click goes to whichever article the first
+      // preview points at (the fixture's slug), not to a literal route.
+      const next =
+        route.next.how === 'preview-link'
+          ? {
+              path: `/#/article/${(appFixture('articles.json') as { articles: Array<{ slug: string }> }).articles[0].slug}`,
+              ready: '[data-testid=article-body]',
+            }
+          : { path: route.next.path, ready: route.next.ready }
+      errors.clear()
+      if (route.next.how === 'preview-link') {
+        await page.locator('[data-testid=article-preview] a.preview-link').first().click()
+      } else {
+        await page.getByRole('link', { name: 'Home', exact: true }).click()
+      }
+      await expect(page).toHaveURL(new RegExp(`${next.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`))
+      expect(new URL(page.url()).origin, `after an in-app navigation from ${route.path}`).toBe(REVIEW_ORIGIN)
+      await expect(page.locator(next.ready).first()).toBeVisible()
+      await page.waitForTimeout(750)
+
+      const proxyNav = errors.snapshot()
+      const directNav = await openDirect(browser, page, next.path, next.ready)
+      try {
+        printSets(`${route.label} -> ${next.path} (in-app navigation)`, directNav.errors, proxyNav)
+        const baseline = [...flatten(directNav.errors), ...routeDirect]
+        const navExtras = flatten(proxyNav).filter((entry) => !baseline.includes(entry))
+        expect(navExtras, `errors only the proxy introduces navigating to ${next.path}`).toEqual([])
+      } finally {
+        await directNav.close()
+      }
+
+      // (d) exactly ONE new overlay stream for the route's document load...
+      console.log(
+        `[compat ${route.label}] overlay realtime streams: ${net.realtimeStreams} established ` +
+          `(${streamsBefore} at the sign-in baseline), ${net.abortedSse.length} aborted by navigation`,
+      )
+      await expect
+        .poll(() => net.realtimeStreams, {
+          message: `overlay realtime streams on ${route.path} (baseline ${streamsBefore})`,
+        })
+        .toBe(streamsBefore + 1)
+      // ...and none for the client-side navigation: the document (and its
+      // EventSource) is the same one. A second stream would mean the overlay
+      // re-subscribes on pushState, i.e. a stream per navigation.
+      expect(net.realtimeStreams, `overlay streams after the in-app navigation`).toBe(streamsBefore + 1)
+
+      // (e) no failed same-origin request, and no API request the mocks missed.
+      expect(net.failed, `failed same-origin requests on ${route.path}`).toEqual([])
+      expect(mocked.unmocked, `API requests with no mock on ${route.path}`).toEqual([])
+      // The login page itself fetches nothing (its POST is the login test's),
+      // so "the mocks were used" can only be asserted on the data routes.
+      if (route.path !== '/#/login') {
+        expect(mocked.answered.length, 'the API mocks were actually used').toBeGreaterThan(0)
+      }
+    })
+  }
+
+  test('the HMR websocket connects through the proxy', async ({ page }) => {
+    const mocked = await installApiMocks(page.context())
+    const consoleText: string[] = []
+    const sockets: string[] = []
+    page.on('console', (msg) => consoleText.push(msg.text()))
+    page.on('websocket', (ws) => sockets.push(ws.url()))
+
+    await signInAs(page)
+    await landingReady(page)
+    await page.goto(ARTICLE_PATH)
+    await expect(page.locator('[data-testid=article-body]')).toBeVisible()
+
+    // Vite's client logs "[vite] connected." only once its socket is up: a
+    // positive signal, so a page that never got far enough cannot pass.
+    await expect
+      .poll(() => consoleText.filter((m) => m.includes('[vite] connected.')).length, { timeout: 15_000 })
+      .toBeGreaterThan(0)
+
+    console.log(`\n[compat hmr] websockets opened on the review host: ${JSON.stringify(sockets)}`)
+    // The socket must be to the review host (Caddy), not the upstream port:
+    // that is what proves the proxy upgrades the connection.
+    expect(sockets.some((u) => u.startsWith(`ws://127.0.0.1:${new URL(REVIEW_ORIGIN).port}`))).toBe(true)
+    expect(consoleText.filter((m) => m.includes('failed to connect to websocket'))).toEqual([])
+    expect(mocked.unmocked, 'API requests with no mock').toEqual([])
+  })
+
+  test('mocked sign-in, settings while signed in, sign-out: the overlay stays alive', async ({ page, browser }) => {
+    const mocked = await installApiMocks(page.context())
+    const errors = collectErrors(page)
+    const net = collectNetwork(page)
+
+    await signInAs(page)
+    await landingReady(page)
+    await expect(page.locator('#c11n-root')).toBeAttached()
+    await expect(page.locator('.c11n-toolbar')).toBeVisible()
+
+    // The app's own login: the only account in the fixtures (user.json).
+    await page.goto('/#/login')
+    await expect(page.locator('.auth-page form')).toBeVisible()
+    await appSignIn(page)
+
+    // Signed-in nav: the username link and "New Post", and no "Sign in" link.
+    await expect(page.getByRole('link', { name: 'New Post' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0)
+    await expect(page.locator('.c11n-toolbar')).toBeVisible()
+
+    // Settings: a document load of a page that only exists when signed in.
+    await expect.poll(() => net.realtimeStreams).toBeGreaterThan(0)
+    const streamsBefore = net.realtimeStreams
+    errors.clear()
+    await page.getByRole('link', { name: 'Settings', exact: true }).click()
+    await expect(page).toHaveURL(/#\/settings$/)
+    // Let the lazy route finish before reloading (a reload mid-import aborts
+    // the chunk request, which is the harness's abort, not the proxy's).
+    await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
+    await expect(page.locator('.c11n-toolbar')).toBeVisible()
+    expect(new URL(page.url()).origin).toBe(REVIEW_ORIGIN)
+    await page.waitForTimeout(750)
+
+    // Same page loaded directly on the upstream, signed in the same way.
+    const proxySettings = errors.snapshot()
+    const directContext = await browser.newContext({ viewport: page.viewportSize() })
+    const directMocked = await installApiMocks(directContext)
+    const directPage = await directContext.newPage()
+    const directErrors = collectErrors(directPage)
+    try {
+      await directPage.goto(`${UPSTREAM}/#/login`)
+      await directPage.locator('.auth-page form').waitFor()
+      await appSignIn(directPage)
+      await directPage.goto(`${UPSTREAM}/#/settings`)
+      await directPage.reload()
+      await expect(directPage.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
+      await directPage.waitForTimeout(750)
+      printSets('settings (signed in)', directErrors.snapshot(), proxySettings)
+      const extras = flatten(proxySettings).filter((entry) => !flatten(directErrors.snapshot()).includes(entry))
+      expect(extras, 'errors only the proxy introduces on /#/settings').toEqual([])
+    } finally {
+      await directContext.close()
+    }
+    expect(directMocked.unmocked, 'API requests with no mock (direct context)').toEqual([])
+
+    await expect
+      .poll(() => net.realtimeStreams, { message: 'overlay stream on the settings document load' })
+      .toBe(streamsBefore + 1)
+    expect(net.failed, 'failed same-origin requests on /#/settings').toEqual([])
+
+    // Sign out through the app's own control (Settings.vue → updateUser(null)).
+    await page.getByRole('button', { name: 'Logout' }).click()
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'plumrx', exact: true })).toHaveCount(0)
+    // ...with the overlay alive throughout, and its gate session untouched.
+    await expect(page.locator('.c11n-toolbar')).toBeVisible()
+    await expect(page.locator('.c11n-user')).not.toBeEmpty()
+    expect(mocked.unmocked, 'API requests with no mock').toEqual([])
+  })
+
+  test('a comment round trip anchors to an article element and survives a reload', async ({ page }) => {
+    const mocked = await installApiMocks(page.context())
+    await signInAs(page)
+    await landingReady(page)
+    await page.goto(ARTICLE_PATH)
+    const anchor = page.locator(ARTICLE_ANCHOR)
+    await expect(anchor).toBeVisible()
+
+    await commentOn(page, ARTICLE_ANCHOR, 'compat: pinned to the article body')
+
+    // Stored through the proxy, once, with the body the composer was given.
+    // The page KEY is deliberately not asserted here: it is whatever the
+    // overlay derives, and today that is `/` for every hash route — the
+    // hash-route test below is where that key is pinned down as a finding.
+    await expect
+      .poll(async () => (await listComments()).map((c) => c.body))
+      .toEqual(['compat: pinned to the article body'])
+    console.log(
+      `\n[compat round trip] stored page key: ${JSON.stringify((await listComments())[0]?.path)} ` +
+        `for ${ARTICLE_PATH}`,
+    )
+
+    await page.reload()
+    await expect(page.locator('[data-testid=article-body]')).toBeVisible()
+    const pin = page.locator('.c11n-pin')
+    await expect(pin).toHaveCount(1)
+    await expect(pin).toBeVisible()
+
+    // Anchored to the same element after a cold load: within the pin's
+    // horizontal reach of the element and overlapping its vertical band (the
+    // B3 geometry check, on a third-party app's DOM).
+    const pinBox = await pin.boundingBox()
+    const anchorBox = await anchor.boundingBox()
+    expect(pinBox).not.toBeNull()
+    expect(anchorBox).not.toBeNull()
+    expect(Math.abs(pinBox!.x - (anchorBox!.x + anchorBox!.width))).toBeLessThanOrEqual(120)
+    expect(pinBox!.y).toBeLessThan(anchorBox!.y + anchorBox!.height)
+    expect(pinBox!.y + pinBox!.height).toBeGreaterThan(anchorBox!.y)
+    expect(mocked.unmocked, 'API requests with no mock').toEqual([])
+  })
+
+  /**
+   * FINDING (expected red): c11n keys a page by `normalizePath(location.href)`,
+   * and that function strips the fragment — `packages/overlay/src/lib/url.ts`
+   * returns `url.pathname` (+ search) only, and `App.vue` feeds it to
+   * `comments.setPath()` on every navigation. This app is on
+   * createWebHashHistory, so EVERY route's pathname is `/`: a comment created
+   * on /#/article/<slug> is stored with path `/` and is therefore shown on the
+   * home feed and on every profile page, and vice versa. Evidence recorded by
+   * the test: the stored `path` in PocketBase is `/`, and the toolbar's
+   * per-page unresolved badge (comments.unresolvedCount, current path only)
+   * keeps showing the article's comment after navigating to /#/ and
+   * /#/profile/<u>. Fixing it is task 4.3 (per this plan); nothing here may be
+   * weakened to make it green.
+   */
+  test('comments on two different hash routes stay separate', async ({ page }) => {
+    test.fail()
+    test.info().annotations.push({
+      type: 'finding',
+      description:
+        'hash routes share one page key: normalizePath() strips the fragment (packages/overlay/src/lib/url.ts), ' +
+        'so /#/article/article-title and /#/ are both stored as "/"',
+    })
+    await installApiMocks(page.context())
+    await signInAs(page)
+    await landingReady(page)
+
+    await page.goto(ARTICLE_PATH)
+    await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
+    const BODY = 'compat: this comment belongs to the article route'
+    await commentOn(page, ARTICLE_ANCHOR, BODY)
+    await expect(page.locator('.c11n-badge')).toHaveText('1')
+
+    // The key c11n stored, printed as evidence.
+    await expect.poll(async () => (await listComments()).length).toBe(1)
+    const stored = (await listComments())[0]
+    console.log(
+      `\n[compat hash routes] comment stored with page key ${JSON.stringify(stored.path)} ` +
+        `(article route was ${ARTICLE_PATH})`,
+    )
+    expect(stored.path, 'the page key c11n derived for a hash route').toBe('/')
+
+    // Another hash route: a different page, so its own (empty) comment list.
+    await page.goto('/#/')
+    await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
+    await expect(page.locator('.c11n-badge'), 'the article comment must not follow you to /#/').toHaveCount(0)
+
+    await page.goto(PROFILE_PATH)
+    await expect(page.locator('.profile-page h4')).toBeVisible()
+    await expect(page.locator('.c11n-badge'), `the article comment must not follow you to ${PROFILE_PATH}`).toHaveCount(0)
+  })
+
+  test("the overlay's shadow-DOM styles do not leak into the app", async ({ page, browser }) => {
+    await installApiMocks(page.context())
+    await signInAs(page)
+    await landingReady(page)
+    await page.goto('/#/')
+    await page.reload()
+    await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
+    await expect(page.locator('.c11n-toolbar')).toBeVisible()
+
+    const direct = await openDirect(browser, page, '/#/', '[data-testid=article-preview]')
+    let throughStyles: Record<string, string>
+    let directStyles: Record<string, string>
+    try {
+      const read = (p: Page) =>
+        p.evaluate(() => {
+          const pick = (selector: string, prop: keyof CSSStyleDeclaration) => {
+            const el = document.querySelector(selector) as HTMLElement | null
+            if (!el) return 'missing'
+            return String(getComputedStyle(el)[prop])
+          }
+          return {
+            bodyFont: pick('body', 'fontFamily'),
+            bodyColor: pick('body', 'color'),
+            brandFont: pick('.navbar-brand', 'fontFamily'),
+            brandSize: pick('.navbar-brand', 'fontSize'),
+            previewBorder: pick('[data-testid=article-preview]', 'borderTopColor'),
+            previewPadding: pick('[data-testid=article-preview]', 'paddingTop'),
+            h1Size: pick('[data-testid=article-preview] h1', 'fontSize'),
+          }
+        })
+      throughStyles = await read(page)
+      directStyles = await read(direct.page)
+    } finally {
+      await direct.close()
+    }
+
+    console.log(
+      `\n[compat styles] through the proxy: ${JSON.stringify(throughStyles)}` +
+        `\n[compat styles] direct:            ${JSON.stringify(directStyles)}`,
+    )
+    expect(throughStyles).toEqual(directStyles)
+  })
+})

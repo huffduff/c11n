@@ -392,10 +392,6 @@ test.describe('realworld upstream compatibility', () => {
 
       await signInAs(page)
       await landingReady(page)
-      // From here the collector covers exactly ONE route's document load: the
-      // sign-in landing is not the route under test and has no counterpart on
-      // the direct side.
-      errors.clear()
 
       // The stream count is cumulative and the landing page opened one of its
       // own: wait for it and take it as the baseline.
@@ -410,6 +406,11 @@ test.describe('realworld upstream compatibility', () => {
       // navigation abort is the harness's doing, not the proxy's.
       await page.goto(route.path)
       await expect(page.locator(route.ready).first()).toBeVisible()
+      // Cleared immediately before the load that is compared, so the collector
+      // covers exactly ONE document load — the same one openDirect() performs
+      // on the upstream below. The sign-in landing and the hash change above
+      // have no counterpart on the direct side.
+      errors.clear()
       await page.reload()
       await expect(page.locator(route.ready).first()).toBeVisible()
 
@@ -427,6 +428,7 @@ test.describe('realworld upstream compatibility', () => {
       const direct = await openDirect(browser, page, route.path, route.ready)
       let routeDirect: string[] = []
       try {
+        expect(direct.mocked.unmocked, `API requests with no mock on the direct ${route.path}`).toEqual([])
         printSets(`${route.label} (document load)`, direct.errors, proxyRoute)
         routeDirect = flatten(direct.errors)
         const extras = flatten(proxyRoute).filter((entry) => !routeDirect.includes(entry))
@@ -463,6 +465,7 @@ test.describe('realworld upstream compatibility', () => {
       const proxyNav = errors.snapshot()
       const directNav = await openDirect(browser, page, next.path, next.ready)
       try {
+        expect(directNav.mocked.unmocked, `API requests with no mock on the direct ${next.path}`).toEqual([])
         printSets(`${route.label} -> ${next.path} (in-app navigation)`, directNav.errors, proxyNav)
         const baseline = [...flatten(directNav.errors), ...routeDirect]
         const navExtras = flatten(proxyNav).filter((entry) => !baseline.includes(entry))
@@ -488,11 +491,23 @@ test.describe('realworld upstream compatibility', () => {
 
       // (e) no failed same-origin request, and no API request the mocks missed.
       expect(net.failed, `failed same-origin requests on ${route.path}`).toEqual([])
+      // The one exclusion collectNetwork() grants is the overlay's own
+      // EventSource aborting on a document load. This route performs exactly
+      // one such load after the baseline, so more than one abort would mean
+      // the overlay re-subscribing per navigation — the exclusion must not be
+      // a hole a broken stream hides in.
+      expect(net.abortedSse.length, `overlay streams aborted on ${route.path}`).toBeLessThanOrEqual(1)
       expect(mocked.unmocked, `API requests with no mock on ${route.path}`).toEqual([])
       // The login page itself fetches nothing (its POST is the login test's),
-      // so "the mocks were used" can only be asserted on the data routes.
+      // so "the mocks were used" can only be asserted on the data routes. The
+      // image answers count as `answered` too, so the entry's PATH must be
+      // under /api/, not just any answer.
       if (route.path !== '/#/login') {
-        expect(mocked.answered.length, 'the API mocks were actually used').toBeGreaterThan(0)
+        expect(
+          mocked.answered.filter((entry) => new URL(entry.slice(entry.indexOf(' ') + 1)).pathname.startsWith('/api/'))
+            .length,
+          'the API mocks answered at least one /api/ request',
+        ).toBeGreaterThan(0)
       }
     })
   }
@@ -609,7 +624,9 @@ test.describe('realworld upstream compatibility', () => {
     // Stored through the proxy, once, with the body the composer was given.
     // The page KEY is deliberately not asserted here: it is whatever the
     // overlay derives, and today that is `/` for every hash route — the
-    // hash-route test below is where that key is pinned down as a finding.
+    // hash-route test below is where that behaviour shows up as a finding
+    // (there too the key is only logged, so a fix flips that test to an
+    // unexpected pass rather than leaving it pinned to the bug).
     await expect
       .poll(async () => (await listComments()).map((c) => c.body))
       .toEqual(['compat: pinned to the article body'])
@@ -659,7 +676,7 @@ test.describe('realworld upstream compatibility', () => {
         'hash routes share one page key: normalizePath() strips the fragment (packages/overlay/src/lib/url.ts), ' +
         'so /#/article/article-title and /#/ are both stored as "/"',
     })
-    await installApiMocks(page.context())
+    const mocked = await installApiMocks(page.context())
     await signInAs(page)
     await landingReady(page)
 
@@ -669,23 +686,33 @@ test.describe('realworld upstream compatibility', () => {
     await commentOn(page, ARTICLE_ANCHOR, BODY)
     await expect(page.locator('.c11n-badge')).toHaveText('1')
 
-    // The key c11n stored, printed as evidence.
+    // The key c11n stored, printed as EVIDENCE and never asserted on: asserting
+    // it equals '/' would assert the bug, so the test would keep failing after a
+    // per-hash-route key lands and could never flip to "unexpected pass". The
+    // verdict below comes only from whether the comment stays on its route.
     await expect.poll(async () => (await listComments()).length).toBe(1)
     const stored = (await listComments())[0]
     console.log(
       `\n[compat hash routes] comment stored with page key ${JSON.stringify(stored.path)} ` +
         `(article route was ${ARTICLE_PATH})`,
     )
-    expect(stored.path, 'the page key c11n derived for a hash route').toBe('/')
 
     // Another hash route: a different page, so its own (empty) comment list.
+    // Short explicit timeouts so the failure today is the badge assertion, fast
+    // and specific, rather than a 10 s expect-timeout on a route that renders.
     await page.goto('/#/')
     await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
-    await expect(page.locator('.c11n-badge'), 'the article comment must not follow you to /#/').toHaveCount(0)
+    await expect(page.locator('.c11n-badge'), 'the article comment must not follow you to /#/').toHaveCount(0, {
+      timeout: 2_000,
+    })
 
     await page.goto(PROFILE_PATH)
     await expect(page.locator('.profile-page h4')).toBeVisible()
-    await expect(page.locator('.c11n-badge'), `the article comment must not follow you to ${PROFILE_PATH}`).toHaveCount(0)
+    await expect(page.locator('.c11n-badge'), `the article comment must not follow you to ${PROFILE_PATH}`).toHaveCount(
+      0,
+      { timeout: 2_000 },
+    )
+    expect(mocked.unmocked, 'API requests with no mock on the hash-route pages').toEqual([])
   })
 
   test("the overlay's shadow-DOM styles do not leak into the app", async ({ page, browser }) => {
@@ -701,6 +728,7 @@ test.describe('realworld upstream compatibility', () => {
     let throughStyles: Record<string, string>
     let directStyles: Record<string, string>
     try {
+      expect(direct.mocked.unmocked, 'API requests with no mock on the direct /#/').toEqual([])
       const read = (p: Page) =>
         p.evaluate(() => {
           const pick = (selector: string, prop: keyof CSSStyleDeclaration) => {

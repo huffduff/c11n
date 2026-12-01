@@ -61,14 +61,16 @@ The checkout is used **read-only, at the pin**:
 - dependencies come from `pnpm install --frozen-lockfile` at the pinned pnpm
   version through corepack. The install runs the app's own `prepare` script
   (simple-git-hooks), so it runs with `SKIP_INSTALL_SIMPLE_GIT_HOOKS=1`, and a
-  check afterwards refuses to continue if any non-sample hook appeared in
-  `.git/hooks`. The install stamp (manifests + lockfile hash) lives in `.stack`,
-  never in the checkout; `node_modules` is the only thing written there.
+  check afterwards refuses to continue if the install created or modified a
+  hook in `.git/hooks` (hooks that were already there are the operator's and
+  are left alone). The install stamp (manifests + lockfile hash) lives in
+  `.stack`, never in the checkout; `node_modules` is the only thing written
+  there.
 
 `.stack/realworld.json` records the checkout path and the API origin the app's
-own `.env` resolves, which is what the probe's mocks target. Both fixture ports
-are preflighted like the others, and the upstream is plain http (as the app's
-dev server is), so `C11N_UPSTREAM_TLS` stays `verify`.
+own `.env` resolves, which is what the probe's mocks target. All three fixture
+ports are preflighted like the others, and the upstream is plain http (as the
+app's dev server is), so `C11N_UPSTREAM_TLS` stays `verify`.
 
 `fetch-tools.sh` builds Caddy with xcaddy (needs `go`, pinned in
 `.tool-versions`; `asdf install` if the shim says no version is set) and the

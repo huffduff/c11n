@@ -46,7 +46,10 @@ export default defineConfig({
   globalTeardown: './global-teardown.ts',
   // Whole-suite ceiling. `up` alone can take ~20 s on a cold cache (plus the
   // vite build for the go fixture); leave room for the stack to boot plus
-  // every spec.
+  // every spec. The realworld fixture's slowest step is its checkout + frozen
+  // install: a cold run (managed clone removed, pnpm store warm) measured
+  // ~40 s end to end including all nine specs, so the ceiling stays the same
+  // for every fixture rather than being raised for one.
   globalTimeout: 5 * 60_000,
   timeout: 30_000,
   expect: { timeout: 10_000 },

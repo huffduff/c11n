@@ -342,10 +342,11 @@ build_go_fixture() {
 # `pnpm install --frozen-lockfile` runs the checkout's own `prepare` script
 # (simple-git-hooks), which would write .git/hooks and so MODIFY the checkout.
 # SKIP_INSTALL_SIMPLE_GIT_HOOKS=1 is simple-git-hooks' documented switch for
-# that, and the install is followed by a check that no non-sample hook exists,
-# so a future version of that package that ignores the switch fails loudly here
-# instead of silently dirtying the pin. No tracked file is written: the install
-# stamp lives in $STATE_DIR, not in the checkout.
+# that, and the install is bracketed by a snapshot of the non-sample hooks: a
+# hook the install creates or rewrites fails loudly here instead of silently
+# dirtying the pin, while hooks the operator already had are left alone. No
+# tracked file is written: the install stamp lives in $STATE_DIR, not in the
+# checkout.
 
 realworld_dir() { printf '%s' "${C11N_REALWORLD_DIR:-$STATE_DIR/vue3-realworld-example-app}"; }
 
@@ -369,9 +370,10 @@ realworld_node_version() {
 #
 # The one definition of "the tree the probe sees is the pinned tree": the
 # env-dir branch, the managed-clone branch and the post-install re-check all go
-# through it, so they cannot drift apart.
+# through it, so they cannot drift apart. A failing `git status` is an error,
+# not an empty result: an unreadable tree must not pass as clean.
 realworld_tracked_changes() {
-	git -C "$1" status --porcelain --untracked-files=no 2>/dev/null || true
+	git -C "$1" status --porcelain --untracked-files=no
 }
 
 # realworld_check_tracked_clean <dir> <label>...
@@ -379,7 +381,9 @@ realworld_tracked_changes() {
 # or "realworld checkout at <dir>"), so the fix-it advice points at the right knob.
 realworld_check_tracked_clean() {
 	local dir="$1" label="$2" dirty
-	dirty="$(realworld_tracked_changes "$dir")"
+	if ! dirty="$(realworld_tracked_changes "$dir")"; then
+		die "git status failed in $label; refusing to treat a checkout whose state cannot be read as clean (is it a git checkout, and readable?)"
+	fi
 	[ -n "$dirty" ] || return 0
 	if [ "${C11N_REALWORLD_ALLOW_DIRTY:-0}" = 1 ]; then
 		log "WARNING: $label has uncommitted changes to tracked files; a pass is NOT evidence about the pin (C11N_REALWORLD_ALLOW_DIRTY=1):"
@@ -391,17 +395,40 @@ $(printf '%s\n' "$dirty" | sed 's/^/  /')
 The probe must run against a clean checkout of REALWORLD_REF. Commit or stash them (untracked files such as node_modules are fine), or set C11N_REALWORLD_ALLOW_DIRTY=1 to run against that tree anyway (a pass is then not evidence about the pin)."
 }
 
-# realworld_check_no_hooks <dir>: the install must not have written .git/hooks.
-# The checkout is unmodified apart from gitignored node_modules; a hook is not
-# tracked, so `git status` would never show it, and the next `git commit` in
-# that tree would run it.
+# realworld_hooks_snapshot <dir>: `sha256  name` for every non-sample hook in
+# the checkout, sorted, or nothing when there is none. Names alone would miss a
+# hook the install REWRITES in place (simple-git-hooks does exactly that), so
+# the content hash is what makes "changed" visible.
+realworld_hooks_snapshot() {
+	local dir="$1" hooks f
+	hooks="$dir/.git/hooks"
+	[ -d "$hooks" ] || return 0
+	find "$hooks" -maxdepth 1 -type f ! -name '*.sample' -print0 2>/dev/null |
+		while IFS= read -r -d '' f; do
+			printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "${f##*/}"
+		done | sort
+}
+
+# realworld_check_no_hooks <dir> <before-file>: the install must not have
+# created or modified a hook.
+#
+# Hooks present BEFORE the install are the operator's own — a checkout someone
+# installed normally has pre-commit/pre-push written by simple-git-hooks, and
+# that is not this run's doing, so it is not an error. Only a hook that appears
+# or changes across the install is. A hook is not tracked, so `git status` would
+# never show it, and the next `git commit` in that tree would run it.
 realworld_check_no_hooks() {
-	local dir="$1" stray
-	stray="$(find "$dir/.git/hooks" -maxdepth 1 -type f ! -name '*.sample' 2>/dev/null || true)"
-	[ -z "$stray" ] && return 0
-	die "the dependency install wrote git hooks into $dir/.git/hooks:
-$(printf '%s\n' "$stray" | sed 's/^/  /')
-The checkout must stay unmodified apart from node_modules. Delete those hooks and investigate why SKIP_INSTALL_SIMPLE_GIT_HOOKS=1 was not honoured."
+	local dir="$1" before="$2" after_file changed
+	[ -f "$before" ] || die "internal: the hook snapshot $before is missing; realworld_install_deps must take it before installing"
+	after_file="$STATE_DIR/realworld-hooks.after"
+	realworld_hooks_snapshot "$dir" >"$after_file"
+	changed="$(comm -13 "$before" "$after_file" || true)"
+	rm -f "$after_file"
+	[ -z "$changed" ] && return 0
+	die "the dependency install created or modified git hooks in $dir/.git/hooks:
+$(printf '%s\n' "$changed" | sed 's/^/  /')
+(the left column is the sha256 of the hook as it is now; entries are hooks that were absent from, or differed from, the snapshot taken before the install)
+The checkout must stay unmodified apart from node_modules. Delete the hooks the install wrote and investigate why SKIP_INSTALL_SIMPLE_GIT_HOOKS=1 was not honoured."
 }
 
 ensure_realworld_checkout() {
@@ -483,7 +510,7 @@ realworld_pnpm_version() {
 # would itself be a modification, and pnpm already writes node_modules there
 # (gitignored).
 realworld_install_deps() {
-	local dir stamp want log_path pnpm_version node_version
+	local dir stamp want log_path pnpm_version node_version hooks_before
 	dir="$(realworld_dir)"
 	stamp="$STATE_DIR/realworld-pnpm-install.stamp"
 	[ -f "$dir/package.json" ] ||
@@ -495,6 +522,10 @@ realworld_install_deps() {
 	pnpm_version="$(realworld_pnpm_version "$dir")"
 	node_version="$(realworld_node_version)"
 	want="$dir $(cat "$dir/package.json" "$dir/pnpm-workspace.yaml" "$dir/pnpm-lock.yaml" | sha256sum | cut -d' ' -f1)"
+	# Taken BEFORE the install: only a hook that appears or changes across it is
+	# this run's doing (see realworld_check_no_hooks).
+	hooks_before="$STATE_DIR/realworld-hooks.before"
+	realworld_hooks_snapshot "$dir" >"$hooks_before"
 	if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ] && [ -x "$dir/node_modules/.bin/vite" ]; then
 		log "realworld: node_modules matches the manifests (skipping install)"
 	else
@@ -513,10 +544,11 @@ realworld_install_deps() {
 		fi
 		printf '%s\n' "$want" >"$stamp"
 	fi
-	# Both checks are about the checkout, not about whether we installed this
-	# time: a tree left dirty or hook-y by an earlier run must fail just the same.
-	realworld_check_no_hooks "$dir"
+	# Both checks are about what THIS run's install did: a hook or a tracked
+	# change it introduced fails the run.
+	realworld_check_no_hooks "$dir" "$hooks_before"
 	realworld_check_tracked_clean "$dir" "realworld checkout at $dir (after pnpm install)"
+	rm -f "$hooks_before"
 }
 
 # realworld_api_host <dir>: the origin the app's own bundle calls, i.e. what the
@@ -524,15 +556,33 @@ realworld_install_deps() {
 # the checkout's .env (Vite loads it in dev) and handed to the specs through
 # $STATE_DIR/realworld.json, so the mocks can never target a different host
 # than the one the app resolves.
+#
+# Vite's own precedence (.env < .env.local < .env.[mode] < .env.[mode].local)
+# decides the effective value, and `.env.development` is loaded in `vite dev`.
+# A file with a HIGHER precedence than .env that sets VITE_API_HOST would make
+# the app call an origin this function never reads, so its presence is refused
+# rather than silently mis-mocked.
 realworld_api_host() {
-	local dir="$1" host
+	local dir="$1" host f
+	for f in .env.local .env.development .env.development.local; do
+		[ -f "$dir/$f" ] || continue
+		if grep -Eq '^[[:space:]]*(export[[:space:]]+)?VITE_API_HOST[[:space:]]*=' "$dir/$f"; then
+			die "the realworld checkout at $dir has $f, which sets VITE_API_HOST and, by Vite's load order, takes precedence over .env; this fixture only reads .env. Remove that line from $f, or run against a checkout that has none."
+		fi
+	done
 	[ -f "$dir/.env" ] ||
 		die "the realworld checkout at $dir has no .env; VITE_API_HOST is what decides the API origin, and the probe's mocks must target it"
-	host="$(sed -n 's/^[[:space:]]*VITE_API_HOST[[:space:]]*=[[:space:]]*//p' "$dir/.env" | tail -n1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
-	host="${host%\"}"
-	host="${host#\"}"
-	host="${host%\'}"
-	host="${host#\'}"
+	# `export VITE_API_HOST=...` and a trailing ` # comment` are both legal in
+	# .env files (Vite's dotenv accepts the former), so accept them here: the
+	# value must be what the app would actually use.
+	host="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?VITE_API_HOST[[:space:]]*=[[:space:]]*//p' "$dir/.env" | tail -n1)"
+	host="${host%$'\r'}"
+	host="${host%%[[:space:]]#*}"
+	host="$(printf '%s' "$host" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+	case "$host" in
+	\"*\") host="${host#\"}"; host="${host%\"}" ;;
+	\'*\') host="${host#\'}"; host="${host%\'}" ;;
+	esac
 	[ -n "$host" ] || die "no VITE_API_HOST set in $dir/.env"
 	printf '%s' "${host%/}"
 }

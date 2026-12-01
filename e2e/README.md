@@ -86,6 +86,25 @@ caught too — on 127.0.0.1 or ::1, and it will not adopt a foreign process. It
 stops whatever it did start if any step fails, and the `go` fixture is built
 before anything starts, so a build error leaves nothing running.
 
+## CI
+
+`.github/workflows/ci.yml` runs the suite as a matrix, one stack per leg:
+`e2e (vite)`, `e2e (go)` and `e2e (realworld)`, all on the same job. The
+`realworld` leg is the same steps as the demo legs — the fixture selects
+`specs/upstream-compat.spec.ts` — plus a pnpm store/corepack cache keyed on
+`scripts/tools.env`. The app is not checked out by a second `actions/checkout`:
+`stack.sh` shallow-clones `REALWORLD_REF` into `.stack/` itself, which is the
+path a local run takes and keeps the sha only in `scripts/tools.env`. The leg
+asserts the pinned pnpm (`corepack pnpm@<REALWORLD_PNPM> --version`) before
+the install runs, so a corepack/download regression fails early and visibly.
+
+Failure artifacts differ on purpose: the demo legs upload
+`playwright-report`/`test-results`/`.stack/*.log`; the realworld leg uploads
+`.stack/*.log` only (`realworld-logs`) — its trace is off and the pinned
+third-party app's report is not this repo's to keep (task 4.4). Its install
+also runs with `SKIP_INSTALL_SIMPLE_GIT_HOOKS=1` and the post-install check
+refuses to continue if a `.git/hooks` file appeared or changed.
+
 ## This box: Playwright browsers
 
 `PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools` is exported here and points at an

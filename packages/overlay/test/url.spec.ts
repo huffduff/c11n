@@ -51,6 +51,35 @@ describe('normalizePath', () => {
     // Load-bearing for room-per-URL matching: %20 and + normalize the same.
     expect(normalizePath('/a?x=a%20b')).toBe(normalizePath('/a?x=a+b'))
   })
+
+  it('ignores ordinary anchors and lone # (they are not page identity)', () => {
+    expect(normalizePath('/pricing#faq')).toBe('/pricing')
+    expect(normalizePath('/pricing#')).toBe('/pricing')
+    expect(normalizePath('/pricing')).toBe('/pricing')
+    expect(normalizePath('/#')).toBe('/')
+    // A '#' fragment that is not a router path ('#!foo', not '#!/foo').
+    expect(normalizePath('/p#!foo')).toBe('/p')
+  })
+
+  it('keeps hash-router fragments as part of the key (ADR 0010)', () => {
+    expect(normalizePath('/#/article/x')).toBe('/#/article/x')
+    // '#!/' (the old hashbang) is the same route as '#/'.
+    expect(normalizePath('/#!/article/x')).toBe('/#/article/x')
+    expect(normalizePath('/#/')).toBe('/#/')
+    expect(normalizePath('/#!/')).toBe('/#/')
+  })
+
+  it('normalizes the query inside a hash-router fragment like the real query', () => {
+    expect(normalizePath('/app/#/a?utm_source=x&b=2&a=1')).toBe('/app/#/a?a=1&b=2')
+    // All-tracking hash query leaves no trailing '?'.
+    expect(normalizePath('/#/a?utm_source=x')).toBe('/#/a')
+    // Repeated keys keep insertion order after the stable sort.
+    expect(normalizePath('/#/a?t=2&t=1')).toBe('/#/a?t=2&t=1')
+  })
+
+  it('normalizes a real query and a hash-router query independently', () => {
+    expect(normalizePath('/s?z=1&utm_source=q#/r?b=2&utm_medium=m&a=1')).toBe('/s?z=1#/r?a=1&b=2')
+  })
 })
 
 describe('onNavigate', () => {
@@ -135,6 +164,46 @@ describe('onNavigate', () => {
     unsub1()
     history.pushState(null, '', '/d4')
     expect(cb1).toHaveBeenCalledTimes(2)
+  })
+
+  it('fires on hashchange when the hash route changed', () => {
+    history.replaceState(null, '', '/#/a')
+    const cb = vi.fn()
+    cleanup = onNavigate(cb)
+    // jsdom does not emit hashchange for replaceState; simulate the browser's
+    // event after the fragment moved (what `location.hash = '#/b'` produces).
+    history.replaceState(null, '', '/#/b')
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    expect(cb).toHaveBeenCalledTimes(1)
+    expect(cb).toHaveBeenLastCalledWith('/#/b')
+  })
+
+  it('fires on pushState to a new hash route', () => {
+    history.replaceState(null, '', '/#/')
+    const cb = vi.fn()
+    cleanup = onNavigate(cb)
+    history.pushState(null, '', '/#/article/x')
+    expect(cb).toHaveBeenCalledTimes(1)
+    expect(cb).toHaveBeenLastCalledWith('/#/article/x')
+  })
+
+  it('does not fire for an anchor-only change', () => {
+    history.replaceState(null, '', '/pricing')
+    const cb = vi.fn()
+    cleanup = onNavigate(cb)
+    history.replaceState(null, '', '/pricing#faq')
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    expect(cb).toHaveBeenCalledTimes(0)
+  })
+
+  it('cleanup removes the hashchange listener', () => {
+    history.replaceState(null, '', '/#/a')
+    const cb = vi.fn()
+    const unsub = onNavigate(cb)
+    unsub()
+    history.replaceState(null, '', '/#/b')
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    expect(cb).toHaveBeenCalledTimes(0)
   })
 
   it('never resurrects a callback under out-of-order cleanup', () => {

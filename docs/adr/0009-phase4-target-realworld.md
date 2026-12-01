@@ -42,9 +42,10 @@ repo shows at `741c215`:
 - Mocking costs no proxy coverage: the API is cross-origin and never goes
   through the proxy anyway. What it skips is real CORS from the review
   host; that was checked once by hand and is not in CI.
-- **Hash routing is expected to be a finding:** c11n keys pages by URL
-  path, so every page of this app would share one comment list. Fixing it
-  is Phase 4 work (4.3).
+- **Hash routing is a finding, fixed:** the probe found that c11n keyed
+  pages by URL path, so every page of this app shared one comment list.
+  ADR 0010 now makes `#/...` fragments part of page identity (task 4.3),
+  and the probe's expected-fail test is green.
 - The repo is public, so CI needs no credential to check it out.
 - CI needs pnpm (corepack / pinned version) for the app's install.
 - The Go-served topology stays covered by the generic `go` fixture.

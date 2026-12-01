@@ -252,11 +252,13 @@ const REALTIME_PATH = '/__c11n/pb/api/realtime'
 interface Network {
   failed: string[]
   abortedSse: string[]
+  /** Comment-list GETs cancelled by a navigation (see collectNetwork). */
+  abortedCommentLists: string[]
   realtimeStreams: number
 }
 
 function collectNetwork(page: Page): Network {
-  const net: Network = { failed: [], abortedSse: [], realtimeStreams: 0 }
+  const net: Network = { failed: [], abortedSse: [], abortedCommentLists: [], realtimeStreams: 0 }
   page.on('response', (res) => {
     if (res.url().includes(REALTIME_PATH) && res.status() === 200) net.realtimeStreams++
     if (res.url().startsWith(REVIEW_ORIGIN) && res.status() >= 400) {
@@ -268,6 +270,18 @@ function collectNetwork(page: Page): Network {
     const entry = `requestfailed ${req.method()} ${normalize(req.url())} (${req.failure()?.errorText ?? '?'})`
     if (req.url().includes(REALTIME_PATH) && req.failure()?.errorText === 'net::ERR_ABORTED') {
       net.abortedSse.push(entry)
+      return
+    }
+    // Since ADR 0010 the overlay loads a comment list per route, and a
+    // navigation that leaves the route cancels the still-running GET
+    // (net::ERR_ABORTED, decided by the renderer, never by the proxy). Count
+    // them separately and only fail the run on anything else.
+    if (
+      req.failure()?.errorText === 'net::ERR_ABORTED' &&
+      req.method() === 'GET' &&
+      req.url().includes('/api/collections/comments/records')
+    ) {
+      net.abortedCommentLists.push(entry)
       return
     }
     net.failed.push(entry)
@@ -477,7 +491,8 @@ test.describe('realworld upstream compatibility', () => {
       // (d) exactly ONE new overlay stream for the route's document load...
       console.log(
         `[compat ${route.label}] overlay realtime streams: ${net.realtimeStreams} established ` +
-          `(${streamsBefore} at the sign-in baseline), ${net.abortedSse.length} aborted by navigation`,
+          `(${streamsBefore} at the sign-in baseline), ${net.abortedSse.length} aborted by navigation, ` +
+          `${net.abortedCommentLists.length} comment-list loads cancelled by navigation`,
       )
       await expect
         .poll(() => net.realtimeStreams, {
@@ -562,11 +577,21 @@ test.describe('realworld upstream compatibility', () => {
     await expect.poll(() => net.realtimeStreams).toBeGreaterThan(0)
     const streamsBefore = net.realtimeStreams
     errors.clear()
+    // The overlay fetches the new route's comment list as soon as the path
+    // changes (ADR 0010); let that answer before reloading. A reload mid-fetch
+    // aborts it — the harness's abort, not the proxy's, and the "failed
+    // same-origin requests" check below would otherwise count it.
+    const settingsComments = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/collections/comments/records') &&
+        decodeURIComponent(res.url()).includes('path = "/#/settings"'),
+    )
     await page.getByRole('link', { name: 'Settings', exact: true }).click()
     await expect(page).toHaveURL(/#\/settings$/)
     // Let the lazy route finish before reloading (a reload mid-import aborts
     // the chunk request, which is the harness's abort, not the proxy's).
     await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
+    await settingsComments
     await page.reload()
     await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
     await expect(page.locator('.c11n-toolbar')).toBeVisible()
@@ -622,11 +647,8 @@ test.describe('realworld upstream compatibility', () => {
     await commentOn(page, ARTICLE_ANCHOR, 'compat: pinned to the article body')
 
     // Stored through the proxy, once, with the body the composer was given.
-    // The page KEY is deliberately not asserted here: it is whatever the
-    // overlay derives, and today that is `/` for every hash route — the
-    // hash-route test below is where that behaviour shows up as a finding
-    // (there too the key is only logged, so a fix flips that test to an
-    // unexpected pass rather than leaving it pinned to the bug).
+    // The key asserted by the hash-route test below is the route itself
+    // (ADR 0010); here it is only logged.
     await expect
       .poll(async () => (await listComments()).map((c) => c.body))
       .toEqual(['compat: pinned to the article body'])
@@ -655,27 +677,13 @@ test.describe('realworld upstream compatibility', () => {
   })
 
   /**
-   * FINDING (expected red): c11n keys a page by `normalizePath(location.href)`,
-   * and that function strips the fragment — `packages/overlay/src/lib/url.ts`
-   * returns `url.pathname` (+ search) only, and `App.vue` feeds it to
-   * `comments.setPath()` on every navigation. This app is on
-   * createWebHashHistory, so EVERY route's pathname is `/`: a comment created
-   * on /#/article/<slug> is stored with path `/` and is therefore shown on the
-   * home feed and on every profile page, and vice versa. Evidence recorded by
-   * the test: the stored `path` in PocketBase is `/`, and the toolbar's
-   * per-page unresolved badge (comments.unresolvedCount, current path only)
-   * keeps showing the article's comment after navigating to /#/ and
-   * /#/profile/<u>. Fixing it is task 4.3 (per this plan); nothing here may be
-   * weakened to make it green.
+   * ADR 0010: a `#/...` fragment is part of page identity, so each hash route
+   * has its own comment list. This app is on createWebHashHistory — every
+   * route's pathname is `/` — so before task 4.3 a comment created on
+   * `/#/article/<slug>` was stored with path `/` and followed the reviewer to
+   * the home feed and every profile page.
    */
   test('comments on two different hash routes stay separate', async ({ page }) => {
-    test.fail()
-    test.info().annotations.push({
-      type: 'finding',
-      description:
-        'hash routes share one page key: normalizePath() strips the fragment (packages/overlay/src/lib/url.ts), ' +
-        'so /#/article/article-title and /#/ are both stored as "/"',
-    })
     const mocked = await installApiMocks(page.context())
     await signInAs(page)
     await landingReady(page)
@@ -686,20 +694,16 @@ test.describe('realworld upstream compatibility', () => {
     await commentOn(page, ARTICLE_ANCHOR, BODY)
     await expect(page.locator('.c11n-badge')).toHaveText('1')
 
-    // The key c11n stored, printed as EVIDENCE and never asserted on: asserting
-    // it equals '/' would assert the bug, so the test would keep failing after a
-    // per-hash-route key lands and could never flip to "unexpected pass". The
-    // verdict below comes only from whether the comment stays on its route.
+    // ADR 0010: the stored key IS the hash route, not `/`.
     await expect.poll(async () => (await listComments()).length).toBe(1)
     const stored = (await listComments())[0]
     console.log(
       `\n[compat hash routes] comment stored with page key ${JSON.stringify(stored.path)} ` +
         `(article route was ${ARTICLE_PATH})`,
     )
+    expect(stored.path, 'the stored page key is the hash route').toBe(ARTICLE_PATH)
 
     // Another hash route: a different page, so its own (empty) comment list.
-    // Short explicit timeouts so the failure today is the badge assertion, fast
-    // and specific, rather than a 10 s expect-timeout on a route that renders.
     await page.goto('/#/')
     await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
     await expect(page.locator('.c11n-badge'), 'the article comment must not follow you to /#/').toHaveCount(0, {

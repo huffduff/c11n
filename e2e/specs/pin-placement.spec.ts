@@ -7,22 +7,31 @@ import { createUser, resetData, seedComment, signInAs } from '../fixtures'
  * to push it past the right edge. The pin must stay fully inside the viewport
  * from 1280px down to 375px, and clear of the overlay's own fixed chrome.
  *
- * "Viewport" here is the *paintable* viewport: document.documentElement
- * clientWidth/clientHeight, which exclude the scrollbar gutter that
- * window.innerWidth/innerHeight include. A pin clamped to innerWidth sits
- * under the scrollbar on any page that scrolls.
+ * "Viewport" here is the *paintable* viewport, the one a `position: fixed`
+ * pin is painted in: documentElement.clientWidth/clientHeight in standards
+ * mode, which exclude the scrollbar gutter that window.innerWidth/innerHeight
+ * include (a pin clamped to innerWidth sits under the scrollbar). Quirks mode
+ * is the exception — there documentElement.clientHeight is the DOCUMENT
+ * height — so the body element is the viewport box; see paintableViewport()
+ * and packages/overlay/src/lib/pins.ts.
  */
 
 test.beforeEach(async () => {
   await resetData()
 })
 
-/** The area a fixed element can actually be seen in (no scrollbar gutter). */
+/**
+ * The area a fixed element can actually be seen in, mirroring the overlay's
+ * own paintableViewport() (pins.ts): standards mode uses documentElement,
+ * quirks mode (a reviewed page with no doctype) uses body, where
+ * documentElement.clientHeight is the document height. Getting this wrong
+ * makes a placement assertion vacuous.
+ */
 async function paintableViewport(page: Page) {
-  return page.evaluate(() => ({
-    width: document.documentElement.clientWidth,
-    height: document.documentElement.clientHeight,
-  }))
+  return page.evaluate(() => {
+    const el = document.compatMode === 'BackCompat' ? document.body : document.documentElement
+    return { width: el.clientWidth, height: el.clientHeight }
+  })
 }
 
 /**
@@ -119,14 +128,6 @@ test.describe('6.2 pins stay inside the viewport', () => {
  * overlay into any text/html response, so it gets the overlay like the SPA.
  */
 test.describe('6.2 pins on a quirks-mode page (no doctype)', () => {
-  /** The paintable viewport in quirks mode: body is the viewport box. */
-  async function quirksViewport(page: Page) {
-    return page.evaluate(() => ({
-      width: document.body.clientWidth,
-      height: document.body.clientHeight,
-    }))
-  }
-
   test('a full-width pin stays inside the viewport and hides when scrolled out', async ({
     page,
   }) => {
@@ -141,7 +142,12 @@ test.describe('6.2 pins on a quirks-mode page (no doctype)', () => {
     await page.goto('/quirks.html')
 
     // Prove the premise before asserting on pins: BackCompat, and the
-    // documentElement height is the document, not the window.
+    // documentElement height is the document, not the window. The body box is
+    // the viewport; the bounds are sanity checks on this fixture, not the
+    // regression assertions — pre-fix the clamp used the document height, so
+    // a wide pin could still land "inside" it. The scroll-out check below is
+    // the half that fails pre-fix; the placement half guards against the
+    // fixture silently shrinking the viewport.
     const geometry = await page.evaluate(() => ({
       compatMode: document.compatMode,
       htmlHeight: document.documentElement.clientHeight,
@@ -149,6 +155,7 @@ test.describe('6.2 pins on a quirks-mode page (no doctype)', () => {
     }))
     expect(geometry.compatMode).toBe('BackCompat')
     expect(geometry.bodyHeight, 'body.clientHeight is the viewport').toBeLessThanOrEqual(720)
+    expect(geometry.bodyHeight, 'and it is a real viewport, not a collapsed body').toBeGreaterThan(600)
     expect(
       geometry.htmlHeight,
       'documentElement.clientHeight is the document height in quirks mode',
@@ -158,8 +165,9 @@ test.describe('6.2 pins on a quirks-mode page (no doctype)', () => {
     await expect(pin).toHaveCount(1)
     await expect(pin).toBeVisible()
 
+    // Sanity check (see above): the pin's box is on screen in the viewport box.
     const box = (await pin.boundingBox())!
-    const vp = await quirksViewport(page)
+    const vp = await paintableViewport(page)
     expect(box.x, 'left edge is on screen').toBeGreaterThanOrEqual(0)
     expect(box.y, 'top edge is on screen').toBeGreaterThanOrEqual(0)
     expect(box.x + box.width, 'right edge is inside the viewport').toBeLessThanOrEqual(vp.width)

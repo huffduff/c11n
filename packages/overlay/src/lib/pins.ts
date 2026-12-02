@@ -69,7 +69,9 @@ export interface ViewportSize {
  * Not visualViewport: it shrinks under pinch-zoom while the fixed pins stay
  * anchored to the layout viewport, so a zoomed pin would be clamped against a
  * box it is not painted in. innerWidth/innerHeight are the last resort for a
- * document whose element reports 0 (detached, or jsdom without layout).
+ * document whose element reports 0 (detached, or jsdom without layout); they
+ * include the scrollbar gutter, so they are a fallback, never the first
+ * choice.
  */
 export function paintableViewport(doc: Document): ViewportSize {
   const el = doc.compatMode === 'BackCompat' ? doc.body : doc.documentElement

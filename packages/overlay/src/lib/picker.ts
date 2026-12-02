@@ -4,15 +4,17 @@
  * Deliberately thin: all state decisions live in the comments store; this
  * module only owns raw DOM listeners so the logic above it stays testable.
  *
- * Highlight approach (v1 deviation from the plan): the hovered element gets a
- * temporary inline `outline` whose previous inline value is saved/restored.
- * The plan prefers a positioned overlay rect that never touches the reviewed
- * DOM — TODO(Task 11): reuse the PinLayer rect machinery for hover highlight
- * and drop the inline-style mutation. Same caveat applies to the crosshair
- * cursor (inline `document.body.style.cursor` save/restore).
+ * Highlight approach (ADR 0004): a hover ring drawn inside the overlay's
+ * shadow root by lib/highlight. The reviewed element is read, never written —
+ * no inline outline, no class. (The crosshair cursor still goes on
+ * document.body's inline style; it is chrome, not the reviewed element, and
+ * is restored on exit.)
  */
+import { createHighlightBox } from './highlight'
 
 const HOST_ID = 'c11n-root'
+
+const HIGHLIGHT_COLOR = '#4f6df5'
 
 // The most recently picked element, for Composer positioning. Element refs
 // don't belong in Pinia state (non-serializable, devtools noise); a
@@ -40,30 +42,25 @@ function insideHost(e: Event): boolean {
   return target instanceof Element && target.closest(`#${HOST_ID}`) !== null
 }
 
-const HIGHLIGHT_OUTLINE = '2px solid #4f6df5'
-
 /**
  * Start element picking: capture-phase listeners on `document` so the
  * reviewed SPA never sees the click (no accidental navigation). Clicks whose
  * composedPath includes the #c11n-root host are ignored — overlay UI stays
  * fully interactive while picking.
  *
- * Returns a cleanup function that removes all listeners and restores any
- * highlight/cursor mutation.
+ * Returns a cleanup function that removes all listeners, the highlight ring
+ * and the cursor override.
  */
 export function startPicking(onPick: (el: Element) => void): () => void {
   const prevCursor = document.body.style.cursor
   document.body.style.cursor = 'crosshair'
 
-  let highlighted: HTMLElement | null = null
-  let prevOutline = ''
-  let prevOutlineOffset = ''
+  const highlight = createHighlightBox()
+  let highlighted: Element | null = null
 
   const clearHighlight = () => {
-    if (!highlighted) return
-    highlighted.style.outline = prevOutline
-    highlighted.style.outlineOffset = prevOutlineOffset
     highlighted = null
+    highlight.hide()
   }
 
   const onClick = (e: MouseEvent) => {
@@ -80,16 +77,14 @@ export function startPicking(onPick: (el: Element) => void): () => void {
   const onMouseOver = (e: MouseEvent) => {
     if (insideHost(e)) return
     const el = e.target
-    if (!(el instanceof HTMLElement)) return
-    clearHighlight()
+    if (!(el instanceof Element)) return
     highlighted = el
-    prevOutline = el.style.outline
-    prevOutlineOffset = el.style.outlineOffset
-    el.style.outline = HIGHLIGHT_OUTLINE
-    el.style.outlineOffset = '1px'
+    highlight.show(el, { color: HIGHLIGHT_COLOR, width: 2, pad: 1 })
   }
 
   const onMouseOut = (e: MouseEvent) => {
+    // Moving between descendants fires mouseout on the ancestor too: only the
+    // element we are tracking ends the highlight.
     if (e.target === highlighted) clearHighlight()
   }
 
@@ -102,6 +97,7 @@ export function startPicking(onPick: (el: Element) => void): () => void {
     document.removeEventListener('mouseover', onMouseOver, true)
     document.removeEventListener('mouseout', onMouseOut, true)
     clearHighlight()
+    highlight.destroy()
     document.body.style.cursor = prevCursor
   }
 }

@@ -534,12 +534,17 @@
   font-weight: 600;
 }
 
-/* Marker class for the sidebar's jump-to-element flash. The element lives in
-   the reviewed page's light DOM (outside our shadow root), so the visible
-   effect is an inline outline set by Sidebar.vue — this rule only covers
-   overlay-owned elements and acts as a documented hook. */
-.c11n-flash {
-  transition: outline-color 0.2s ease-in-out;
+/* The hover/flash ring (lib/highlight): positioned from the target's
+   getBoundingClientRect and drawn inside the shadow root, so the reviewed
+   element is never written to (ADR 0004). Below the pin layer and toolbar;
+   pointer-events:none so it can never swallow a click. */
+.c11n-highlight {
+  position: fixed;
+  z-index: 2147483645;
+  display: none;
+  box-sizing: border-box;
+  border-radius: 2px;
+  pointer-events: none;
 }
 
 /* ---- Invite section (sidebar, owner/team only) --------------------------- */

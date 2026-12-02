@@ -150,8 +150,14 @@ describe('Sidebar.vue', () => {
     await wrapper.find('.c11n-sidebar-row').trigger('click')
 
     expect(store.activeCommentId).toBe('c-here')
+    // ADR 0004: the flash is a ring inside the shadow root, not a write to
+    // the reviewed element.
     const el = document.querySelector('#alpha')!
-    expect(el.classList.contains('c11n-flash')).toBe(true)
+    expect(el.getAttribute('style')).toBeNull()
+    expect(el.getAttribute('class')).toBeNull()
+    const box = document.querySelector('.c11n-highlight') as HTMLElement | null
+    expect(box).not.toBeNull()
+    expect(box!.style.display).toBe('block')
   })
 
   it('renders seq number in sidebar row when present', () => {
@@ -161,13 +167,15 @@ describe('Sidebar.vue', () => {
     expect(seq.text()).toBe('#17')
   })
 
-  // Review fix (Task 12 blocker): rapid double-click must never leave the
-  // flash outline behind permanently on the reviewed page.
-  it('double-clicking a row restores the original outline after the flash', async () => {
+  // Review fix (Task 12 blocker), restated for the shadow-root flash: a rapid
+  // double-click must never leave anything behind on the reviewed element, and
+  // the ring must go away when the (restarted) timer ends.
+  it('double-clicking a row leaves the element untouched and hides the ring', async () => {
     vi.useFakeTimers()
     try {
       const el = document.querySelector('#alpha') as HTMLElement
       el.style.outline = '1px dotted blue' // customer's own inline style
+      const before = { style: el.getAttribute('style'), cls: el.getAttribute('class') }
       const { wrapper } = mountSidebar([rec({ id: 'c-here' })])
 
       const row = wrapper.find('.c11n-sidebar-row')
@@ -175,9 +183,13 @@ describe('Sidebar.vue', () => {
       vi.advanceTimersByTime(400) // mid-flash
       await row.trigger('click') // second click while flash active
 
+      const box = document.querySelector('.c11n-highlight') as HTMLElement
+      expect(box.style.display).toBe('block')
+
       vi.advanceTimersByTime(5000) // all timers done
-      expect(el.classList.contains('c11n-flash')).toBe(false)
-      expect(el.style.outline).toBe('1px dotted blue') // original, not orange
+      expect(box.style.display).toBe('none')
+      expect(el.getAttribute('style')).toBe(before.style)
+      expect(el.getAttribute('class')).toBe(before.cls)
     } finally {
       vi.useRealTimers()
     }

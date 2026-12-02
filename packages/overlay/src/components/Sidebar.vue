@@ -8,18 +8,19 @@
 // (`/#/article/x`, ADR 0010) the pathname does not change, so it is a
 // same-document navigation the app's own router handles and the overlay
 // re-anchors off the hashchange.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
 import { backend } from '../lib/backend'
 import { canResolve } from '../lib/permissions'
 import { resolveAnchor } from '../lib/anchor'
+import { createHighlightBox } from '../lib/highlight'
 import type { AnchorMeta } from '../lib/anchor'
 import type { CommentRec, Role } from '../lib/types'
 
 const EMPTY_META: AnchorMeta = { tag: '', text: '', rect: { x: 0, y: 0, width: 0, height: 0 } }
 const FLASH_MS = 1200
-const FLASH_OUTLINE = '3px solid #f5a94f'
+const FLASH_COLOR = '#f5a94f'
 
 const store = useCommentsStore()
 const tab = ref<'unresolved' | 'resolved'>('unresolved')
@@ -91,45 +92,33 @@ function onRowClick(c: CommentRec) {
 }
 
 /**
- * Scroll the anchored element into view and flash it. The element lives in
- * the reviewed page's light DOM where our shadow stylesheet can't reach, so
- * the visible flash is an inline outline save/restore (same pattern as the
- * picker hover highlight); the c11n-flash class is a marker/test hook.
- *
- * Re-flash safety: originals are captured once per element (WeakMap) and the
- * pending restore timer is cancelled on re-entry — a rapid double-click must
- * never capture the flash outline as the "original" and leave the customer's
- * element permanently outlined.
+ * Scroll the anchored element into view and flash it. The element lives in the
+ * reviewed page's light DOM and is never written to (ADR 0004): the visible
+ * flash is a ring inside our shadow root that tracks the element's rect, so a
+ * re-flash only retargets it and nothing is left behind on the customer's
+ * markup.
  */
-const flashTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()
-const flashOriginals = new WeakMap<HTMLElement, { outline: string; offset: string }>()
+const highlight = createHighlightBox()
+let flashTimer: ReturnType<typeof setTimeout> | null = null
+
 function flash(c: CommentRec) {
   const el = resolveAnchor({ selector: c.selector, meta: c.anchorMeta ?? EMPTY_META })
   if (!(el instanceof HTMLElement)) return
   el.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
 
-  const pending = flashTimers.get(el)
-  if (pending !== undefined) clearTimeout(pending)
-  // Only capture originals when no flash is active on this element.
-  if (!flashOriginals.has(el)) {
-    flashOriginals.set(el, { outline: el.style.outline, offset: el.style.outlineOffset })
-  }
-
-  el.classList.add('c11n-flash')
-  el.style.outline = FLASH_OUTLINE
-  el.style.outlineOffset = '2px'
-  flashTimers.set(
-    el,
-    setTimeout(() => {
-      const orig = flashOriginals.get(el)
-      el.classList.remove('c11n-flash')
-      el.style.outline = orig?.outline ?? ''
-      el.style.outlineOffset = orig?.offset ?? ''
-      flashTimers.delete(el)
-      flashOriginals.delete(el)
-    }, FLASH_MS),
-  )
+  if (flashTimer !== null) clearTimeout(flashTimer)
+  highlight.show(el, { color: FLASH_COLOR, width: 3, pad: 2 })
+  flashTimer = setTimeout(() => {
+    highlight.hide()
+    flashTimer = null
+  }, FLASH_MS)
 }
+
+onBeforeUnmount(() => {
+  if (flashTimer !== null) clearTimeout(flashTimer)
+  flashTimer = null
+  highlight.destroy()
+})
 
 // ---- Invite (task 3.9, ADR 0006 copy-link MVP) ----------------------------
 // owner/team only. The server enforces the same matrix; the UI just avoids

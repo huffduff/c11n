@@ -23,11 +23,17 @@ DOM-mutation rule tightened. **Amended by [ADR 0010](0010-page-identity-hash-rou
 
 The overlay must not write to the reviewed app's elements. That includes
 inline styles, classes and attributes. Hover highlights and the "flash"
-effect are positioned rects drawn in the shadow root.
+effect are positioned rects drawn in the shadow root
+(`packages/overlay/src/lib/highlight.ts`, one implementation shared by the
+picker and the sidebar).
 
-The code currently breaks this rule. The picker's hover outline and the
-sidebar's flash both set inline `outline` (assessment, "Doc and code
-drift"). Plan Phase 6 fixes it.
+Phase 6 (task 6.1) removed the v1 violation: the picker's hover outline and
+the sidebar's flash used to set inline `outline`/`outline-offset` and a
+`c11n-flash` class on the customer's element. Both now draw
+`.c11n-highlight` — a fixed, `pointer-events:none` box inside the shadow
+root, positioned from `getBoundingClientRect()` and rAF-throttled on
+scroll/resize. `e2e/specs/highlight.spec.ts` asserts the target's `style`
+and `class` attributes are byte-identical across a hover and a flash.
 
 ## Consequences
 

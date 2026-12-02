@@ -89,23 +89,32 @@ describe('startPicking', () => {
     expect(document.body.style.cursor).toBe('pointer')
   })
 
-  it('hover highlights via inline outline and restores it on unhover and cleanup', () => {
+  it('hover draws a shadow-root highlight and never touches the target element', () => {
     const target = document.createElement('div')
     target.style.outline = '1px dotted red'
+    target.className = 'customer-card'
+    target.setAttribute('style', 'outline: 1px dotted red; color: blue')
     document.body.appendChild(target)
+    const before = { style: target.getAttribute('style'), cls: target.getAttribute('class') }
     const stop = startPicking(() => {})
 
     hover(target)
-    expect(target.style.outline).not.toBe('1px dotted red')
-    expect(target.style.outline).toContain('solid')
+    const box = document.querySelector('.c11n-highlight') as HTMLElement | null
+    expect(box).not.toBeNull()
+    expect(box!.style.display).toBe('block')
+    // ADR 0004: the reviewed element keeps its markup exactly as it was.
+    expect(target.getAttribute('style')).toBe(before.style)
+    expect(target.getAttribute('class')).toBe(before.cls)
 
     unhover(target)
-    expect(target.style.outline).toBe('1px dotted red')
+    expect((document.querySelector('.c11n-highlight') as HTMLElement).style.display).toBe('none')
 
-    // highlight active at cleanup time is also restored
+    // highlight active at cleanup time is torn down with the picker
     hover(target)
     stop()
-    expect(target.style.outline).toBe('1px dotted red')
+    expect(document.querySelector('.c11n-highlight')).toBeNull()
+    expect(target.getAttribute('style')).toBe(before.style)
+    expect(target.getAttribute('class')).toBe(before.cls)
   })
 
   it('does not highlight elements inside the #c11n-root host', () => {
@@ -118,6 +127,7 @@ describe('startPicking', () => {
 
     hover(inner)
 
-    expect(inner.style.outline).toBe('')
+    const box = document.querySelector('.c11n-highlight') as HTMLElement | null
+    expect(box?.style.display ?? 'none').toBe('none')
   })
 })

@@ -6,21 +6,37 @@ import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, CommentRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
-import { clampPin, PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
+import { clampPin, paintableViewport, PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
 import PinLayer from '../src/components/PinLayer.vue'
 
 /**
  * jsdom's documentElement reports clientWidth/clientHeight 0 (it has no layout),
  * and PinLayer clamps to that paintable viewport. Pin the numbers the browser
- * would have for a 1024×768 window so the placement assertions mean something.
+ * would have. They are deliberately NOT jsdom's window defaults (1024×768):
+ * if PinLayer ever fell back to innerWidth/innerHeight, the assertions below
+ * would still pass on a 1024×768 stub, so the stub must differ.
  */
-function stubPaintableViewport(width = 1024, height = 768): void {
-  for (const [prop, value] of [
-    ['clientWidth', width],
-    ['clientHeight', height],
-  ] as const) {
-    Object.defineProperty(document.documentElement, prop, { configurable: true, value })
+const VIEWPORT_WIDTH = 900
+const VIEWPORT_HEIGHT = 640
+
+/** Own-property override on a jsdom object, cleared by restoreViewport(). */
+function setProp(target: object, prop: string, value: unknown): void {
+  Object.defineProperty(target, prop, { configurable: true, value })
+}
+
+function stubPaintableViewport(width = VIEWPORT_WIDTH, height = VIEWPORT_HEIGHT): void {
+  setProp(document.documentElement, 'clientWidth', width)
+  setProp(document.documentElement, 'clientHeight', height)
+}
+
+function restoreViewport(): void {
+  for (const prop of ['clientWidth', 'clientHeight']) {
+    delete (document.documentElement as unknown as Record<string, unknown>)[prop]
+    delete (document.body as unknown as Record<string, unknown>)[prop]
   }
+  delete (document as unknown as Record<string, unknown>).compatMode
+  delete (window as unknown as Record<string, unknown>).innerWidth
+  delete (window as unknown as Record<string, unknown>).innerHeight
 }
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
@@ -165,6 +181,37 @@ describe('comments store resolvePins', () => {
   })
 })
 
+describe('paintableViewport', () => {
+  afterEach(restoreViewport)
+
+  it('uses documentElement.clientWidth/Height in standards mode', () => {
+    expect(document.compatMode).toBe('CSS1Compat')
+    stubPaintableViewport(900, 640)
+    setProp(document.body, 'clientWidth', 700) // must be ignored here
+    setProp(document.body, 'clientHeight', 2400)
+
+    expect(paintableViewport(document)).toEqual({ width: 900, height: 640 })
+  })
+
+  it('uses body.clientWidth/Height in quirks mode, where documentElement.clientHeight is the document height', () => {
+    setProp(document, 'compatMode', 'BackCompat')
+    // The browser numbers: documentElement is the document, body is the viewport.
+    stubPaintableViewport(1200, 2000)
+    setProp(document.body, 'clientWidth', 900)
+    setProp(document.body, 'clientHeight', 640)
+
+    expect(paintableViewport(document)).toEqual({ width: 900, height: 640 })
+  })
+
+  it('falls back to innerWidth/innerHeight when the element reports 0', () => {
+    stubPaintableViewport(0, 0)
+    setProp(window, 'innerWidth', 777)
+    setProp(window, 'innerHeight', 555)
+
+    expect(paintableViewport(document)).toEqual({ width: 777, height: 555 })
+  })
+})
+
 describe('PinLayer.vue', () => {
   let pinia: Pinia
   let wrapper: VueWrapper | null = null
@@ -186,6 +233,7 @@ describe('PinLayer.vue', () => {
     wrapper?.unmount()
     wrapper = null
     vi.unstubAllGlobals()
+    restoreViewport()
   })
 
   function mountLayer(items: CommentRec[]) {
@@ -218,6 +266,44 @@ describe('PinLayer.vue', () => {
     // jsdom rects are all zeros → right+4 / top-4, then clamped to the margin.
     expect(style).toContain('left: 4px')
     expect(style).toContain('top: 4px')
+  })
+
+  // Round-3 review: a reviewed page without a doctype is in quirks mode, and
+  // there documentElement.clientHeight is the DOCUMENT height. The clamp has to
+  // switch to body.clientHeight (the viewport), or an anchor below the fold is
+  // "inside the viewport" by document coordinates and its pin is drawn off
+  // screen — and the pin for an off-screen anchor is never hidden.
+  const fakeRect = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+
+  function quirksViewport(): void {
+    setProp(document, 'compatMode', 'BackCompat')
+    stubPaintableViewport(1200, 2000) // documentElement: document-sized
+    setProp(document.body, 'clientWidth', 900)
+    setProp(document.body, 'clientHeight', 640)
+  }
+
+  it('hides a below-the-fold pin in quirks mode (body.clientHeight, not document height)', () => {
+    quirksViewport()
+    // 1000px down: outside the 640px viewport, inside the 2000px document.
+    const el = document.querySelector('#alpha') as HTMLElement
+    el.getBoundingClientRect = () => fakeRect(100, 1000, 50, 20)
+
+    const { wrapper } = mountLayer([c1()])
+
+    expect(wrapper.find('.c11n-pin').attributes('style') ?? '').toContain('display: none')
+  })
+
+  it('clamps to body.clientWidth in quirks mode', () => {
+    quirksViewport()
+    const el = document.querySelector('#alpha') as HTMLElement
+    el.getBoundingClientRect = () => fakeRect(0, 100, 1000, 20)
+
+    const { wrapper } = mountLayer([c1()])
+
+    const style = wrapper.find('.c11n-pin').attributes('style') ?? ''
+    expect(style).toContain('left: 874px') // 900 - margin 4 - PIN_SIZE 22
+    expect(style).not.toContain('display: none')
   })
 
   it('clicking a pin opens its thread', async () => {
@@ -319,6 +405,7 @@ describe('PinLayer.vue inside a shadow root', () => {
     wrapper?.unmount()
     wrapper = null
     vi.unstubAllGlobals()
+    restoreViewport()
   })
 
   it('shows the pin of an element that appears after mount', async () => {

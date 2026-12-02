@@ -45,9 +45,11 @@ Two caveats on this rule:
   mode's document-level listeners with a capture layer that owns the cursor,
   removing this write.
 - `document.body` is still where `overlayRoot()` falls back to when the
-  overlay host is absent, but only under jsdom (`import.meta.env.MODE ===
-  'test'`); in a browser it warns on the console instead of silently drawing
-  chrome in the light DOM.
+  overlay host is absent. In a browser it warns on the console and then
+  returns `document.body` anyway — reachable only on a broken boot
+  (`main.ts` creates the host before mounting anything), never in normal
+  operation. jsdom unit tests mount without a host and take the same
+  fallback silently (no warning under `MODE === 'test'`).
 
 ## Known limits
 

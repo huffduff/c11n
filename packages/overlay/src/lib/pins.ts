@@ -45,6 +45,41 @@ export interface PinClampOptions {
 export const PIN_SIZE = 22
 /** Space between the element's edge and the pin. */
 export const PIN_GAP = 4
+
+/** The box `position: fixed` overlay elements are painted in. */
+export interface ViewportSize {
+  width: number
+  height: number
+}
+
+/**
+ * The paintable viewport: where a `position: fixed` pin can actually be seen,
+ * with the scrollbar gutter excluded (window.innerWidth includes it).
+ *
+ * Standards mode: documentElement.clientWidth/clientHeight.
+ *
+ * Quirks mode (no doctype on the reviewed page, `compatMode === 'BackCompat'`)
+ * is the exception: there documentElement.clientHeight is the DOCUMENT height,
+ * not the viewport — measured in Chromium at 2000px on a scrolling page in a
+ * 437px window. A pin clamped to that lands far below the fold and is never
+ * hidden, because the "outside the viewport" test uses the same bogus height.
+ * In quirks mode the body element is the viewport box, so body.client* is the
+ * right pair (measured: body 437px, body width equal to the layout viewport).
+ *
+ * Not visualViewport: it shrinks under pinch-zoom while the fixed pins stay
+ * anchored to the layout viewport, so a zoomed pin would be clamped against a
+ * box it is not painted in. innerWidth/innerHeight are the last resort for a
+ * document whose element reports 0 (detached, or jsdom without layout).
+ */
+export function paintableViewport(doc: Document): ViewportSize {
+  const el = doc.compatMode === 'BackCompat' ? doc.body : doc.documentElement
+  const view = doc.defaultView
+  return {
+    width: el?.clientWidth || view?.innerWidth || 0,
+    height: el?.clientHeight || view?.innerHeight || 0,
+  }
+}
+
 /** Breathing room from the viewport edge. */
 export const PIN_MARGIN = 4
 /** .c11n-sidebar width (styles.css). */

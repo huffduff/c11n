@@ -218,8 +218,9 @@
 
 .c11n-pin {
   position: fixed;
-  /* PIN_SIZE (pins.ts) is the pin's full edge: with content-box the 2px border
-     on each side made it 26px, and the clamp would reserve too little. */
+  /* Explicit, so the size doesn't depend on the element being a <button>
+     (Chromium's UA sheet already gives <button> border-box). PIN_SIZE
+     (pins.ts) is the pin's full edge and the clamp reserves exactly that. */
   box-sizing: border-box;
   width: 22px;
   height: 22px;

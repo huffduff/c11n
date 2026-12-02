@@ -106,3 +106,93 @@ test.describe('6.2 pins stay inside the viewport', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(vp.width - 320)
   })
 })
+
+/**
+ * Round-3 review: a reviewed page may ship without a doctype, which puts the
+ * document in quirks mode. There `documentElement.clientHeight` is the
+ * DOCUMENT height (measured in Chromium: ~4000 here vs a 720px window), so a
+ * pin clamped to it is placed at document coordinates — off screen — and an
+ * anchor below the fold is never recognised as outside the viewport. The
+ * overlay must use body.clientWidth/clientHeight, the quirks-mode viewport box.
+ *
+ * examples/demo-vue/public/quirks.html is that page; the proxy injects the
+ * overlay into any text/html response, so it gets the overlay like the SPA.
+ */
+test.describe('6.2 pins on a quirks-mode page (no doctype)', () => {
+  /** The paintable viewport in quirks mode: body is the viewport box. */
+  async function quirksViewport(page: Page) {
+    return page.evaluate(() => ({
+      width: document.body.clientWidth,
+      height: document.body.clientHeight,
+    }))
+  }
+
+  test('a full-width pin stays inside the viewport and hides when scrolled out', async ({
+    page,
+  }) => {
+    const user = await createUser(undefined, 'Pin Quirks Wide')
+    await seedComment({
+      author: user.id,
+      path: '/quirks.html',
+      selector: '#quirks-wide',
+      body: 'quirks wide anchor',
+    })
+    await signInAs(page, user.email)
+    await page.goto('/quirks.html')
+
+    // Prove the premise before asserting on pins: BackCompat, and the
+    // documentElement height is the document, not the window.
+    const geometry = await page.evaluate(() => ({
+      compatMode: document.compatMode,
+      htmlHeight: document.documentElement.clientHeight,
+      bodyHeight: document.body.clientHeight,
+    }))
+    expect(geometry.compatMode).toBe('BackCompat')
+    expect(geometry.bodyHeight, 'body.clientHeight is the viewport').toBeLessThanOrEqual(720)
+    expect(
+      geometry.htmlHeight,
+      'documentElement.clientHeight is the document height in quirks mode',
+    ).toBeGreaterThan(1_000)
+
+    const pin = page.locator('.c11n-pin')
+    await expect(pin).toHaveCount(1)
+    await expect(pin).toBeVisible()
+
+    const box = (await pin.boundingBox())!
+    const vp = await quirksViewport(page)
+    expect(box.x, 'left edge is on screen').toBeGreaterThanOrEqual(0)
+    expect(box.y, 'top edge is on screen').toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width, 'right edge is inside the viewport').toBeLessThanOrEqual(vp.width)
+    expect(box.y + box.height, 'bottom edge is inside the viewport').toBeLessThanOrEqual(vp.height)
+
+    // Scroll the anchor (0–80px) fully out of the real viewport: the pin hides.
+    await page.evaluate(() => window.scrollTo(0, 900))
+    await expect(pin).toBeHidden()
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  })
+
+  test('a pin for an anchor below the fold is hidden, not painted at document coordinates', async ({
+    page,
+  }) => {
+    const user = await createUser(undefined, 'Pin Quirks Below')
+    await seedComment({
+      author: user.id,
+      path: '/quirks.html',
+      selector: '#quirks-below',
+      body: 'quirks below-fold anchor',
+    })
+    await signInAs(page, user.email)
+    await page.goto('/quirks.html')
+
+    expect(await page.evaluate(() => document.compatMode)).toBe('BackCompat')
+    // The anchor is there and genuinely below the visible viewport; with the
+    // document height as the viewport it would be "inside" and its pin drawn
+    // at ~1600px.
+    const anchor = (await page.locator('#quirks-below').boundingBox())!
+    expect(anchor.y).toBeGreaterThan(720)
+
+    const pin = page.locator('.c11n-pin')
+    await expect(pin).toHaveCount(1)
+    await expect(pin).toBeHidden()
+  })
+})

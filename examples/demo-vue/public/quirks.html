@@ -1,0 +1,26 @@
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Quirks-mode page — c11n demo</title>
+  </head>
+  <body style="margin: 0">
+    <!--
+      Deliberately no doctype: the document is in quirks mode
+      (document.compatMode === 'BackCompat'). This is the page that proves the
+      overlay measures the viewport with body.clientWidth/clientHeight there,
+      because documentElement.clientHeight is the *document* height (~4000px
+      here) in quirks mode.
+
+      The proxy injects the overlay into every text/html response, so this
+      static page gets it like the SPA does.
+    -->
+    <div id="quirks-wide" style="width: 100%; height: 80px; background: #fee2e2">
+      Full-width anchor (quirks mode)
+    </div>
+    <div style="height: 1520px; background: #f8fafc"></div>
+    <div id="quirks-below" style="width: 100%; height: 40px; background: #e0e7ff">
+      Anchor below the fold
+    </div>
+    <div style="height: 2400px; background: #f8fafc"></div>
+  </body>
+</html>

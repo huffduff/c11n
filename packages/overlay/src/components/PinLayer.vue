@@ -13,7 +13,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { trackElements } from '../lib/tracker'
-import { clampPin, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../lib/pins'
+import { clampPin, paintableViewport, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../lib/pins'
 import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
 
@@ -107,12 +107,12 @@ onBeforeUnmount(() => {
 function pinStyle(id: string): Record<string, string> {
   const r = rects.value.get(id)
   if (!r) return { display: 'none' } // no rect yet, or target disconnected
-  // clientWidth/Height are the paintable viewport: innerWidth includes the
-  // scrollbar gutter, and a pin clamped to that is painted under the scrollbar.
-  const de = document.documentElement
+  // The paintable viewport (not innerWidth, which includes the scrollbar
+  // gutter, and not documentElement in quirks mode — see paintableViewport).
+  const vp = paintableViewport(document)
   const placement = clampPin(r, {
-    viewportWidth: de.clientWidth,
-    viewportHeight: de.clientHeight,
+    viewportWidth: vp.width,
+    viewportHeight: vp.height,
     rightInset: store.sidebarOpen ? SIDEBAR_WIDTH : 0,
     bottomInset: TOOLBAR_RESERVE,
   })

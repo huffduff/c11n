@@ -54,6 +54,23 @@ JS hooks — including the identity hooks in `pb_hooks/identity.pb.js` that mint
 magic-link sessions. Password auth on `users` is off. Schema lives as JS
 migrations in `deploy/pocketbase/pb_migrations/` (schema-as-code).
 
+**Hook rule: `$app.store()` holds primitives only.** PocketBase runs each hook
+handler on a pooled goja Runtime, while `$app.store()` is shared by the whole
+process. A JS *function* value put there was compiled on the loader's Runtime,
+so every concurrent request that calls it executes bytecode on that one
+Runtime — two requests writing the same goja maps. Go then aborts the process
+with `fatal error: concurrent map writes` (unrecoverable; the hook cannot catch
+it). This was real: ~100 concurrent unauthenticated `GET /api/c11n/session`
+requests (the Caddy `forward_auth` gate every page view hits) killed
+PocketBase. Shared *code* therefore lives in `pb_hooks/lib/*.js` and is
+`require()`d **inside** the handler, which compiles it on that request's own
+Runtime; only numbers, strings and booleans go into the store.
+`scripts/check-pb-concurrency.mjs` enforces both the structural rule (parses
+every `$app.store().set()` value) and the runtime one (a 100-wide burst against
+6 routes, no 5xx, process alive). PocketBase loads only `*.pb.js` as hooks, so
+`lib/` is inert until required, and the image/compose/stack all ship the whole
+`pb_hooks` directory.
+
 Collections:
 
 | Collection | Fields | Notes |

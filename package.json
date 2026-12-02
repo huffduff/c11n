@@ -19,6 +19,7 @@
     "check:migrations": "node scripts/check-migrations.mjs",
     "check:env": "node scripts/check-env-validation.mjs",
     "check:chart": "node scripts/check-chart.mjs",
-    "check:backups": "node scripts/check-backups.mjs"
+    "check:backups": "node scripts/check-backups.mjs",
+    "check:pb-concurrency": "node scripts/check-pb-concurrency.mjs"
   }
 }

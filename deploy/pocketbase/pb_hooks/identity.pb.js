@@ -8,8 +8,15 @@
 //
 //  - A top-level `function` is NOT in scope inside a handler that runs later
 //    (each .pb.js file gets its own scope pool). Calling one throws a
-//    ReferenceError, which PocketBase surfaces as a bare 400. Every helper is
-//    therefore inlined into the handler that uses it.
+//    ReferenceError, which PocketBase surfaces as a bare 400. Helpers are
+//    therefore either inlined into the handler that uses it, or required from
+//    `pb_hooks/lib/` INSIDE the handler — never stored as a function value in
+//    `$app.store()`, which is a process-killing data race under concurrency
+//    (see the comment at the top of `lib/c11n.js`).
+//  - `$app.store()` holds PRIMITIVES ONLY. A stored function belongs to the
+//    loader's goja Runtime, so concurrent handlers calling it abort the
+//    process with `fatal error: concurrent map writes`. Shared code lives in
+//    `lib/c11n.js` and is required per handler.
 //  - Request hooks must call `e.next()`; without it PocketBase answers 200 and
 //    silently does nothing.
 //  - `e.hasSuperuserAuth()` is the only reliable superuser test: a superuser
@@ -22,36 +29,13 @@
 //    `findAuthRecordByToken` rejects it with "token is expired".
 //  - `URL` does NOT exist in the JSVM (`ReferenceError: URL is not defined`,
 //    verified here), so "is this the same origin?" has to be spelled out with
-//    string checks. See safeNext below.
-//  - A function stored in `$app.store()` IS callable from a handler later
-//    (verified), while a top-level `const fn = () => {}` is not. That is how
-//    the one copy of safeNext is shared instead of duplicated per handler.
+//    string checks. See safeNext in `lib/c11n.js`.
 
 // ---- I2: one shared "is this a same-origin path?" validator ----------------
-// The old check looked for `//`, a backslash and `://`, which let
-// `next=/%09//evil` through: the hook 302s to a Location holding a literal TAB
-// and Chromium strips tabs while parsing, so the browser lands on `//evil`.
-// CR, LF and NUL behave the same way; a backslash is normalised to `/` by the
-// WHATWG parser (`/\evil` -> `//evil`).
-//
-// Rules, in order: at most 2048 bytes; no C0 control characters or DEL; no
-// backslash; starts with exactly one `/` (so no protocol-relative `//`, and no
-// absolute URL, which would not start with `/` at all). That is the same set
-// `new URL(raw, "https://x.invalid").origin === "https://x.invalid"` accepts
-// for a server-side redirect target.
-//
-// Returning null means "unsafe": callers drop `next` (or fall back to "/")
-// rather than redirecting somewhere unvetted.
-const safeNext = (raw) => {
-  const value = String(raw || "")
-  if (!value || value.length > 2048) return null
-  if (/[\x00-\x1f\x7f]/.test(value)) return null
-  if (value.indexOf("\\") !== -1) return null
-  if (value.charAt(0) !== "/") return null
-  if (value.charAt(1) === "/") return null
-  return value
-}
-$app.store().set("c11n_safe_next", safeNext)
+// The one copy lives in `lib/c11n.js` (the rules that make a value safe are
+// documented there) and is required inside each handler: a function value in
+// `$app.store()` would be shared across goja Runtimes and crash the process
+// under concurrency.
 
 // ---- configuration, validated once at load (M8) ---------------------------
 // The two TTL knobs are read ONCE, here, and fail closed to the production
@@ -60,8 +44,8 @@ $app.store().set("c11n_safe_next", safeNext)
 // minefield, so the range check is the point, not the parsing.
 //
 // Top-level values are not in scope inside handlers, so the results go into the
-// app store (same mechanism as safeNext) and each handler reads them with a
-// local fallback.
+// app store as PRIMITIVES (numbers) and each handler reads them with a local
+// fallback. Never put the function that computes them in the store.
 const envInt = (name, fallback, min, max) => {
   const raw = $os.getenv(name)
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback
@@ -467,12 +451,12 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
   )
 
   // `next` is only ever a same-origin path (I2). The one validator lives in
-  // the app store because a top-level function is not in scope here; a missing
-  // or non-callable value fails closed to "/".
+  // `lib/c11n.js` and is required here, on this request's Runtime; a missing
+  // module fails closed to "/".
   const rawNext = String((body && body["next"]) || "")
   let next = "/"
   try {
-    const validate = $app.store().get("c11n_safe_next")
+    const validate = require(`${__hooks}/lib/c11n.js`).safeNext
     if (typeof validate === "function") {
       next = validate(rawNext) || "/"
     }
@@ -565,11 +549,11 @@ routerAdd("GET", "/api/c11n/session", (e) => {
     originalUri = e.request.url.path + (rawQuery ? "?" + rawQuery : "")
   }
   // I2: the URI is attacker-influenced (it is whatever path the browser asked
-  // for), so it goes through the same validator as `next` on the magic route.
+  // for), so it goes through the same validator as `next` on the claim route.
   // An unsafe value is DROPPED rather than redirected to.
   let safeOriginal = null
   try {
-    const validate = $app.store().get("c11n_safe_next")
+    const validate = require(`${__hooks}/lib/c11n.js`).safeNext
     if (typeof validate === "function") {
       safeOriginal = validate(originalUri)
     }

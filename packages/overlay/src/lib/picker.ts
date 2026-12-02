@@ -46,7 +46,7 @@
  * easing).
  */
 import { createHighlightBox, overlayRoot } from './highlight'
-import { clearPointerSession, setPointerSession } from './global-input'
+import { acquirePointerSession, clearPointerSession } from './global-input'
 
 const HOST_ID = 'c11n-root'
 
@@ -319,12 +319,15 @@ export function startPicking(onPick: (el: Element) => void): () => void {
 
   /**
    * The ring clears when the pointer leaves the layer. pointerout is bound
-   * DIRECTLY to the layer: neither pointerout nor pointerleave is composed in
-   * Chromium, so a window-capture listener never receives them for the
-   * shadow-root layer (verified: the layer gets `pointerout` with the toolbar
-   * as relatedTarget; the window listener sees nothing). RelatedTarget
-   * outside the layer — the toolbar, a pin, another document, or null when the
-   * pointer leaves the window — means nothing is hovered any more.
+   * DIRECTLY to the layer: pointerout IS composed, but Chromium only
+   * dispatches a composed boundary event when the pointer crosses a shadow
+   * boundary. Moving layer -> toolbar keeps both target and relatedTarget
+   * inside the same shadow tree, so no boundary is crossed and the
+   * window-capture listener never sees the event (verified over CDP: the
+   * layer gets `pointerout` with the toolbar as relatedTarget; the window
+   * listener sees nothing). RelatedTarget outside the layer — the toolbar, a
+   * pin, another document, or null when the pointer leaves the window — means
+   * nothing is hovered any more.
    */
   const onPointerOut = (e: PointerEvent) => {
     if (touch) return
@@ -393,9 +396,11 @@ export function startPicking(onPick: (el: Element) => void): () => void {
         return onPointerUp(e as PointerEvent)
       case 'pointercancel':
         return onPointerCancel(e as PointerEvent)
-      // Belt and braces: in Chromium pointerout from the shadow root is not
-      // composed (the direct layer listener above is what runs); where it IS
-      // composed, this keeps the app from seeing it and clears the ring.
+      // Belt and braces: pointerout from the shadow root does not reach a
+      // window listener when the pointer stays inside the shadow tree (see
+      // onPointerOut above — the layer listener above is what runs); where
+      // the pointer crosses a shadow boundary and it does reach us, this
+      // keeps the app from seeing it and clears the ring.
       case 'pointerout':
         return onPointerOut(e as PointerEvent)
       case 'wheel':
@@ -406,7 +411,7 @@ export function startPicking(onPick: (el: Element) => void): () => void {
   }
 
   const session = { layer, handle: onCaptureEvent }
-  setPointerSession(session)
+  acquirePointerSession(session)
 
   return () => {
     // Only clear the session we installed; a later startPicking owns the slot

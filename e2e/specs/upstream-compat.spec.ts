@@ -323,7 +323,11 @@ function trackCommentLists(page: Page): { settleAll: () => Promise<void> } {
   })
   return {
     async settleAll(): Promise<void> {
-      for (;;) {
+      // Bounded, not a proof: the loop waits for requests still in flight,
+      // but a document that fires another list request on every response
+      // could keep it going. 10 rounds is a flake ceiling — past it we return
+      // with a request possibly in flight, rather than hang the test.
+      for (let round = 0; round < 10; round++) {
         const batch = pending.slice()
         if (batch.length === 0) return
         await Promise.all(batch)

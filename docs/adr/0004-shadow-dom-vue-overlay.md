@@ -130,10 +130,15 @@ Other limits, in the same spirit as the DOM-mutation bookkeeping above:
   iframe or a closed shadow root, because focus is reported as the iframe/host,
   not the text control).
 - The hover ring clears from `pointerout` bound directly to the layer
-  (`relatedTarget` outside it), not from a window-capture `pointerleave`:
-  neither `pointerout` nor `pointerleave` is composed in Chromium for a
-  shadow-root layer, so the dispatcher never receives them (it keeps a
-  `pointerout` case for engines that do compose the event).
+  (`relatedTarget` outside it), not from a window-capture `pointerleave`.
+  `pointerout` IS composed, but Chromium only dispatches a composed
+  boundary event when the pointer actually crosses a shadow boundary: when
+  the pointer moves from the layer onto the toolbar — both inside the same
+  shadow tree — `relatedTarget` stays inside that tree, no boundary is
+  crossed, and the window-capture listener never receives the event. The
+  layer's own listener does (verified over CDP), so that is what clears the
+  ring; the dispatcher keeps a `pointerout` case for engines that also
+  dispatch it outward.
 
 ## Known limits
 

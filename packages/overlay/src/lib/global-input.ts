@@ -36,13 +36,15 @@
  * Scroll cost: the wheel listener must be passive:false to cancel the layer's
  * own default scroll, so it is installed only while a pick session exists and
  * removed when it clears — otherwise every reviewed page would lose the
- * compositor scroll fast path in browse mode. Consequence: registered at
- * session start, it runs after any window-capture wheel listener the app
- * registered earlier (same accepted residual), while document-level, bubble
- * and later listeners still see nothing. Touch listeners stay installed but
- * passive (ownership only): cancelling a first-finger touchstart cancels the
- * whole gesture, pinch included, so touch defaults are never cancelled and the
- * layer's `touch-action: pinch-zoom` leaves two-finger zoom to the browser.
+ * compositor scroll fast path in browse mode. Consequence: the boundary for
+ * `wheel` is mode entry, not module init — a window-capture wheel listener
+ * the app registered before comment mode started wins (same accepted
+ * residual, and the same wording as picker.ts and ADR 0004), while
+ * document-level, bubble and later listeners still see nothing. Touch
+ * listeners stay installed but passive (ownership only): cancelling a
+ * first-finger touchstart cancels the whole gesture, pinch included, so touch
+ * defaults are never cancelled and the layer's `touch-action: pinch-zoom`
+ * leaves two-finger zoom to the browser.
  */
 
 /** Pointer-ish events comment mode owns while the pointer is over the layer. */
@@ -133,11 +135,16 @@ function removeWheel(): void {
   wheelInstalled = false
 }
 
-/** Register (or, with null, clear) the comment-mode pointer owner. */
-export function setPointerSession(session: PointerCaptureSession | null): void {
+/**
+ * Take the comment-mode pointer slot. The previous session (if any) is
+ * replaced; `clearPointerSession` releases only if `session` is still the
+ * owner, so a later picker's slot cannot be cleared by an earlier cleanup.
+ * There is no null form: releasing goes through the identity guard, never
+ * through this function, so a stale cleanup cannot drop a newer session.
+ */
+export function acquirePointerSession(session: PointerCaptureSession): void {
   pointerSession = session
-  if (session) installWheel()
-  else removeWheel()
+  installWheel()
 }
 
 /**

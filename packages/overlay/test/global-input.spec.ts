@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { setKeySession, setPointerSession } from '../src/lib/global-input'
+import { acquirePointerSession, setKeySession } from '../src/lib/global-input'
 
 /**
  * The keyboard half of the comment-mode contract: the listener is installed at
@@ -122,11 +122,13 @@ describe('global-input scroll cost', () => {
 
     // Entering comment mode installs exactly the wheel listener...
     const layer = document.createElement('div')
-    mod.setPointerSession({ layer, handle: () => {} })
+    const session = { layer, handle: () => {} }
+    mod.acquirePointerSession(session)
     expect(nonPassive(added).map((c) => c.type)).toEqual(['wheel'])
 
-    // ...and leaving removes it again.
-    mod.setPointerSession(null)
+    // ...and leaving removes it again. Releasing has no null form: it goes
+    // through the identity guard, so a stale owner cannot clear a newer one.
+    mod.clearPointerSession(session)
     expect(removed.map((c) => c.type)).toContain('wheel')
   })
 
@@ -136,8 +138,8 @@ describe('global-input scroll cost', () => {
     const first = { layer, handle: () => {} }
     const second = { layer, handle: () => {} }
 
-    mod.setPointerSession(first)
-    mod.setPointerSession(second)
+    mod.acquirePointerSession(first)
+    mod.acquirePointerSession(second)
     expect(added.filter((c) => c.type === 'wheel')).toHaveLength(1)
 
     // A stale picker's cleanup must not clear the newer owner.

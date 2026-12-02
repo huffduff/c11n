@@ -285,11 +285,13 @@ test.describe('6.3 browse vs comment mode', () => {
     await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2)
     await expect(page.locator('.c11n-highlight'), 'hover ring appears').toBeVisible()
 
-    // pointerover/out from the shadow-root layer are not composed in Chromium
-    // (verified over CDP: the layer gets pointerout with the toolbar as
-    // relatedTarget, a window listener sees nothing), so the picker listens on
-    // the layer itself. The ring must clear when the pointer moves onto the
-    // overlay's own toolbar.
+    // pointerout is composed, but Chromium only dispatches a composed
+    // boundary event when the pointer crosses a shadow boundary. Layer ->
+    // toolbar keeps target and relatedTarget inside the same shadow tree, so
+    // a window-capture listener sees nothing (verified over CDP: the layer
+    // gets pointerout with the toolbar as relatedTarget), which is why the
+    // picker listens on the layer itself. The ring must clear when the
+    // pointer moves onto the overlay's own toolbar.
     const toolbar = await box(page, '.c11n-toolbar')
     await page.mouse.move(toolbar.x + toolbar.width / 2, toolbar.y + toolbar.height / 2)
     await expect(page.locator('.c11n-highlight'), 'ring cleared off the layer').toBeHidden()

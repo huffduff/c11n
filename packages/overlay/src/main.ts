@@ -1,3 +1,7 @@
+// FIRST, before anything that could run app code: installs the comment-mode
+// window-capture listeners at module init (lib/global-input.ts). Import order
+// is the contract — an app listener registered earlier would win instead.
+import './lib/global-input'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'

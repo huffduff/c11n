@@ -148,6 +148,72 @@ test.describe('6.3 browse vs comment mode', () => {
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
   })
 
+  test('comment-mode pointer, click and wheel events reach no app listener in any phase', async ({ page }) => {
+    await signedIn(page)
+
+    // Install the counters AFTER the overlay (page load), i.e. exactly the
+    // listeners the overlay must precede. Both phases, window and document,
+    // plus the link itself.
+    await page.evaluate(() => {
+      const w = window as unknown as { __appEvents: string[] }
+      w.__appEvents = []
+      const types = ['click', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu', 'wheel']
+      const add = (label: string, target: EventTarget, capture: boolean) => {
+        for (const type of types) {
+          target.addEventListener(
+            type,
+            () => w.__appEvents.push(`${label}:${type}:${capture ? 'capture' : 'bubble'}`),
+            capture,
+          )
+        }
+      }
+      add('window', window, true)
+      add('window', window, false)
+      add('document', document, true)
+      add('document', document, false)
+      const link = [...document.querySelectorAll('a')].find((a) => a.textContent?.trim() === 'Pricing')!
+      for (const type of types) link.addEventListener(type, () => w.__appEvents.push(`link:${type}`))
+    })
+
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+
+    await clickPoint(page, 'a[href="/pricing"]')
+    await expect(page.locator('.c11n-composer')).toBeVisible()
+    await page.mouse.move(8, 8)
+    await page.mouse.wheel(0, 120)
+
+    expect(
+      await page.evaluate(() => (window as unknown as { __appEvents: string[] }).__appEvents),
+      'no app listener in either phase saw a comment-mode event',
+    ).toEqual([])
+    await expect(page).toHaveURL(/\/$/)
+  })
+
+  test('an app document-capture stopPropagation() cannot block hover or picking', async ({ page }) => {
+    await signedIn(page)
+
+    // The pattern review measured: an app stops pointer events at document
+    // capture. Target-phase layer handlers would never run; the overlay's
+    // window-capture listener runs first, so they do.
+    await page.evaluate(() => {
+      const stop = (e: Event) => e.stopPropagation()
+      document.addEventListener('pointerdown', stop, true)
+      document.addEventListener('pointermove', stop, true)
+    })
+
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+
+    const link = await box(page, 'a[href="/pricing"]')
+    await page.mouse.move(link.x + link.width / 2, link.y + link.height / 2)
+    await expect(page.locator('.c11n-highlight'), 'hover ring still appears').toBeVisible()
+
+    await page.mouse.click(link.x + link.width / 2, link.y + link.height / 2)
+    await expect(page.locator('.c11n-composer'), 'the click still opens the composer').toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
+  })
+
   test('comment mode writes no style to body or html', async ({ page }) => {
     await signedIn(page)
 

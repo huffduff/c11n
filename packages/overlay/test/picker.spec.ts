@@ -8,8 +8,8 @@ import {
   isCommentShortcut,
   isTypingTarget,
   scaledWheelDelta,
-  scrollableAncestor,
-  wheelScrollTarget,
+  canScroll,
+  scrollTargetForAxis,
   getLastPickedElement,
   setLastPickedElement,
 } from '../src/lib/picker'
@@ -173,10 +173,12 @@ describe('wheel forwarding', () => {
     document.body.innerHTML = ''
   })
 
-  it('scales DOM_DELTA_LINE and DOM_DELTA_PAGE into pixels', () => {
-    expect(scaledWheelDelta(0, 3, 1, 720)).toEqual({ dx: 0, dy: 48 })
-    expect(scaledWheelDelta(0, 1, 2, 720)).toEqual({ dx: 0, dy: 720 })
-    expect(scaledWheelDelta(5, 10, 0, 720)).toEqual({ dx: 5, dy: 10 })
+  it('scales DOM_DELTA_LINE and DOM_DELTA_PAGE into pixels, per page dimension', () => {
+    expect(scaledWheelDelta(0, 3, 1, 800, 720)).toEqual({ dx: 0, dy: 48 })
+    expect(scaledWheelDelta(0, 1, 2, 800, 720)).toEqual({ dx: 0, dy: 720 })
+    // A page-wide horizontal delta is one innerWidth, not one innerHeight.
+    expect(scaledWheelDelta(1, 1, 2, 800, 720)).toEqual({ dx: 800, dy: 720 })
+    expect(scaledWheelDelta(5, 10, 0, 800, 720)).toEqual({ dx: 5, dy: 10 })
   })
 
   it('finds the nearest scrollable ancestor, not an outer one', () => {
@@ -189,7 +191,7 @@ describe('wheel forwarding', () => {
     outer.appendChild(inner)
     document.body.appendChild(outer)
 
-    expect(scrollableAncestor(content, 'y')).toBe(inner)
+    expect(scrollTargetForAxis(content, 'y', 100)).toBe(inner)
   })
 
   it('skips a non-scrollable ancestor and returns null when nothing scrolls', () => {
@@ -198,19 +200,39 @@ describe('wheel forwarding', () => {
     plain.appendChild(content)
     document.body.appendChild(plain)
 
-    expect(scrollableAncestor(content, 'y')).toBeNull()
+    expect(scrollTargetForAxis(content, 'y', 100)).toBeNull()
   })
 
-  it('picks the vertical container for a vertical wheel and the horizontal one for a horizontal wheel', () => {
-    const box = document.createElement('div')
-    makeScrollable(box, 'y', 600, 100)
-    makeScrollable(box, 'x', 600, 100)
+  it('resolves each axis against only the containers that scroll that axis', () => {
+    const vertical = document.createElement('div')
+    makeScrollable(vertical, 'y', 600, 100)
+    const horizontal = document.createElement('div')
+    makeScrollable(horizontal, 'x', 600, 100)
     const content = document.createElement('span')
-    box.appendChild(content)
-    document.body.appendChild(box)
+    horizontal.appendChild(content)
+    vertical.appendChild(horizontal)
+    document.body.appendChild(vertical)
 
-    expect(wheelScrollTarget(content, 0, 40)).toBe(box)
-    expect(wheelScrollTarget(content, 40, 0)).toBe(box)
+    // A vertical-only container must never take a horizontal delta...
+    expect(scrollTargetForAxis(content, 'x', 40)).toBe(horizontal)
+    expect(scrollTargetForAxis(content, 'y', 40)).toBe(vertical)
+  })
+
+  it('chains past a container that is already at the edge in that direction', () => {
+    const outer = document.createElement('div')
+    makeScrollable(outer, 'y', 2000, 400)
+    const inner = document.createElement('div')
+    makeScrollable(inner, 'y', 600, 100)
+    Object.defineProperty(inner, 'scrollTop', { configurable: true, value: 500 }) // 500 + 100 == 600: at the bottom
+    const content = document.createElement('span')
+    inner.appendChild(content)
+    outer.appendChild(inner)
+    document.body.appendChild(outer)
+
+    expect(canScroll(inner, 'y', 40), 'inner cannot scroll further down').toBe(false)
+    expect(canScroll(inner, 'y', -40), 'inner can scroll back up').toBe(true)
+    expect(scrollTargetForAxis(content, 'y', 40)).toBe(outer)
+    expect(scrollTargetForAxis(content, 'y', -40)).toBe(inner)
   })
 
   it('forward a wheel over the layer to the scroll container under the point', () => {
@@ -236,6 +258,37 @@ describe('wheel forwarding', () => {
     expect(windowScroll).not.toHaveBeenCalled()
   })
 
+  it('a diagonal wheel sends x to the horizontal container and y to the page, not both to one', () => {
+    const box = document.createElement('div')
+    makeScrollable(box, 'x', 600, 100) // horizontal only
+    const content = document.createElement('span')
+    box.appendChild(content)
+    document.body.appendChild(box)
+    const scrollBy = vi.fn()
+    box.scrollBy = scrollBy
+    const windowScroll = vi.fn()
+    window.scrollBy = windowScroll
+
+    cleanup = startPicking(() => {})
+    stubElementsFromPoint([layer(), content])
+
+    layer().dispatchEvent(
+      new WheelEvent('wheel', {
+        deltaX: 40,
+        deltaY: 90,
+        deltaMode: 0,
+        clientX: 5,
+        clientY: 5,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+
+    expect(scrollBy, 'the horizontal delta went to the x container').toHaveBeenCalledWith(40, 0)
+    expect(windowScroll, 'the vertical delta went to the document').toHaveBeenCalledWith(0, 90)
+    expect(windowScroll, 'the x delta did not leak into the document').toHaveBeenCalledTimes(1)
+  })
+
   it('forward a wheel over the layer to the document when nothing scrolls', () => {
     const content = document.createElement('p')
     document.body.appendChild(content)
@@ -246,10 +299,11 @@ describe('wheel forwarding', () => {
     stubElementsFromPoint([layer(), content])
 
     layer().dispatchEvent(
-      new WheelEvent('wheel', { deltaY: 0, deltaX: 0, deltaMode: 0, clientX: 5, clientY: 5, bubbles: true, cancelable: true }),
+      new WheelEvent('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, clientX: 5, clientY: 5, bubbles: true, cancelable: true }),
     )
 
-    expect(windowScroll).toHaveBeenCalledWith(0, 0)
+    expect(windowScroll).toHaveBeenCalledTimes(1)
+    expect(windowScroll).toHaveBeenCalledWith(0, 120)
   })
 })
 
@@ -404,5 +458,91 @@ describe('startPicking (capture layer)', () => {
 
     capture.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     expect(onPick).not.toHaveBeenCalled()
+  })
+})
+
+describe('comment-mode event ownership (listener ordering)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    setLastPickedElement(null)
+  })
+
+  afterEach(() => {
+    cleanup?.()
+    cleanup = null
+  })
+
+  it('app window/document listeners registered after init see no layer-targeted pointer/click/wheel event', () => {
+    const target = document.createElement('a')
+    document.body.appendChild(target)
+    cleanup = startPicking(() => {})
+    stubElementsFromPoint([layer(), target])
+    window.scrollBy = vi.fn()
+
+    const seen: string[] = []
+    const record = (e: Event) => seen.push(`${e.type}@${(e.currentTarget as Window).name ?? '?'}`)
+    const types = ['click', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu', 'wheel'] as const
+    for (const type of types) {
+      for (const node of [window, document] as EventTarget[]) {
+        node.addEventListener(type, record, true)
+        node.addEventListener(type, record, false)
+      }
+      target.addEventListener(type, record)
+    }
+
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu', 'click']) {
+      layer().dispatchEvent(
+        new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: 5, clientY: 5 }),
+      )
+    }
+    layer().dispatchEvent(
+      new WheelEvent('wheel', { deltaY: 30, bubbles: true, cancelable: true, composed: true, clientX: 5, clientY: 5 }),
+    )
+
+    expect(seen, 'no app listener in either phase saw a comment-mode event').toEqual([])
+  })
+
+  it('a document-capture stopPropagation() registered after init cannot starve the picker', () => {
+    const target = document.createElement('a')
+    document.body.appendChild(target)
+    const onPick = vi.fn()
+    cleanup = startPicking(onPick)
+    stubElementsFromPoint([layer(), target])
+
+    let documentSaw = 0
+    const stopper = (e: Event) => {
+      documentSaw++
+      e.stopPropagation()
+    }
+    document.addEventListener('pointerdown', stopper, true)
+    try {
+      layer().dispatchEvent(pointerEvent('pointerdown', 10, 10))
+      // Our window-capture listener ran first and ended the dispatch; the
+      // stopping listener never even executed.
+      expect(documentSaw).toBe(0)
+
+      // The picker still receives the click and picks.
+      layer().dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, clientX: 10, clientY: 10 }),
+      )
+      expect(onPick).toHaveBeenCalledTimes(1)
+      expect(onPick).toHaveBeenCalledWith(target)
+    } finally {
+      document.removeEventListener('pointerdown', stopper, true)
+    }
+  })
+
+  it('leaves two-finger gestures to the browser (pinch-zoom), cancelling only one-finger touches', () => {
+    cleanup = startPicking(() => {})
+    const touch = (type: string, count: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true, composed: true })
+      Object.defineProperty(ev, 'touches', { value: { length: count } })
+      layer().dispatchEvent(ev)
+      return ev
+    }
+
+    expect(touch('touchstart', 2).defaultPrevented, 'two fingers: not cancelled').toBe(false)
+    expect(touch('touchmove', 2).defaultPrevented, 'two fingers: not cancelled').toBe(false)
+    expect(touch('touchmove', 1).defaultPrevented, 'one finger: cancelled, the picker scrolls').toBe(true)
   })
 })

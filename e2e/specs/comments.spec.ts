@@ -154,18 +154,21 @@ test.describe('B3 — pins visible on load', () => {
     await expect(page.locator('.c11n-pin')).toHaveCount(0)
 
     // Late render, as an SPA chunk finishing hydration would do. Inserted at
-    // the top of the body: the demo page is now tall enough (the comment-mode
-    // scroll panel) that an appended element would sit below the fold and its
-    // pin would be legitimately hidden.
+    // the top of the body, then scrolled into view: the demo page is tall
+    // enough (the comment-mode scroll panel) that where the element lands is
+    // geometry, and a pin outside the viewport is legitimately hidden. The
+    // test is about the tracker re-resolving + re-measuring after the late
+    // insertion, not about the page being short.
     await page.evaluate(() => {
       const el = document.createElement('div')
       el.id = 'late-target'
       el.textContent = 'late target'
       el.style.cssText = 'display:block;width:200px;height:40px;margin:40px 0'
       document.body.insertBefore(el, document.body.firstChild)
+      el.scrollIntoView({ block: 'center' })
     })
 
-    // No scrolling, no resizing: the injection is the only event.
+    // The injection and the scroll it caused are the only events; no resize.
     const pin = page.locator('.c11n-pin')
     await expect(pin).toHaveCount(1, { timeout: 2_000 })
     await expect(pin).toBeVisible({ timeout: 2_000 })

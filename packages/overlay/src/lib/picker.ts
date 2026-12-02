@@ -2,25 +2,46 @@
  * Element-picking interaction layer for comment mode (task 6.3).
  *
  * Comment mode is a transparent, full-viewport capture layer drawn inside the
- * overlay's shadow root. The layer owns the cursor and every pointer/mouse/
- * touch/click event, so a click in comment mode can never reach the reviewed
- * app (no navigation, no button, no context menu). The target is resolved with
- * document.elementsFromPoint(), skipping the overlay host, and hover reuses
- * the shadow-root highlight ring (ADR 0004).
+ * overlay's shadow root. Events targeted at the layer are consumed by
+ * `lib/global-input.ts`, whose window-capture listeners are installed at
+ * overlay module init — before the app's module scripts (the proxy injects the
+ * overlay as a deferred <head> script, and module scripts defer too). The
+ * contract is about listener ORDER, not event phase:
+ *
+ * - App listeners registered AFTER the overlay script never see comment-mode
+ *   pointer/mouse/click/touch/wheel events, in any phase, on window or document.
+ *   (Events on the shadow-root layer are composed, so without this the app's
+ *   capture listeners would still fire on the retargeted host, and a
+ *   document-capture stopPropagation() would starve the layer's own handlers.)
+ * - An app `window` CAPTURE listener registered BEFORE the overlay script ran
+ *   still sees those events, targeted at the `#c11n-root` host — e.g. a classic
+ *   inline body script, which executes before the deferred overlay. This is
+ *   rare and cannot be fixed from here; it is the documented residual in
+ *   ADR 0004.
+ *
+ * What the layer does NOT cover: an app node whose z-index is >= the layer's
+ * 2147483644 paints above it and receives the pointer directly; iframes are
+ * only ever the `<iframe>` element (their documents are not inspected); and
+ * `document.elementsFromPoint()` omits `pointer-events:none` elements, so the
+ * ring anchors to the nearest element that can be hit.
  *
  * Deliberately thin: all state decisions live in the comments store; this
- * module owns raw DOM listeners and the pure helpers worth unit-testing.
+ * module owns the picker's state machine and the pure helpers worth
+ * unit-testing.
  *
  * Scrolling has to be forwarded by hand: the wheel is over the layer, not the
  * app, so the browser's own scroll-into-view of the nearest scroll container
  * under the pointer would target the layer's ancestors instead. The wheel
- * delta goes to the nearest scrollable ancestor of the element under the
- * point, else the document scroller. Touch: a one-finger drag past a small
- * threshold scrolls (same forwarding), a tap picks. Limits: multi-touch,
- * rubber-banding and momentum are not emulated, and the forwarding is
- * synchronous per event (no smooth-scroll easing).
+ * delta is resolved PER AXIS to the nearest scrollable ancestor that can still
+ * move in that direction, falling through to the next one (and finally the
+ * document scroller) at a container edge. Touch: a one-finger drag past a
+ * small threshold scrolls (same forwarding), a tap picks; two fingers are left
+ * to the browser (pinch-zoom). Limits: rubber-banding and momentum are not
+ * emulated, and the forwarding is synchronous per event (no smooth-scroll
+ * easing).
  */
 import { createHighlightBox, overlayRoot } from './highlight'
+import { setPointerSession } from './global-input'
 
 const HOST_ID = 'c11n-root'
 
@@ -59,9 +80,10 @@ function isOverlayElement(el: Element): boolean {
 
 /**
  * The app element under a viewport point. document.elementsFromPoint() lists
- * the overlay host first (shadow content is not exposed to the light DOM);
- * skipping it leaves the reviewed app's element — which the overlay only
- * reads.
+ * the overlay host first (shadow content is not exposed to the light DOM) and
+ * omits `pointer-events:none` elements — so the ring anchors to the nearest
+ * element that can actually be hit. An iframe is reported as the `<iframe>`
+ * element itself; its document is never inspected.
  */
 export function elementAtPoint(x: number, y: number, doc: Document = document): Element | null {
   if (typeof doc.elementsFromPoint !== 'function') return null
@@ -98,6 +120,12 @@ export function isTypingTarget(el: Element | null): boolean {
  * during IME composition, and not while a text control has focus. Entering is
  * the only shortcut here; `Esc` is handled by the caller because it must work
  * while focus is anywhere (including a textarea).
+ *
+ * Residual: `c` is swallowed while the reviewer types inside a CLOSED shadow
+ * root or an iframe. Focus there is reported to `document.activeElement` as
+ * the host / the `<iframe>` element, never as the text control, so no focus
+ * heuristic can tell typing from a bare key. Open shadow roots (including the
+ * overlay's own) are crossed correctly by focusedElement().
  */
 export function isCommentShortcut(e: KeyboardEvent, doc: Document = document): boolean {
   if (e.isComposing || e.keyCode === 229) return false // IME composition in progress
@@ -111,12 +139,17 @@ export function scaledWheelDelta(
   deltaX: number,
   deltaY: number,
   deltaMode: number,
-  pageSize: number,
+  pageWidth: number,
+  pageHeight: number,
 ): { dx: number; dy: number } {
   if (deltaMode === 1) return { dx: deltaX * LINE_HEIGHT_PX, dy: deltaY * LINE_HEIGHT_PX }
   if (deltaMode === 2) {
-    const page = pageSize > 0 ? pageSize : 800
-    return { dx: deltaX * page, dy: deltaY * page }
+    // Both axes scale by their own page dimension: a page-scroll deltaX is one
+    // viewport WIDE, not one viewport tall.
+    return {
+      dx: deltaX * (pageWidth > 0 ? pageWidth : 800),
+      dy: deltaY * (pageHeight > 0 ? pageHeight : 800),
+    }
   }
   return { dx: deltaX, dy: deltaY }
 }
@@ -131,47 +164,66 @@ function isScrollable(el: Element, axis: 'x' | 'y'): boolean {
     : el.scrollWidth > el.clientWidth + 1
 }
 
+/** True when `el` is scrollable along `axis` and not already at the edge `delta` moves toward. */
+export function canScroll(el: Element, axis: 'x' | 'y', delta: number): boolean {
+  if (!isScrollable(el, axis)) return false
+  if (delta === 0) return true
+  if (axis === 'y') {
+    return delta > 0
+      ? el.scrollTop + el.clientHeight < el.scrollHeight - 1
+      : el.scrollTop > 0
+  }
+  return delta > 0 ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1 : el.scrollLeft > 0
+}
+
 /**
- * The nearest ancestor of `el` that can scroll along `axis`, or null when the
- * document scroller should take the delta. Walks the light-DOM ancestry; the
- * overlay's own shadow-root chrome is never under the pointer in comment mode.
+ * The nearest ancestor of `el` (light-DOM walk) that can take a delta of
+ * `delta` along `axis`, or null for the document scroller.
+ *
+ * A container that is scrollable but already at the edge in that direction is
+ * skipped, so the wheel chains to the next scrollable ancestor exactly like
+ * native scrolling would. Axes are resolved independently: a vertical-only
+ * container never absorbs a horizontal delta.
  */
-export function scrollableAncestor(
+export function scrollTargetForAxis(
   el: Element | null,
   axis: 'x' | 'y',
+  delta: number,
   doc: Document = document,
 ): Element | null {
   let node: Element | null = el
   while (node && node !== doc.documentElement && node !== doc.body) {
-    if (isScrollable(node, axis)) return node
+    if (canScroll(node, axis, delta)) return node
     node = node.parentElement
   }
   return null
 }
 
 /**
- * Where a wheel delta should land: the nearest scrollable ancestor of the
- * element under the point, in the axis the wheel actually moves. Null means
- * the document scroller.
+ * Forward one scroll delta to the elements under the point: x and y are routed
+ * separately, so a diagonal wheel moves a horizontal container and the page
+ * (or two nested containers) independently. Anything no element can take goes
+ * to the document scroller.
  */
-export function wheelScrollTarget(el: Element | null, dx: number, dy: number): Element | null {
-  if (!el) return null
-  if (dy !== 0) {
-    const vertical = scrollableAncestor(el, 'y')
-    if (vertical) return vertical
-  }
-  if (dx !== 0) return scrollableAncestor(el, 'x')
-  return null
-}
+export function forwardScroll(doc: Document, x: number, y: number, dx: number, dy: number): void {
+  const el = elementAtPoint(x, y, doc)
+  const targetX = dx !== 0 ? scrollTargetForAxis(el, 'x', dx, doc) : null
+  const targetY = dy !== 0 ? scrollTargetForAxis(el, 'y', dy, doc) : null
 
-/** Forward one scroll delta to the target under the point, else the document. */
-function forwardScroll(doc: Document, x: number, y: number, dx: number, dy: number): void {
-  const target = wheelScrollTarget(elementAtPoint(x, y, doc), dx, dy)
-  if (target) {
-    target.scrollBy(dx || 0, dy || 0)
+  // One call when both axes land on the same element (the common case), so a
+  // scroll listener sees a single scrollBy and not two.
+  if (dx !== 0 && dy !== 0 && targetX && targetX === targetY) {
+    targetX.scrollBy(dx, dy)
     return
   }
-  doc.defaultView?.scrollBy(dx || 0, dy || 0)
+  if (dx !== 0) {
+    if (targetX) targetX.scrollBy(dx, 0)
+    else doc.defaultView?.scrollBy(dx, 0)
+  }
+  if (dy !== 0) {
+    if (targetY) targetY.scrollBy(0, dy)
+    else doc.defaultView?.scrollBy(0, dy)
+  }
 }
 
 interface TouchDrag {
@@ -212,6 +264,9 @@ export function startPicking(onPick: (el: Element) => void): () => void {
   const highlight = createHighlightBox()
   let highlighted: Element | null = null
   let touch: TouchDrag | null = null
+  // A second finger turns the gesture into a pinch: no scroll forwarding and
+  // no synthetic click; the browser zooms (styles.css `touch-action:pinch-zoom`).
+  let pinching = false
   let ignoreClickUntil = 0
 
   const clearHighlight = () => {
@@ -227,17 +282,17 @@ export function startPicking(onPick: (el: Element) => void): () => void {
     onPick(el)
   }
 
+  // The dispatcher in global-input.ts has already stopped propagation and
+  // cancelled the default action for these events; these functions are the
+  // picker's logic only.
   const onClick = (e: MouseEvent) => {
-    // A click in comment mode is the overlay's, never the app's.
-    e.preventDefault()
-    e.stopPropagation()
     if (performance.now() < ignoreClickUntil) return // synthetic click after a touch
     pickAt(e.clientX, e.clientY)
   }
 
   const onPointerMove = (e: PointerEvent) => {
-    e.stopPropagation()
     if (touch && touch.id === e.pointerId) {
+      if (pinching) return
       const dx = e.clientX - touch.lastX
       const dy = e.clientY - touch.lastY
       touch.lastX = e.clientX
@@ -263,9 +318,13 @@ export function startPicking(onPick: (el: Element) => void): () => void {
   }
 
   const onPointerDown = (e: PointerEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
     if (e.pointerType !== 'touch') return
+    if (touch) {
+      // A second finger: a pinch, not a second drag. Keep the first drag where
+      // it was and stop forwarding until the gesture ends.
+      pinching = true
+      return
+    }
     touch = {
       id: e.pointerId,
       startX: e.clientX,
@@ -284,10 +343,9 @@ export function startPicking(onPick: (el: Element) => void): () => void {
 
   const endTouch = (e: PointerEvent, pick: boolean) => {
     if (!touch || touch.id !== e.pointerId) return
-    e.preventDefault()
-    e.stopPropagation()
     const drag = touch
     touch = null
+    pinching = false
     ignoreClickUntil = performance.now() + CLICK_AFTER_TOUCH_MS
     if (!pick) return
     if (drag.moved) return // the drag scrolled; a tap is what picks
@@ -298,52 +356,44 @@ export function startPicking(onPick: (el: Element) => void): () => void {
   const onPointerCancel = (e: PointerEvent) => endTouch(e, false)
 
   const onWheel = (e: WheelEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
+    const pageWidth = doc.defaultView?.innerWidth ?? 0
     const pageHeight = doc.defaultView?.innerHeight ?? 0
-    const { dx, dy } = scaledWheelDelta(e.deltaX, e.deltaY, e.deltaMode, pageHeight)
+    const { dx, dy } = scaledWheelDelta(e.deltaX, e.deltaY, e.deltaMode, pageWidth, pageHeight)
     forwardScroll(doc, e.clientX, e.clientY, dx, dy)
   }
 
-  // Anything the layer does not otherwise use is still the overlay's: cancel
-  // it so the reviewed app cannot see selection, aux clicks or a context menu.
-  const block = (e: Event) => {
-    e.preventDefault()
-    e.stopPropagation()
+  /** Dispatch the events the picker has logic for; everything else is just consumed. */
+  const onCaptureEvent = (e: Event) => {
+    switch (e.type) {
+      case 'click':
+        return onClick(e as MouseEvent)
+      case 'pointermove':
+        return onPointerMove(e as PointerEvent)
+      case 'pointerdown':
+        return onPointerDown(e as PointerEvent)
+      case 'pointerup':
+        return onPointerUp(e as PointerEvent)
+      case 'pointercancel':
+        return onPointerCancel(e as PointerEvent)
+      case 'pointerleave':
+        return onPointerLeave()
+      case 'wheel':
+        return onWheel(e as WheelEvent)
+      default:
+        return // mousedown/up, contextmenu, auxclick, dblclick, touch*, …
+    }
   }
 
-  layer.addEventListener('click', onClick)
-  layer.addEventListener('pointermove', onPointerMove)
-  layer.addEventListener('pointerdown', onPointerDown)
-  layer.addEventListener('pointerup', onPointerUp)
-  layer.addEventListener('pointercancel', onPointerCancel)
-  layer.addEventListener('pointerleave', onPointerLeave)
-  layer.addEventListener('wheel', onWheel, { passive: false })
-  for (const type of ['mousedown', 'mouseup', 'dblclick', 'auxclick', 'contextmenu']) {
-    layer.addEventListener(type, block)
-  }
-  for (const type of ['touchstart', 'touchmove']) {
-    layer.addEventListener(type, block, { passive: false })
-  }
+  setPointerSession({ layer, handle: onCaptureEvent })
 
   return () => {
-    layer.removeEventListener('click', onClick)
-    layer.removeEventListener('pointermove', onPointerMove)
-    layer.removeEventListener('pointerdown', onPointerDown)
-    layer.removeEventListener('pointerup', onPointerUp)
-    layer.removeEventListener('pointercancel', onPointerCancel)
-    layer.removeEventListener('pointerleave', onPointerLeave)
-    layer.removeEventListener('wheel', onWheel)
-    for (const type of ['mousedown', 'mouseup', 'dblclick', 'auxclick', 'contextmenu']) {
-      layer.removeEventListener(type, block)
-    }
-    for (const type of ['touchstart', 'touchmove']) {
-      layer.removeEventListener(type, block)
-    }
+    // Only clear the session we installed; a later startPicking owns the slot.
+    setPointerSession(null)
     clearHighlight()
     highlight.destroy()
     layer.remove()
     banner.remove()
     touch = null
+    pinching = false
   }
 }

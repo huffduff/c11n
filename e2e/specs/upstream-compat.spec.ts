@@ -290,6 +290,39 @@ function collectNetwork(page: Page): Network {
 }
 
 /**
+ * Track the overlay's comment-list GETs from request to completion, so a spec
+ * can wait for the LANDING route's list to answer before it navigates away. A
+ * navigation while a list is in flight cancels it (net::ERR_ABORTED), which is
+ * the harness's abort, not the proxy's — and the network assertions bound that
+ * count. Waiting here keeps the number of cancellable loads at one per
+ * navigation instead of two under load.
+ */
+function trackCommentLists(page: Page): { settle: () => Promise<void> } {
+  const pending = new Set<Promise<unknown>>()
+  page.on('request', (req) => {
+    if (!req.url().includes('/api/collections/comments/records')) return
+    // response() resolves to null on failure, so an aborted GET still clears.
+    pending.add(req.response().then(() => undefined, () => undefined))
+  })
+  return {
+    async settle(): Promise<void> {
+      // Drain what is in flight; a response can trigger a follow-up list GET
+      // (the app rewriting the hash after landing is a new page identity), so
+      // repeat until a pass adds nothing new.
+      for (let pass = 0; pass < 20; pass++) {
+        if (pending.size === 0) {
+          await page.waitForTimeout(75)
+          if (pending.size === 0) return
+        }
+        const batch = [...pending]
+        pending.clear()
+        await Promise.all(batch)
+      }
+    },
+  }
+}
+
+/**
  * A context on the upstream itself: no proxy, the same API mocks, and the same
  * viewport as the proxy-side page (the app's layout responds to width, and a
  * different window size would make "same console output" a description of two
@@ -604,6 +637,7 @@ test.describe('realworld upstream compatibility', () => {
     const mocked = await installApiMocks(page.context())
     const errors = collectErrors(page)
     const net = collectNetwork(page)
+    const lists = trackCommentLists(page)
 
     await signInAs(page)
     await landingReady(page)
@@ -623,6 +657,13 @@ test.describe('realworld upstream compatibility', () => {
     // Settings: a document load of a page that only exists when signed in.
     await expect.poll(() => net.realtimeStreams).toBeGreaterThan(0)
     const streamsBefore = net.realtimeStreams
+    // Let the LANDING route's comment list settle before navigating away. Under
+    // load it is still in flight when Settings is clicked, and that navigation
+    // cancels it — together with the settings list a moment later, which is how
+    // this check once measured 2. One list in flight per navigation keeps the
+    // cancellable count at the bound below. (The settings route's own list is
+    // awaited immediately below, before its reload.)
+    await lists.settle()
     errors.clear()
     // The overlay fetches the new route's comment list as soon as the path
     // changes (ADR 0010); let that answer before reloading. A reload mid-fetch
@@ -690,6 +731,9 @@ test.describe('realworld upstream compatibility', () => {
     ).toBeLessThanOrEqual(1)
 
     // Sign out through the app's own control (Settings.vue → updateUser(null)).
+    // The post-reload settings list is settled first: logging out is another
+    // navigation, and it must not be the one that cancels an in-flight load.
+    await lists.settle()
     await page.getByRole('button', { name: 'Logout' }).click()
     await expect(page).toHaveURL(/#\/$/)
     await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()

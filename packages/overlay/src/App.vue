@@ -14,6 +14,7 @@ import { useSessionStore } from './stores/session'
 import { useCommentsStore } from './stores/comments'
 import { createAnchor } from './lib/anchor'
 import { startPicking, isCommentShortcut, setLastPickedElement } from './lib/picker'
+import { setKeySession } from './lib/global-input'
 import { canComment } from './lib/permissions'
 import { normalizePath, onNavigate } from './lib/url'
 
@@ -57,29 +58,32 @@ watch(
 const onBeforeUnload = () => comments.stopRealtime()
 window.addEventListener('beforeunload', onBeforeUnload)
 
-// Comment-mode shortcut (task 6.3): `c` enters, `Esc` leaves. Capture-phase
-// on window so the reviewed app cannot act on the key first; the pure
+// Comment-mode shortcut (task 6.3): `c` enters, `Esc` leaves. The keydown
+// listener itself is installed by lib/global-input.ts at overlay module init —
+// before any app script — so event ORDERING is the overlay's, not the app's.
+// This component supplies the decision only; the module consumes the key when
+// (and only when) it returns true, leaving every other keydown untouched.
 // `isCommentShortcut` decides what counts as typing (inputs in either tree,
 // modifiers, IME composition). `Esc` is deliberately not gated on focus so it
 // still leaves comment mode from the composer's textarea.
-function onKeydown(e: KeyboardEvent) {
-  if (!session.isAuthed) return
+//
+// Residual: an app window-capture keydown listener registered BEFORE the
+// overlay script still sees the key first (ADR 0004), as does one registered
+// earlier that calls stopImmediatePropagation().
+function handleKeydown(e: KeyboardEvent): boolean {
+  if (!session.isAuthed) return false
   if (e.key === 'Escape') {
-    if (comments.mode === 'pick') {
-      e.preventDefault()
-      e.stopPropagation()
-      comments.exitPickMode()
-    }
-    return
+    if (comments.mode !== 'pick') return false
+    comments.exitPickMode()
+    return true
   }
-  if (comments.mode === 'pick') return // already in comment mode
-  if (!canComment(session.me?.role)) return
-  if (!isCommentShortcut(e, document)) return
-  e.preventDefault()
-  e.stopPropagation()
+  if (comments.mode === 'pick') return false // already in comment mode
+  if (!canComment(session.me?.role)) return false
+  if (!isCommentShortcut(e, document)) return false
   comments.enterPickMode()
+  return true
 }
-window.addEventListener('keydown', onKeydown, true)
+setKeySession({ handle: handleKeydown })
 
 // Mode drives the picker: the capture layer owns every pointer event, so body
 // clicks can never reach the reviewed SPA while commenting.
@@ -107,7 +111,7 @@ onBeforeUnmount(() => {
   stopPicking?.()
   stopNav?.()
   comments.stopRealtime()
-  window.removeEventListener('keydown', onKeydown, true)
+  setKeySession(null)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>

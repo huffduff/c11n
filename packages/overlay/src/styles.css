@@ -12,15 +12,17 @@
    mode: the reviewed app never sees a click, and the crosshair cursor belongs
    to this element instead of document.body (the last ADR 0004 exception).
    Z-order: below the toolbar/pins/popover/composer (all interactive), above
-   the highlight ring it drives. touch-action:none lets the layer implement
-   one-finger scroll forwarding itself instead of native panning. */
+   the highlight ring it drives. touch-action:pinch-zoom (not none) keeps the
+   browser's two-finger zoom available; the picker never cancels a multi-touch
+   gesture, and implements one-finger scroll forwarding itself instead of
+   native panning. */
 .c11n-capture-layer {
   position: fixed;
   inset: 0;
   z-index: 2147483644;
   pointer-events: auto;
   cursor: crosshair;
-  touch-action: none;
+  touch-action: pinch-zoom;
   background: transparent;
 }
 

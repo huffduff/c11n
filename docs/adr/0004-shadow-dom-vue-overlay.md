@@ -54,6 +54,53 @@ Two caveats on this rule:
   operation. jsdom unit tests mount without a host and take the same
   fallback silently (no warning under `MODE === 'test'`).
 
+## Comment-mode input ownership
+
+Task 6.3's capture layer is a shadow-root element, and events dispatched on it
+are composed: the app's `window`/`document` CAPTURE listeners still run, with
+the event retargeted to the `#c11n-root` host, and an app `stopPropagation()` in
+a document-capture listener would prevent the layer's own target-phase
+listeners from running at all. Owning input is therefore a listener-ORDER
+problem. `packages/overlay/src/lib/global-input.ts` is imported first by
+`main.ts` and installs the listeners at module initialisation; the proxy injects
+the overlay as a deferred script in `<head>`, which runs before the app's module
+scripts (modules defer too, and a `<head>` script precedes body ones). The
+listeners are permanent (installed once, never removed — the count is balanced)
+and no-ops while no comment-mode session is registered, so browse mode is
+untouched.
+
+The contract:
+
+- App listeners registered AFTER the overlay script never see comment-mode
+  pointer/mouse/click/contextmenu/touch/wheel events, in either phase, on
+  `window` or `document`, or on the target. The overlay's window-capture
+  listener calls `stopImmediatePropagation()` (and cancels the default action
+  where there is one) when the event targets the capture layer, then dispatches
+  to the picker itself.
+- The same is true for keys: `c` (enter comment mode) and `Esc` (leave it) are
+  consumed only when the overlay actually acts; every other keydown is left
+  untouched for the app and the browser.
+- An app `window` CAPTURE listener registered BEFORE the overlay script ran
+  still sees these events, targeted at the `#c11n-root` host — e.g. a classic
+  inline body script, which executes before the deferred overlay (and can, with
+  `stopImmediatePropagation()`, starve the overlay). This is the documented
+  residual.
+
+Other limits, in the same spirit as the DOM-mutation bookkeeping above:
+
+- An app node with `z-index` >= the layer's `2147483644` paints above it and
+  receives the pointer directly; the layer does not cover it.
+- `document.elementsFromPoint()` skips `pointer-events:none` elements, so the
+  hover ring anchors to the nearest hit-testable ancestor.
+- Hovering or clicking an iframe resolves to the `<iframe>` element; its
+  document is never inspected (`c` is likewise swallowed while typing inside an
+  iframe or a closed shadow root, because focus is reported as the iframe/host,
+  not the text control).
+- The layer uses `touch-action: pinch-zoom` and never cancels a multi-touch
+  gesture: two-finger zoom is the browser's. One-finger drags are forwarded to
+  the app's scroll containers by hand, per axis, chaining past containers
+  already at their edge.
+
 ## Known limits
 
 - **iframes are not tracked.** The ring and the pins follow elements in the

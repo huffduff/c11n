@@ -40,10 +40,13 @@ DOM.
 
 Two caveats on this rule:
 
-- Hovering in pick mode sets an inline `cursor: crosshair` on `document.body`
-  (not on the reviewed element, and restored on exit). Task 6.3 replaces pick
-  mode's document-level listeners with a capture layer that owns the cursor,
-  removing this write.
+- Comment mode's cursor lives on its capture layer. Until task 6.3 the picker
+  set an inline `cursor: crosshair` on `document.body`; it now creates a
+  transparent, full-viewport `.c11n-capture-layer` inside the shadow root with
+  `cursor: crosshair` and takes every pointer event there, so no inline style
+  is written to the reviewed document at all. The layer also forwards wheel
+  and touch-drag scrolling to the app's scroll containers (the wheel is over
+  the layer, not the app).
 - `document.body` is still where `overlayRoot()` falls back to when the
   overlay host is absent. In a browser it warns on the console and then
   returns `document.body` anyway — reachable only on a broken boot

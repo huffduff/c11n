@@ -36,6 +36,15 @@ main { max-width: 46rem; margin: 0 auto; padding: 2rem; }
    right edge is the viewport's, which is what used to push its pin off-screen. */
 .wide-banner { width: 100%; background: #e2e8f0; padding: 1.25rem 2rem; }
 .wide-banner p { margin: 0; }
+.scroll-panel {
+  height: 120px;
+  overflow-y: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  padding: 0 1rem;
+}
+.scroll-panel-content p { margin: 0.6rem 0; }
 .site-footer { text-align: center; color: #64748b; padding: 2rem; font-size: 0.85rem; }
 button {
   background: #2563eb; color: #fff; border: 0; border-radius: 6px;

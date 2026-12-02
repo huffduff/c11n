@@ -107,7 +107,9 @@ test.describe('Phase 3 exit flow', () => {
       await expect(asClient.page.locator('.c11n-toolbar')).toContainText('client-' + stamp)
 
       await asClient.page.locator('.c11n-mode-toggle').click()
-      await asClient.page.locator('h1').first().click()
+      await expect(asClient.page.locator('.c11n-capture-layer')).toBeVisible()
+      const hero = (await asClient.page.locator('h1').first().boundingBox())!
+      await asClient.page.mouse.click(hero.x + hero.width / 2, hero.y + hero.height / 2)
       await expect(asClient.page.locator('.c11n-composer textarea')).toBeVisible()
       await asClient.page.locator('.c11n-composer textarea').fill('the CTA copy is wrong')
       await asClient.page.locator('.c11n-composer-save').click()

@@ -346,7 +346,11 @@ async function appSignIn(page: Page): Promise<void> {
 /** Create one c11n comment on `anchor` through the overlay's own UI. */
 async function commentOn(page: Page, anchor: string, body: string): Promise<void> {
   await page.locator('.c11n-mode-toggle').click()
-  await page.locator(anchor).click()
+  // Comment mode's capture layer owns the pointer: click its point, not the
+  // app element (which the layer covers).
+  await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+  const box = (await page.locator(anchor).first().boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(page.locator('.c11n-composer textarea')).toBeVisible()
   await page.locator('.c11n-composer textarea').fill(body)
   await page.locator('.c11n-composer-save').click()
@@ -536,6 +540,39 @@ test.describe('realworld upstream compatibility', () => {
       }
     })
   }
+
+  /**
+   * 6.3 on a third-party app: comment mode's capture layer must swallow an
+   * in-app navigation on the realworld SPA too (hash router, own navbar link),
+   * and browse mode must leave the app alone. The click is the real pointer at
+   * the link's coordinates — the layer covers the app, so a locator click would
+   * fail Playwright's hit-target check.
+   */
+  test('comment mode on a realworld article swallows an in-app navigation', async ({ page }) => {
+    await installApiMocks(page.context())
+    await signInAs(page)
+    await landingReady(page)
+    await page.goto(ARTICLE_PATH)
+    await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
+
+    await page.keyboard.press('c')
+    await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+    await expect(page.locator('.c11n-mode-banner')).toContainText('Comment mode')
+
+    const home = page.getByRole('link', { name: 'Home', exact: true })
+    const box = (await home.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+    expect(page.url(), 'the app link did not navigate in comment mode').toContain(ARTICLE_PATH)
+    await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
+
+    // Esc leaves: the same link now navigates normally.
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.c11n-capture-layer')).toHaveCount(0)
+    await home.click()
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
+  })
 
   test('the HMR websocket connects through the proxy', async ({ page }) => {
     const mocked = await installApiMocks(page.context())

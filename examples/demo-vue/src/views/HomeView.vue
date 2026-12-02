@@ -33,6 +33,25 @@ onMounted(async () => {
       <li>Works with any stack</li>
       <li>Free tier forever</li>
     </ul>
+    <!-- e2e only: a real text field and an inner scroll container. Comment
+         mode must leave typing alone (the `c` shortcut) and must forward wheel
+         scrolling to the container under the pointer, not just the page. -->
+    <p id="note-field">
+      <label for="reviewer-note">Your note</label>
+      <input id="reviewer-note" type="text" placeholder="type here" />
+    </p>
+    <div id="scroll-panel" class="scroll-panel">
+      <div class="scroll-panel-content">
+        <p>Scrollable panel line 1</p>
+        <p>Scrollable panel line 2</p>
+        <p>Scrollable panel line 3</p>
+        <p>Scrollable panel line 4</p>
+        <p>Scrollable panel line 5</p>
+        <p>Scrollable panel line 6</p>
+        <p>Scrollable panel line 7</p>
+        <p>Scrollable panel line 8</p>
+      </div>
+    </div>
     <p id="api-status" data-testid="api-ping">api: {{ api }}</p>
   </section>
 </template>

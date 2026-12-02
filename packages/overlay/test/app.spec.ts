@@ -98,7 +98,7 @@ describe('App.vue comment mode integration', () => {
 
   beforeEach(() => {
     document.body.innerHTML = ''
-    document.body.style.cursor = ''
+    document.body.removeAttribute('style')
     pinia = createPinia()
     setActivePinia(pinia)
   })
@@ -118,6 +118,19 @@ describe('App.vue comment mode integration', () => {
     return { mock, wrapper }
   }
 
+  /** jsdom has no layout or hit-test: point elementsFromPoint at one element. */
+  function stubHitTest(el: Element) {
+    ;(document as unknown as { elementsFromPoint: unknown }).elementsFromPoint = () => [el, document.body]
+  }
+
+  function clickLayer(x = 10, y = 10) {
+    const layer = document.querySelector('.c11n-capture-layer') as HTMLElement
+    expect(layer).not.toBeNull()
+    layer.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y }),
+    )
+  }
+
   it('loads comments for the current page on mount when authed', async () => {
     const { mock } = await mountAuthed()
 
@@ -126,21 +139,33 @@ describe('App.vue comment mode integration', () => {
     expect(comments.currentPath).toBe('/')
   })
 
-  it('toggle enters pick mode and activates the document picker (crosshair cursor)', async () => {
+  it('toggle enters comment mode with a capture layer, not a body cursor', async () => {
     const { wrapper } = await mountAuthed()
     const comments = useCommentsStore()
+
+    // Browse mode is the default: nothing covering the app.
+    expect(comments.mode).toBe('off')
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
 
     await wrapper.find('.c11n-mode-toggle').trigger('click')
 
     expect(comments.mode).toBe('pick')
-    expect(document.body.style.cursor).toBe('crosshair')
+    expect(document.querySelector('.c11n-capture-layer')).not.toBeNull()
+    expect(document.querySelector('.c11n-capture-layer')!.getAttribute('aria-hidden')).toBe('true')
+    const banner = document.querySelector('.c11n-mode-banner')
+    expect(banner?.getAttribute('role')).toBe('status')
+    expect(banner?.textContent).toContain('Comment mode')
+    // ADR 0004: the cursor is the layer's, never written to the reviewed body.
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.getAttribute('style')).toBeNull()
 
     await wrapper.find('.c11n-mode-toggle').trigger('click')
     expect(comments.mode).toBe('off')
-    expect(document.body.style.cursor).toBe('')
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
+    expect(document.body.getAttribute('style')).toBeNull()
   })
 
-  it('clicking a page element in pick mode anchors it and opens the composer', async () => {
+  it('clicking a page element on the capture layer anchors it and opens the composer', async () => {
     const { wrapper } = await mountAuthed()
     const comments = useCommentsStore()
     const target = document.createElement('button')
@@ -149,13 +174,44 @@ describe('App.vue comment mode integration', () => {
     document.body.appendChild(target)
 
     await wrapper.find('.c11n-mode-toggle').trigger('click')
-    const ev = new MouseEvent('click', { bubbles: true, cancelable: true })
-    target.dispatchEvent(ev)
+    stubHitTest(target)
+    clickLayer()
     await nextTick()
 
-    expect(ev.defaultPrevented).toBe(true) // reviewed SPA never navigates
     expect(comments.pendingAnchor?.selector).toBe('#hero-btn')
     expect(wrapper.find('.c11n-composer').exists()).toBe(true)
+  })
+
+  it('`c` enters comment mode and `Esc` leaves it', async () => {
+    const { wrapper } = await mountAuthed()
+    const comments = useCommentsStore()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(comments.mode).toBe('pick')
+    expect(document.querySelector('.c11n-capture-layer')).not.toBeNull()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(comments.mode).toBe('off')
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
+    expect(wrapper.find('.c11n-toolbar').exists()).toBe(true)
+  })
+
+  it('`c` typed in an app text input types normally and does not enter comment mode', async () => {
+    const { wrapper } = await mountAuthed()
+    const comments = useCommentsStore()
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+
+    const ev = new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true })
+    input.dispatchEvent(ev)
+
+    expect(ev.defaultPrevented).toBe(false)
+    expect(comments.mode).toBe('off')
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
+    expect(wrapper.find('.c11n-toolbar').exists()).toBe(true)
   })
 
   it('saving from the composer persists through the backend and closes it', async () => {
@@ -179,7 +235,8 @@ describe('App.vue comment mode integration', () => {
     document.body.appendChild(target)
 
     await wrapper.find('.c11n-mode-toggle').trigger('click')
-    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    stubHitTest(target)
+    clickLayer()
     await nextTick()
 
     await wrapper.find('.c11n-composer textarea').setValue('Make it pop')
@@ -198,21 +255,18 @@ describe('App.vue comment mode integration', () => {
     const comments = useCommentsStore()
     expect(comments.items).toContainEqual(saved)
     expect(comments.mode).toBe('off')
-    expect(document.body.style.cursor).toBe('') // picker cleaned up after save
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull() // layer torn down after save
   })
 
-  it('unmount tears the picker down', async () => {
+  it('unmount tears the capture layer down', async () => {
     const { wrapper } = await mountAuthed()
     await wrapper.find('.c11n-mode-toggle').trigger('click')
-    expect(document.body.style.cursor).toBe('crosshair')
+    expect(document.querySelector('.c11n-capture-layer')).not.toBeNull()
 
     wrapper.unmount()
 
-    expect(document.body.style.cursor).toBe('')
-    const target = document.createElement('button')
-    document.body.appendChild(target)
-    const ev = new MouseEvent('click', { bubbles: true, cancelable: true })
-    target.dispatchEvent(ev)
-    expect(ev.defaultPrevented).toBe(false)
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
+    expect(document.querySelector('.c11n-mode-banner')).toBeNull()
+    expect(document.body.getAttribute('style')).toBeNull()
   })
 })

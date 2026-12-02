@@ -13,7 +13,8 @@ import Sidebar from './components/Sidebar.vue'
 import { useSessionStore } from './stores/session'
 import { useCommentsStore } from './stores/comments'
 import { createAnchor } from './lib/anchor'
-import { startPicking, setLastPickedElement } from './lib/picker'
+import { startPicking, isCommentShortcut, setLastPickedElement } from './lib/picker'
+import { canComment } from './lib/permissions'
 import { normalizePath, onNavigate } from './lib/url'
 
 const session = useSessionStore()
@@ -56,8 +57,32 @@ watch(
 const onBeforeUnload = () => comments.stopRealtime()
 window.addEventListener('beforeunload', onBeforeUnload)
 
-// Mode drives the picker: capture-phase listeners keep body clicks from ever
-// reaching the reviewed SPA while picking.
+// Comment-mode shortcut (task 6.3): `c` enters, `Esc` leaves. Capture-phase
+// on window so the reviewed app cannot act on the key first; the pure
+// `isCommentShortcut` decides what counts as typing (inputs in either tree,
+// modifiers, IME composition). `Esc` is deliberately not gated on focus so it
+// still leaves comment mode from the composer's textarea.
+function onKeydown(e: KeyboardEvent) {
+  if (!session.isAuthed) return
+  if (e.key === 'Escape') {
+    if (comments.mode === 'pick') {
+      e.preventDefault()
+      e.stopPropagation()
+      comments.exitPickMode()
+    }
+    return
+  }
+  if (comments.mode === 'pick') return // already in comment mode
+  if (!canComment(session.me?.role)) return
+  if (!isCommentShortcut(e, document)) return
+  e.preventDefault()
+  e.stopPropagation()
+  comments.enterPickMode()
+}
+window.addEventListener('keydown', onKeydown, true)
+
+// Mode drives the picker: the capture layer owns every pointer event, so body
+// clicks can never reach the reviewed SPA while commenting.
 watch(
   () => comments.mode,
   (mode) => {
@@ -82,6 +107,7 @@ onBeforeUnmount(() => {
   stopPicking?.()
   stopNav?.()
   comments.stopRealtime()
+  window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>

@@ -6,6 +6,45 @@
   color: #1a1a1a;
 }
 
+/* --- Comment mode capture layer (task 6.3) ------------------------------- */
+
+/* Transparent full-viewport layer that owns every pointer event in comment
+   mode: the reviewed app never sees a click, and the crosshair cursor belongs
+   to this element instead of document.body (the last ADR 0004 exception).
+   Z-order: below the toolbar/pins/popover/composer (all interactive), above
+   the highlight ring it drives. touch-action:none lets the layer implement
+   one-finger scroll forwarding itself instead of native panning. */
+.c11n-capture-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483644;
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+  background: transparent;
+}
+
+/* Slim status banner. Announced (role=status), not interactive, so it must
+   not intercept anything: pointer-events:none. */
+.c11n-mode-banner {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483645;
+  max-width: calc(100vw - 24px);
+  padding: 6px 14px;
+  border-radius: 0 0 8px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: #1a1a2e;
+  color: #fff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
 .c11n-toolbar {
   position: fixed;
   bottom: 16px;
@@ -544,7 +583,7 @@
    pointer-events:none so it can never swallow a click. */
 .c11n-highlight {
   position: fixed;
-  z-index: 2147483645;
+  z-index: 2147483643;
   display: none;
   box-sizing: border-box;
   border-radius: 2px;

@@ -60,7 +60,10 @@ test.describe('6.1 highlight without DOM mutation', () => {
     const targetBox = (await target.boundingBox())!
 
     await page.locator('.c11n-mode-toggle').click()
-    await target.hover()
+    await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+    // The capture layer covers the app: move the real pointer to the target's
+    // centre instead of a locator hover (which would fail the hit-target check).
+    await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2)
 
     const ring = page.locator('.c11n-highlight')
     await expect(ring).toBeVisible()

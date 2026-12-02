@@ -158,7 +158,9 @@ test.describe('M-4 any 401 sends the overlay to the sign-in page', () => {
 /** Create a comment through the UI: pick the h1, type, Save. */
 async function writeViaUi(page: Page, body: string): Promise<void> {
   await page.locator('.c11n-mode-toggle').click()
-  await page.locator('h1').click()
+  await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+  const box = (await page.locator('h1').first().boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(page.locator('.c11n-composer textarea')).toBeVisible()
   await page.locator('.c11n-composer textarea').fill(body)
   await page.locator('.c11n-composer-save').click()

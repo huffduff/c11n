@@ -245,6 +245,7 @@ function cancelReplyDelete() {
         rows="3"
         :disabled="store.loading"
         @keydown.esc="cancelCommentEdit"
+        @keydown.enter.exact.prevent="saveCommentEdit"
       />
       <div class="c11n-edit-actions">
         <button
@@ -279,6 +280,7 @@ function cancelReplyDelete() {
             rows="2"
             :disabled="store.loading"
             @keydown.esc="cancelReplyEdit"
+            @keydown.enter.exact.prevent="saveReplyEdit(comment.id)"
           />
           <div class="c11n-edit-actions">
             <button

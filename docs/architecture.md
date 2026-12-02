@@ -67,9 +67,13 @@ a comment leaves its number unused, so the sequence can have gaps. That is
 deliberate — the number is a stable reference reviewers quote ("#7"), not a
 dense index, and renumbering on delete would silently change every reference
 after it. Replies are deleted with their comment (the relation is
-`cascadeDelete`); deleting a single reply leaves the thread. `editedAt` is set
-by `pb_hooks/immutable.pb.js` only when `body` actually changes, so resolve,
-reopen and triage do not wear an "(edited)" badge.
+`cascadeDelete`); deleting a single reply leaves the thread. `editedAt` is
+server-owned by `pb_hooks/immutable.pb.js`: forced empty on create and stamped
+only when `body` actually changes, so resolve, reopen and triage do not wear an
+"(edited)" badge. A client-sent value is ignored — the hook restores the stored
+one when the body did not change — and the `comments` non-author branch of the
+update rule refuses the field outright (404), so an owner resolving someone
+else's thread cannot forge it either.
 
 API rules: per the ADR 0008 matrix as built in migration `1766000100` —
 `owner`/`team` resolve any comment and `owner` deletes any, `client` creates and
@@ -77,11 +81,20 @@ manages its own, `agent` is API-only (the session route answers 403 to an HTML
 document request for that role). Editing and deleting a reply is its author's
 alone.
 
-`anchorMeta` (capped at 4 KB by migration `1767000100`) carries the reviewer's
+`anchorMeta` carries the reviewer's
 context beside the anchor — the paintable viewport, `devicePixelRatio` and the
 raw `userAgent`, captured once when the comment is created (6.4). The thread
 popover renders a one-line summary (`1280×720 @2x · Chrome 131 / macOS`) with
 the raw UA in its title. Screenshots stay deferred (ADR 0004).
+
+The 4 KB cap on `anchorMeta` is enforced **at create only**, by a
+`pb_hooks/immutable.pb.js` request hook; the field's `maxSize` stays at the
+50 KB the init migration gave it. It cannot be a `maxSize`: PocketBase
+validates the whole record on every save, so shrinking the field would make
+any pre-existing row with a larger anchorMeta permanently un-updatable through
+the API — even for a superuser. The field is immutable after create, so an
+update never needs to re-check its size (scripts/check-anchor-meta.mjs seeds
+such a legacy row and resolves it).
 
 **Swap escape hatch:** the overlay talks to the backend exclusively through
 the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing

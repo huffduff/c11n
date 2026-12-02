@@ -15,8 +15,8 @@
 //      role branches for resolve/reopen (so a later migration cannot silently
 //      drop them);
 //   2. with an empty hooks dir, a non-author PATCH {author: X} / {seq: n} /
-//      {project: p} is rejected by the rule (404), i.e. the fields cannot be
-//      written at all;
+//      {project: p} / {path} / {selector} / {anchorMeta} / {editedAt} is
+//      rejected by the rule (404), i.e. the fields cannot be written at all;
 //   3. an owner (non-author) PATCH {resolved: true} still succeeds (200) — the
 //      rule is not blanket-deny, so (2) means what it says;
 //   4. the role cells the matrix tightens hold on the rule alone:
@@ -164,7 +164,7 @@ async function main() {
   const collection = await api('GET', '/api/collections/comments', { token: su })
   const rule = String(collection.json?.updateRule ?? '')
   console.log('applied updateRule:', rule)
-  for (const field of ['author', 'project', 'seq']) {
+  for (const field of ['author', 'project', 'seq', 'path', 'selector', 'anchorMeta', 'editedAt']) {
     check(rule.includes(`@request.body.${field}:isset = false`), `updateRule requires ${field} to be unset for non-authors`)
   }
 
@@ -265,6 +265,10 @@ async function main() {
     ['author', { author: bob.id }, 404],
     ['seq', { seq: 2 }, 404],
     ['project', { project: otherProject }, 404],
+    ['path', { path: '/elsewhere' }, 404],
+    ['selector', { selector: '#elsewhere' }, 404],
+    ['anchorMeta', { anchorMeta: { tag: 'div', text: 'x', rect: { x: 0, y: 0, width: 1, height: 1 } } }, 404],
+    ['editedAt', { editedAt: new Date().toISOString() }, 404],
   ]
   for (const [field, data, expected] of attempts) {
     const res = await api('PATCH', patchUrl, { token: bobToken, data })
@@ -275,6 +279,14 @@ async function main() {
   // resolve any thread). Without this, "denied" could just mean "broken".
   const ownerResolve = await api('PATCH', patchUrl, { token: carolToken, data: { resolved: true } })
   check(ownerResolve.status === 200, `owner PATCH {resolved} -> ${ownerResolve.status} (expected 200)`)
+
+  // 6.6: the same owner-admitted branch must not carry `editedAt` (or the
+  // other immutable fields) along with the resolve.
+  const ownerForge = await api('PATCH', patchUrl, {
+    token: carolToken,
+    data: { resolved: true, editedAt: new Date().toISOString() },
+  })
+  check(ownerForge.status === 404, `owner PATCH {resolved, editedAt} -> ${ownerForge.status} (expected 404)`)
 
   // ADR 0008 cell: a client may only resolve threads it authored.
   const clientResolve = await api('PATCH', patchUrl, { token: bobToken, data: { resolved: true } })

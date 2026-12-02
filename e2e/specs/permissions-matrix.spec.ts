@@ -306,6 +306,104 @@ test.describe('edit others content', () => {
 })
 
 // ---------------------------------------------------------------------------
+// editedAt is server-owned: a client value is never stored
+// ---------------------------------------------------------------------------
+//
+// Two layers, documented in docs/architecture.md:
+//   - the create hook forces it empty, and the update hook stamps it only on a
+//     real body change (a client-sent value is silently ignored, 200);
+//   - the rule's non-author branch refuses the field outright (404), so an
+//     owner cannot tack it onto a resolve even without the hooks.
+
+const FORGED = '2000-01-01T00:00:00.000Z'
+
+test.describe('editedAt is server-owned', () => {
+  test('cannot be forged at create (comment or reply)', async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const project = await seedComment({ author: await victim().then((u) => u.id), body: 'a thread' }).then(
+      (c) => c.project,
+    )
+
+    const created = await api(request, 'POST', '/api/collections/comments/records', actor.token, {
+      project,
+      path: '/',
+      selector: 'h1',
+      body: 'born edited?',
+      author: actor.id,
+      editedAt: FORGED,
+    })
+    expect(created.status(), await created.text()).toBe(200)
+    expect(((await created.json()) as PbComment).editedAt, 'a create cannot claim to be edited').toBeFalsy()
+
+    const thread = await seedComment({ author: actor.id, body: 'reply parent' })
+    const reply = await api(request, 'POST', '/api/collections/replies/records', actor.token, {
+      comment: thread.id,
+      body: 'born edited reply?',
+      author: actor.id,
+      editedAt: FORGED,
+    })
+    expect(reply.status(), await reply.text()).toBe(200)
+    expect(((await reply.json()) as PbReply).editedAt, 'a reply create cannot claim to be edited').toBeFalsy()
+  })
+
+  test("an author cannot forge or clear it on their own comment or reply", async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const mine = await seedComment({ author: actor.id, body: 'original' })
+    const su = await superuserTokenFor()
+
+    // Forge with no body change: accepted as a request, value ignored.
+    const forgedOnly = await api(request, 'PATCH', commentPath(mine.id), actor.token, { editedAt: FORGED })
+    expect(forgedOnly.status(), await forgedOnly.text()).toBe(200)
+    expect(((await forgedOnly.json()) as PbComment).editedAt, 'a forged editedAt is ignored').toBeFalsy()
+
+    // A real edit stamps the server's clock, not the client's.
+    const edited = await api(request, 'PATCH', commentPath(mine.id), actor.token, { body: 'rewritten', editedAt: FORGED })
+    expect(edited.status(), await edited.text()).toBe(200)
+    const stamped = ((await edited.json()) as PbComment).editedAt
+    expect(stamped, "an edit stamps editedAt").toBeTruthy()
+    expect(stamped).not.toContain('2000-01-01')
+
+    // Clearing it is ignored too: the badge survives.
+    const cleared = await api(request, 'PATCH', commentPath(mine.id), actor.token, { editedAt: '' })
+    expect(cleared.status(), await cleared.text()).toBe(200)
+    expect(((await cleared.json()) as PbComment).editedAt, 'editedAt cannot be cleared').toBe(stamped)
+
+    const reply = await seedReply(mine.id, actor.id, 'reply original')
+    const replyForge = await api(request, 'PATCH', replyPath(reply.id), actor.token, {
+      body: 'reply rewritten',
+      editedAt: FORGED,
+    })
+    expect(replyForge.status(), await replyForge.text()).toBe(200)
+    const replyStamped = ((await replyForge.json()) as PbReply).editedAt
+    expect(replyStamped, 'a reply edit stamps editedAt').toBeTruthy()
+    expect(replyStamped).not.toContain('2000-01-01')
+    const replyClear = await api(request, 'PATCH', replyPath(reply.id), actor.token, { editedAt: '' })
+    expect(replyClear.status(), await replyClear.text()).toBe(200)
+    expect(((await replyClear.json()) as PbReply).editedAt, 'a reply editedAt cannot be cleared').toBe(replyStamped)
+
+    const stored = await api(request, 'GET', commentPath(mine.id), su)
+    expect(((await stored.json()) as PbComment).editedAt).toBe(stamped)
+  })
+
+  test("an owner cannot forge it on someone else's comment", async ({ request }) => {
+    const author = await victim()
+    const thread = await seedComment({ author: author.id, body: 'not yours to date' })
+    const owner = await createUserWithRole('owner')
+
+    const res = await api(request, 'PATCH', commentPath(thread.id), owner.token, {
+      resolved: true,
+      editedAt: FORGED,
+    })
+    expectDenied(res.status(), await res.text())
+
+    const stored = await api(request, 'GET', commentPath(thread.id), await superuserTokenFor())
+    const row = (await stored.json()) as PbComment
+    expect(row.editedAt, 'the owner forge did not stick').toBeFalsy()
+    expect(row.resolved, 'the whole PATCH was rejected, resolve included').toBeFalsy()
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Resolve / reopen: owner and team any thread; client own threads; agent never
 // ---------------------------------------------------------------------------
 

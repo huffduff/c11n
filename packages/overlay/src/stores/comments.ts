@@ -213,6 +213,9 @@ export const useCommentsStore = defineStore('comments', {
 
     removeFromRealtime(id: string) {
       this.items = this.items.filter((c) => c.id !== id)
+      // A comment's replies are cascade-deleted server-side; drop the cached
+      // page too, or reopening a thread by id could still render them.
+      this.replies.delete(id)
     },
 
     /** Project-wide list: upsert by id, so echoes never duplicate a row. */
@@ -516,6 +519,7 @@ export const useCommentsStore = defineStore('comments', {
         await backend.deleteComment(commentId)
         this.rememberDeleted(commentId)
         this.removeFromRealtime(commentId)
+        this.replies.delete(commentId)
         this.sidebarComments = this.sidebarComments.filter((c) => c.id !== commentId)
         if (this.activeCommentId === commentId) this.activeCommentId = null
       } catch {

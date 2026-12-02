@@ -37,6 +37,42 @@
 // inlined).
 //
 // Phase 3 adds the role matrix on top; this hook stays as-is.
+//
+// 6.4: `comments.anchorMeta` is capped at 4 KB at CREATE time only. It used to
+// be a `maxSize: 4096` on the field (migration 1767000100), which was wrong:
+// PocketBase validates the WHOLE record on every save, not just the fields in
+// the request, so one pre-existing row with a larger anchorMeta made every
+// later update of that row fail with `validation_json_size_limit` — even as a
+// superuser, i.e. unrepairable through the API. The field stays at its 50 KB
+// storage limit and this hook is the only cap; the field is immutable after
+// create, so an update can never need to re-check it.
+//
+// Superusers are exempt here for the same reason as below, and it is what lets
+// a seed/repair write an oversized row (simulating data from before the cap);
+// scripts/check-anchor-meta.mjs proves such a row still updates.
+onRecordCreateRequest((e) => {
+  if (e.hasSuperuserAuth()) {
+    return e.next();
+  }
+  const meta = JSON.stringify(e.record.get("anchorMeta") ?? null);
+  if (meta.length > 4096) {
+    throw new BadRequestError("anchorMeta exceeds 4096 bytes");
+  }
+  // 6.6: editedAt is server-owned from the first write; a client cannot create
+  // a comment that already claims to be edited.
+  e.record.set("editedAt", "");
+  e.next();
+}, "comments");
+
+onRecordCreateRequest((e) => {
+  if (e.hasSuperuserAuth()) {
+    return e.next();
+  }
+  // 6.6: same server-owned editedAt on create (see comments above).
+  e.record.set("editedAt", "");
+  e.next();
+}, "replies");
+
 onRecordUpdateRequest((e) => {
   // Superuser repair path (e2e/specs/permissions.spec.ts pins both sides).
   if (e.hasSuperuserAuth()) {
@@ -63,13 +99,19 @@ onRecordUpdateRequest((e) => {
   }
   // 6.6: stamp a body edit so the UI can show "(edited)". Compared against the
   // stored row for the same reason as the fields above — a PATCH that echoes
-  // an unchanged body (a full-record PUT, a form) is not an edit. Superusers
-  // returned above, so an admin repair does not set it; that is acceptable,
-  // the badge is a reviewer-facing courtesy.
+  // an unchanged body (a full-record PUT, a form) is not an edit. editedAt is
+  // server-owned: a client-sent value is never trusted, and when the body did
+  // not change the stored value is restored (the field stays un-forgeable and
+  // un-clearable). Superusers returned above, so an admin repair does not set
+  // it; that is acceptable, the badge is a reviewer-facing courtesy.
   const beforeBody = String(original.get("body") ?? "");
   const afterBody = String(e.record.get("body") ?? "");
   if (beforeBody !== afterBody) {
     e.record.set("editedAt", new Date().toISOString());
+  } else {
+    // Server-owned: a client value is ignored, not rejected (an echoed
+    // full-record PUT must still succeed). Restore the stored value.
+    e.record.set("editedAt", original.get("editedAt") ?? "");
   }
   // Request hooks must hand control back to PocketBase's default handler;
   // without e.next() the update is skipped and the API answers 200 with the
@@ -97,6 +139,10 @@ onRecordUpdateRequest((e) => {
   const afterBody = String(e.record.get("body") ?? "");
   if (beforeBody !== afterBody) {
     e.record.set("editedAt", new Date().toISOString());
+  } else {
+    // Server-owned: a client value is ignored, not rejected (an echoed
+    // full-record PUT must still succeed). Restore the stored value.
+    e.record.set("editedAt", original.get("editedAt") ?? "");
   }
   e.next();
 }, "replies");

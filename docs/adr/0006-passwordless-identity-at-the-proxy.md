@@ -11,6 +11,16 @@ unfurlers, request logs and `Referer` never see it; and the claim endpoint
 requires `Content-Type: application/json` plus a same-origin `Origin` /
 `Sec-Fetch-Site`. Status stays Accepted.
 
+**Amended 2026-12-02 (Tom: "Why expire at all?").** Sessions no longer
+expire on a short clock. Expiry was the only way to end a session the user
+didn't end, and with copy-the-link invites it locks reviewers out until
+someone re-invites them. Instead: the session lasts about a year and renews
+while the user is active, and owner/team can revoke a member (all their
+sessions end at once via a `tokenKey` rotation; their unused links stop
+working). Residual risk: a cookie on a lost or shared device stays valid
+until revoke or logout; it is httpOnly, so page scripts still can't read it.
+Built in Phase 6 task 6.9.
+
 **MVP scope (Tom, 2026-11-25): copy-the-link only.**
 - `POST /api/c11n/invite` always returns the link. The inviter passes it on
   through Slack, email or similar.

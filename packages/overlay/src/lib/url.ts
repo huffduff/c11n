@@ -13,12 +13,41 @@ function isTrackingParam(key: string): boolean {
 }
 
 /**
- * Normalize a full href or path+query to `pathname + search`:
- * hash stripped, tracking params dropped, remaining params sorted by key.
+ * A fragment that looks like a router path: `#/route` or `#!/route`. Any other
+ * fragment (`#pricing`, `#`, empty) is an in-page anchor and not identity.
+ */
+const ROUTER_FRAGMENT = /^#!?\//
+
+/**
+ * Drop tracking params and sort the rest by key. Empty result yields `''`.
  *
- * Repeated keys: `URLSearchParams.sort()` is stable, so entries sharing a
- * key keep their original relative order (e.g. `?t=2&t=1` stays `t=2&t=1`).
- * Empty search yields no trailing `?`.
+ * Repeated keys: `URLSearchParams.sort()` is stable, so entries sharing a key
+ * keep their original relative order (e.g. `t=2&t=1` stays `t=2&t=1`).
+ */
+function normalizeSearch(search: string): string {
+  const params = new URLSearchParams(search)
+  for (const key of [...new Set(params.keys())]) {
+    if (isTrackingParam(key)) params.delete(key)
+  }
+  params.sort()
+  return params.toString()
+}
+
+/**
+ * Normalize a full href or path+query to `pathname + search`:
+ * tracking params dropped, remaining params sorted by key.
+ *
+ * A fragment is part of the identity only when it looks like a router path
+ * (`#/route`, ADR 0010): hash-routed SPAs (vue-router `createWebHashHistory`,
+ * Angular's hash strategy, `#!` apps) keep the whole route in the fragment, so
+ * `pathname` is `/` on every page. There the canonical form is `#/` + the
+ * route path, with `#!/` folded to `#/`; a `?query` inside the router part is
+ * normalized exactly like the real query. Anything after that query is left
+ * as-is (vue-router hash mode has no nested anchors; we do not invent a
+ * canonicalization for something that should not occur).
+ *
+ * Any other fragment is an anchor and is stripped. Empty search yields no
+ * trailing `?`.
  */
 export function normalizePath(href: string): string {
   let url: URL
@@ -31,25 +60,38 @@ export function normalizePath(href: string): string {
     // rather than throwing inside the overlay.
     return href
   }
-  const params = new URLSearchParams(url.search)
-  for (const key of [...new Set(params.keys())]) {
-    if (isTrackingParam(key)) params.delete(key)
+  const search = normalizeSearch(url.search)
+  let path = search ? `${url.pathname}?${search}` : url.pathname
+
+  const fragment = url.hash
+  if (ROUTER_FRAGMENT.test(fragment)) {
+    // Strip the `#/` or `#!/` marker; the remainder is the route path.
+    const route = fragment.slice(fragment.startsWith('#!/') ? 3 : 2)
+    const queryAt = route.indexOf('?')
+    const routePath = queryAt === -1 ? route : route.slice(0, queryAt)
+    const routeSearch = queryAt === -1 ? '' : normalizeSearch(route.slice(queryAt + 1))
+    path += `#/${routePath}${routeSearch ? `?${routeSearch}` : ''}`
   }
-  params.sort()
-  const search = params.toString()
-  return search ? `${url.pathname}?${search}` : url.pathname
+  return path
 }
 
 /**
  * Fire `cb` with `normalizePath(location.href)` whenever the SPA navigates
- * (pushState / replaceState / popstate), but only when the normalized path
- * actually changed since the last emit.
+ * (pushState / replaceState / popstate / hashchange), but only when the
+ * normalized path actually changed since the last emit.
+ *
+ * `hashchange` matters twice over: browsers fire it (instead of popstate) for
+ * plain fragment navigations such as `location.hash = '#/x'` or an anchor
+ * click, and hash-routed apps (ADR 0010) are navigated that way by hand — the
+ * normalized key includes the router part now, so those navigations are real
+ * page changes. Deduped by the same `last` comparison, so the popstate that
+ * an in-app `pushState` to a new hash route may also trigger costs nothing.
  *
  * Keeps no module-global state: each call wraps the *current* history
  * methods. The returned cleanup restores what it saved only when its own
  * wrapper is still installed — under out-of-order cleanup of nested
  * subscriptions it skips the restore (never resurrects a stale chain) and
- * always removes its popstate listener.
+ * always removes its popstate and hashchange listeners.
  */
 export function onNavigate(cb: (path: string) => void): () => void {
   let last = normalizePath(location.href)
@@ -81,6 +123,7 @@ export function onNavigate(cb: (path: string) => void): () => void {
   history.replaceState = wrappedReplaceState
 
   window.addEventListener('popstate', emitIfChanged)
+  window.addEventListener('hashchange', emitIfChanged)
 
   return () => {
     // Kill the callback unconditionally — our wrapper may live on inside a
@@ -92,5 +135,6 @@ export function onNavigate(cb: (path: string) => void): () => void {
     if (history.pushState === wrappedPushState) history.pushState = originalPushState
     if (history.replaceState === wrappedReplaceState) history.replaceState = originalReplaceState
     window.removeEventListener('popstate', emitIfChanged)
+    window.removeEventListener('hashchange', emitIfChanged)
   }
 }

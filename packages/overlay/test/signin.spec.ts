@@ -32,7 +32,7 @@ describe('signInUrl', () => {
 describe('goToSignIn', () => {
   it('keeps the current path (and query) as next', () => {
     const assign = vi.fn()
-    vi.stubGlobal('location', { pathname: '/pricing', search: '?x=1', assign })
+    vi.stubGlobal('location', { pathname: '/pricing', search: '?x=1', hash: '', assign })
 
     goToSignIn('expired')
 
@@ -40,9 +40,41 @@ describe('goToSignIn', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps a hash-router route as next (ADR 0010: the fragment IS the page)', () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { pathname: '/', search: '', hash: '#/article/x', assign })
+
+    goToSignIn('expired')
+
+    // One encoded parameter: the '#' travels as %23 and never becomes a
+    // fragment of the sign-in URL, so `next` arrives intact.
+    expect(assign).toHaveBeenCalledWith(
+      '/__c11n/auth/?reason=expired&next=%2F%23%2Farticle%2Fx',
+    )
+    const url = assign.mock.calls[0][0] as string
+    expect(new URL(url, 'http://x').searchParams.get('next')).toBe('/#/article/x')
+    expect(new URL(url, 'http://x').hash).toBe('')
+    vi.unstubAllGlobals()
+  })
+
+  it('carries a plain anchor without breaking the sign-in URL', () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { pathname: '/pricing', search: '', hash: '#faq', assign })
+
+    goToSignIn('expired')
+
+    const url = assign.mock.calls[0][0] as string
+    // Harmless: still ONE same-origin path parameter (an anchor is not page
+    // identity, but returning to it is what the user left behind).
+    expect(url).toBe('/__c11n/auth/?reason=expired&next=%2Fpricing%23faq')
+    expect(new URL(url, 'http://x').searchParams.get('next')).toBe('/pricing#faq')
+    expect(new URL(url, 'http://x').hash).toBe('')
+    vi.unstubAllGlobals()
+  })
+
   it('lets the caller override next (the backend does, after a 401)', () => {
     const assign = vi.fn()
-    vi.stubGlobal('location', { pathname: '/ignored', search: '', assign })
+    vi.stubGlobal('location', { pathname: '/ignored', search: '', hash: '#/ignored', assign })
 
     goToSignIn('signed-out', '/elsewhere')
 

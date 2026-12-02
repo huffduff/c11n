@@ -1,7 +1,9 @@
 # ADR 0004: Vue 3 overlay in a shadow DOM, single IIFE bundle
 
 **Status:** Accepted 2026-08-19 (Tom). Unchanged 2026-11-25, with the
-DOM-mutation rule tightened.
+DOM-mutation rule tightened. **Amended by [ADR 0010](0010-page-identity-hash-routes.md)**
+(2026-12-01): page identity now also includes a hash-router fragment
+(`#/route`, `#!/route`); nothing else in this ADR changes.
 
 ## Decision
 
@@ -12,9 +14,10 @@ DOM-mutation rule tightened.
 - Anchoring uses `@medv/finder` selectors plus `{tag, text, rect}` metadata
   as a fallback. Anchors that can't be resolved are listed as orphans
   rather than guessed.
-- Page identity is the normalized `pathname + sorted query`. SPA navigation
-  is detected by wrapping `history.pushState`/`replaceState` and listening
-  for `popstate`.
+- Page identity is the normalized `pathname + sorted query`, plus the fragment
+  when it is a hash-router path (`#/route`, `#!/route`) — see ADR 0010.
+  SPA navigation is detected by wrapping `history.pushState`/`replaceState` and
+  listening for `popstate` and `hashchange`.
 
 ## The reviewed DOM is never mutated
 

@@ -5,8 +5,10 @@
 #     S4 supply-chain pins (scripts/check-pins.mjs); uploads the built
 #     overlay.js as an artifact. Also lints the workflows.
 #   - e2e:     the real verification. Runs the whole Playwright suite against
-#     the full stack (PocketBase + Caddy + a demo upstream) on two
-#     fixtures: `vite` (dev server) and `go` (the production topology).
+#     the full stack (PocketBase + Caddy + an upstream) once per fixture:
+#     `vite` (dev server) and `go` (the production topology) run the demo
+#     suite; `realworld` runs only the Phase 4 compatibility probe against
+#     mutoe/vue3-realworld-example-app at its pin (ADR 0009).
 #   - docker:  smoke-builds both deploy images (deploy/caddy, deploy/pocketbase).
 #     It only proves the Dockerfiles build — no container is run, so treat a
 #     green docker job as "the images compile", not "the deployment works".
@@ -80,6 +82,18 @@ jobs:
   # topology. The actions are pinned to the same runner label as the other
   # jobs; no Docker daemon is involved (scripts/fetch-tools.sh builds Caddy
   # with xcaddy and downloads PocketBase).
+  #
+  # `realworld` is a matrix leg rather than a separate job because every step
+  # is the same one the demo fixtures run (`npm test -w e2e` selects the
+  # compat probe from C11N_FIXTURE, and the scratch checks are cheap and
+  # fixture-independent); only the failure-artifact policy differs, and that
+  # is two `if:` expressions. It also inherits the same pinned tool cache.
+  #
+  # The app itself comes from stack.sh's own managed clone in `.stack/`
+  # (REALWORLD_REPO/REALWORLD_REF in scripts/tools.env), not from a second
+  # actions/checkout: that is the path every local run takes, it keeps the
+  # sha out of this file (one source of truth), and the clone's verify-HEAD +
+  # clean-tracked-files checks run exactly as they do on a dev box.
   e2e:
     name: e2e (${{ matrix.fixture }})
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -89,11 +103,16 @@ jobs:
       # is to see which topology broke.
       fail-fast: false
       matrix:
-        fixture: [vite, go]
+        fixture: [vite, go, realworld]
     env:
       # globalSetup/globalTeardown read this to start and tear down the stack
-      # for the right upstream (vite dev server vs. the Go production build).
+      # for the right upstream (vite dev server vs. the Go production build vs.
+      # the pinned realworld app's own vite dev).
       C11N_FIXTURE: ${{ matrix.fixture }}
+      # corepack asks before downloading a pnpm version it does not have yet;
+      # a cold runner would otherwise sit on that prompt. Only the realworld
+      # fixture installs with pnpm, but the variable is inert for the others.
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
     steps:
       - uses: actions/checkout@v7
 
@@ -121,6 +140,28 @@ jobs:
 
       - name: Fetch pinned native tools
         run: scripts/fetch-tools.sh
+
+      # The realworld fixture's `corepack pnpm@<pin>` downloads that pnpm on
+      # first use and keeps a content-addressed package store; both are warm on
+      # a rerun. Keyed on scripts/tools.env so a REALWORLD_REF/REALWORLD_PNPM
+      # bump misses (a stale store is harmless anyway, the install is frozen).
+      - uses: actions/cache@v6
+        if: matrix.fixture == 'realworld'
+        with:
+          path: |
+            ~/.cache/node/corepack
+            ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.os }}-${{ hashFiles('scripts/tools.env') }}
+
+      # Prove corepack can produce the pinned pnpm from setup-node's node
+      # before the suite runs (stack.sh invokes the same `corepack pnpm@<pin>`).
+      # The version is read from scripts/tools.env, so it cannot drift from the
+      # pin the fixture enforces against the checkout's packageManager.
+      - name: Corepack pnpm (realworld)
+        if: matrix.fixture == 'realworld'
+        run: |
+          corepack --version
+          corepack "pnpm@$(sed -n 's/^REALWORLD_PNPM=//p' scripts/tools.env)" --version
 
       # Boots a scratch PocketBase with the migrations and an EMPTY hooks dir
       # (port 28095) to prove `comments.updateRule` alone still blocks
@@ -163,7 +204,7 @@ jobs:
         run: npm test -w e2e
 
       - name: Upload Playwright artifacts
-        if: failure()
+        if: failure() && matrix.fixture != 'realworld'
         uses: actions/upload-artifact@v7
         with:
           name: playwright-${{ matrix.fixture }}
@@ -171,6 +212,18 @@ jobs:
             e2e/playwright-report
             e2e/test-results
             .stack/*.log
+          if-no-files-found: ignore
+
+      # The realworld leg keeps the stack logs only (task 4.4): its trace is
+      # already off (playwright.config.ts) and the pinned third-party app's
+      # report is not this repo's to keep. The logs are what says whether the
+      # clone, the frozen install or the stack itself went wrong.
+      - name: Upload stack logs (realworld)
+        if: failure() && matrix.fixture == 'realworld'
+        uses: actions/upload-artifact@v7
+        with:
+          name: realworld-logs
+          path: .stack/*.log
           if-no-files-found: ignore
 
   # The Helm chart, verified without a cluster: lint, the render snapshots

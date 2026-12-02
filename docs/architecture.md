@@ -120,12 +120,15 @@ Key mechanics:
   `{tag, text, rect}`. Resolution tries the selector, then a tag+text scan;
   unresolvable anchors surface as "orphaned" in the sidebar instead of
   disappearing.
-- **Page identity:** comments key on normalized `pathname + sorted query`
-  (hash stripped, tracking params removed). Origin-independent because the
-  proxy host is not identity.
+- **Page identity:** comments key on normalized `pathname + sorted query`,
+  plus a hash-router fragment when there is one (`#/route`/`#!/route`;
+  ordinary anchors are still stripped, tracking params removed). Origin-
+  independent because the proxy host is not identity. See
+  [ADR 0010](adr/0010-page-identity-hash-routes.md).
 - **SPA support:** `history.pushState`/`replaceState` are wrapped and
-  `popstate` observed, so client-side navigation (Vue Router et al.) reloads
-  pins without page reloads.
+  `popstate` + `hashchange` observed, so client-side navigation (Vue Router
+  et al.) reloads pins without page reloads — including hash-route changes,
+  which are same-document and arrive only as `hashchange`.
 - **Realtime:** PocketBase `subscribe()` on `comments`/`replies` keeps all
   connected reviewers in sync.
 - **Positioning:** [`@floating-ui/dom`](https://floating-ui.com/) for

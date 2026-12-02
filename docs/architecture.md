@@ -67,7 +67,8 @@ PocketBase. Shared *code* therefore lives in `pb_hooks/lib/*.js` and is
 Runtime; only numbers, strings and booleans go into the store.
 `scripts/check-pb-concurrency.mjs` enforces both the structural rule (parses
 every `$app.store().set()` value) and the runtime one (a 100-wide burst against
-6 routes, no 5xx, process alive). PocketBase loads only `*.pb.js` as hooks, so
+9 routes — including renewal and the member list — with no 5xx and the process
+still alive). PocketBase loads only `*.pb.js` as hooks, so
 `lib/` is inert until required, and the image/compose/stack all ship the whole
 `pb_hooks` directory.
 

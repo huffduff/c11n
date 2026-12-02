@@ -41,4 +41,78 @@ const safeNext = (raw) => {
   return value
 }
 
-module.exports = { safeNext }
+// ---- 6.9: one place that mints the session cookie --------------------------
+// Claim and renewal MUST agree on the cookie: name, Path=/, httpOnly,
+// SameSite=Lax and `Secure` (httpOnly is the whole ADR 0006 point, and a
+// renewal that dropped Secure would silently downgrade a year-long bearer).
+// Returns the token so the caller can log nothing but the id.
+const setSessionCookie = (e, user, ttlDays) => {
+  // `newStaticAuthToken` takes NANOseconds (verified on 0.39.11).
+  const token = user.newStaticAuthToken(ttlDays * 86400 * 1000000000)
+  const secure = ($os.getenv("C11N_COOKIE_SECURE") || "true") !== "false"
+  e.setCookie(
+    new Cookie({
+      name: "c11n_session",
+      value: token,
+      path: "/",
+      maxAge: ttlDays * 86400,
+      secure: secure,
+      httpOnly: true,
+      // 2 is SameSite=Lax (Go's enum: 1 default, 2 lax, 3 strict, 4 none).
+      sameSite: 2,
+    })
+  )
+  return token
+}
+
+// ---- 6.9: is THIS session old enough to renew? ----------------------------
+// Derived from the presented token, not from the user row. Two devices on one
+// account carry their own issue times, so renewing one must not reset the
+// other's clock (round-1 review of 6.9). PocketBase static tokens carry `exp`
+// and were minted with the configured TTL, so `exp - TTL` is this token's
+// issue time; that avoids decoding `iat` and means a TTL change only affects
+// tokens minted after it. A malformed token is PocketBase's problem (the
+// route validates first); this returns false so the caller never renews what
+// it could not read.
+const sessionNeedsRenewal = (token, ttlDays) => {
+  let payload = null
+  try {
+    payload = $security.parseUnverifiedJWT(token)
+  } catch (err) {
+    return false
+  }
+  const exp = Number(payload && payload.exp)
+  if (!isFinite(exp) || exp <= 0) return false
+  const issuedAtSeconds = exp - ttlDays * 86400
+  return Date.now() / 1000 - issuedAtSeconds >= 86400
+}
+
+// ---- 6.9: same-origin JSON for the state-changing POSTs --------------------
+// Claim has this logic inline (with its own 415/403 split). Renewal and revoke
+// are new, and both need the same two headers claim checks: a JSON media type
+// (a cross-site form cannot send it) and Origin == public origin or
+// Sec-Fetch-Site: same-origin. Returns null when the request is acceptable,
+// else {status, message}.
+const sameOriginJson = (e) => {
+  const mediaType = String(e.request.header.get("Content-Type") || "")
+    .toLowerCase()
+    .split(";")[0]
+    .trim()
+  if (mediaType !== "application/json") {
+    return { status: 415, message: "this route requires application/json" }
+  }
+  const host = String(e.request.header.get("Host") || "")
+  let scheme = e.isTLS() ? "https" : "http"
+  const forwardedProto = String(e.request.header.get("X-Forwarded-Proto") || "")
+  if (forwardedProto) scheme = forwardedProto.split(",")[0].trim()
+  const publicUrl = $os.getenv("C11N_PUBLIC_URL") || ""
+  const publicOrigin = publicUrl ? publicUrl.replace(/\/+$/, "") : scheme + "://" + host
+  const origin = String(e.request.header.get("Origin") || "")
+  const fetchSite = String(e.request.header.get("Sec-Fetch-Site") || "")
+  if (!(origin && origin === publicOrigin) && fetchSite !== "same-origin") {
+    return { status: 403, message: "cross-origin request refused" }
+  }
+  return null
+}
+
+module.exports = { safeNext, setSessionCookie, sessionNeedsRenewal, sameOriginJson }

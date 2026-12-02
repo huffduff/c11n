@@ -31,6 +31,8 @@ export interface CommentRec {
   resolved: boolean
   created: string
   updated: string
+  /** Set by the backend only when `body` was rewritten (6.6). */
+  editedAt?: string
 }
 
 /** A reply on a comment thread. */
@@ -41,6 +43,8 @@ export interface ReplyRec {
   author: string
   authorName?: string
   created: string
+  /** Set by the backend only when `body` was rewritten (6.6). */
+  editedAt?: string
 }
 
 /** Payload for creating a comment; author is injected by the backend. */

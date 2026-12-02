@@ -59,18 +59,29 @@ Collections:
 | Collection | Fields | Notes |
 |---|---|---|
 | `projects` | name, slug (unique), upstream | one row per reviewed site; v1 seeds `default` |
-| `comments` | project→projects, seq (number), path, selector, anchorMeta (json), body, author→users, resolved | thread roots, anchored to a DOM element on a normalized path with persistent sequence numbers |
-| `replies` | comment→comments (cascade), body, author→users | flat replies; no nesting (YAGNI) |
+| `comments` | project→projects, seq (number), path, selector, anchorMeta (json), body, author→users, resolved, editedAt | thread roots, anchored to a DOM element on a normalized path with persistent sequence numbers |
+| `replies` | comment→comments (cascade), body, author→users, editedAt | flat replies; no nesting (YAGNI) |
+
+`seq` is a per-project counter handed out on create and never reused: deleting
+a comment leaves its number unused, so the sequence can have gaps. That is
+deliberate — the number is a stable reference reviewers quote ("#7"), not a
+dense index, and renumbering on delete would silently change every reference
+after it. Replies are deleted with their comment (the relation is
+`cascadeDelete`); deleting a single reply leaves the thread. `editedAt` is set
+by `pb_hooks/immutable.pb.js` only when `body` actually changes, so resolve,
+reopen and triage do not wear an "(edited)" badge.
 
 API rules: per the ADR 0008 matrix as built in migration `1766000100` —
-`owner`/`team` resolve and delete any comment, `client` creates and manages its
-own, `agent` is API-only (the session route answers 403 to an HTML document
-request for that role).
+`owner`/`team` resolve any comment and `owner` deletes any, `client` creates and
+manages its own, `agent` is API-only (the session route answers 403 to an HTML
+document request for that role). Editing and deleting a reply is its author's
+alone.
 
 **Swap escape hatch:** the overlay talks to the backend exclusively through
-the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (8 methods +
-subscribe). Replacing PocketBase with a custom Go server means writing one new
-implementation of that interface — nothing else in the overlay changes.
+the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing
+and write methods + `subscribe`). Replacing PocketBase with a custom Go server
+means writing one new implementation of that interface — nothing else in the
+overlay changes.
 
 ### Identity and access
 

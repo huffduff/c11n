@@ -81,6 +81,7 @@ test.describe('UI under 300 ms PocketBase latency', () => {
     await page.locator('.c11n-sidebar-row').click()
     await expect(page.locator('.c11n-popover')).toBeVisible()
     await page.locator('.c11n-popover-delete').click()
+    await page.locator('.c11n-popover-delete-confirm').click()
     await expect(page.locator('.c11n-popover')).toHaveCount(0)
     await expect(page.locator('.c11n-sidebar-row')).toHaveCount(0)
     expect((await listComments()).length).toBe(0)

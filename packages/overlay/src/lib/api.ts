@@ -27,11 +27,17 @@ export interface C11nBackend {
    */
   listComments(project: string, path?: string): Promise<CommentRec[]>
   createComment(input: NewComment): Promise<CommentRec>
+  /** Author only (ADR 0008): rewrite the body. Everything else is immutable. */
+  editComment(id: string, body: string): Promise<CommentRec>
   setResolved(id: string, resolved: boolean): Promise<void>
   /** Owner (any comment) or author (own). The rules answer the same question. */
   deleteComment(id: string): Promise<void>
   listReplies(commentId: string): Promise<ReplyRec[]>
   createReply(commentId: string, body: string): Promise<ReplyRec>
+  /** Author only: rewrite a reply's body. */
+  editReply(id: string, body: string): Promise<ReplyRec>
+  /** Author only: delete a reply; the thread (and its other replies) stay. */
+  deleteReply(id: string): Promise<void>
   subscribe(project: string, handlers: RealtimeHandlers): () => void
 }
 
@@ -144,6 +150,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       resolved: !!r.resolved,
       created: r.created,
       updated: r.updated,
+      editedAt: r.editedAt || undefined,
     }
   }
 
@@ -155,6 +162,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       author: r.author,
       authorName: expandedAuthorName(r),
       created: r.created,
+      editedAt: r.editedAt || undefined,
     }
   }
 
@@ -266,6 +274,15 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       await guard(() => pb.collection('comments').update(id, { resolved }))
     },
 
+    async editComment(id, body) {
+      // Expand the author for the same reason as createComment: the response
+      // is upserted over records that already carry a display name.
+      const rec = await guard(() =>
+        pb.collection('comments').update(id, { body }, { expand: 'author' }),
+      )
+      return mapComment(rec)
+    },
+
     async deleteComment(id) {
       // The replies cascade server-side (the `replies.comment` relation is
       // cascadeDelete), so there is no second call to make here.
@@ -303,6 +320,17 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
         ),
       )
       return mapReply(rec)
+    },
+
+    async editReply(id, body) {
+      const rec = await guard(() =>
+        pb.collection('replies').update(id, { body }, { expand: 'author' }),
+      )
+      return mapReply(rec)
+    },
+
+    async deleteReply(id) {
+      await guard(() => pb.collection('replies').delete(id))
     },
 
     subscribe(project, handlers) {

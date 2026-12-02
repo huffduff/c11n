@@ -84,6 +84,7 @@ export interface PbComment {
   resolved: boolean
   created: string
   updated: string
+  editedAt?: string
 }
 
 const repoRoot = path.resolve(__dirname, '..')
@@ -452,6 +453,7 @@ export interface PbReply {
   body: string
   author: string
   created: string
+  editedAt?: string
 }
 
 /** Replies of one comment, as stored (superuser view: no rule filtering). */

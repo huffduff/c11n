@@ -24,6 +24,17 @@ const session = useSessionStore()
 const card = ref<HTMLElement | null>(null)
 const replyBody = ref('')
 
+// 6.6 edit/delete state. One editor at a time per thread: opening the comment
+// editor cancels a reply editor and vice versa, so the popover keeps a single
+// Save/Cancel pair on screen.
+const editingComment = ref(false)
+const commentDraft = ref('')
+const editingReplyId = ref<string | null>(null)
+const replyDraft = ref('')
+/** Two-step delete: the first click arms, the second confirms. */
+const confirmingCommentDelete = ref(false)
+const confirmingReplyDeleteId = ref<string | null>(null)
+
 const comment = computed<CommentRec | null>(
   () => store.items.find((c) => c.id === store.activeCommentId) ?? null,
 )
@@ -36,6 +47,17 @@ const replies = computed(() =>
 const isAuthor = computed(() => !!comment.value && comment.value.author === session.me?.id)
 const mayResolve = computed(() => canResolve(session.me?.role, isAuthor.value))
 const mayDelete = computed(() => canDelete(session.me?.role, isAuthor.value))
+/** Edit is the author's alone (ADR 0008); the owner's extra right is Delete. */
+const mayEdit = isAuthor
+
+function isMyReply(r: { author: string }): boolean {
+  return !!session.me && r.author === session.me.id
+}
+
+/** `editedAt` exists only when the backend rewrote the body (6.6). */
+function wasEdited(r: { editedAt?: string }): boolean {
+  return !!r.editedAt
+}
 
 /** Load this thread's replies once, then place the card against its anchor. */
 async function ready() {
@@ -110,6 +132,84 @@ function deleteThread() {
   const c = comment.value
   if (c) store.deleteComment(c.id) // closes the thread on success
 }
+
+// ---- Edit / delete own content (6.6, ADR 0008) ---------------------------
+
+function startCommentEdit() {
+  const c = comment.value
+  if (!c) return
+  editingReplyId.value = null
+  confirmingCommentDelete.value = false
+  commentDraft.value = c.body
+  editingComment.value = true
+}
+
+function cancelCommentEdit() {
+  editingComment.value = false
+  commentDraft.value = ''
+}
+
+async function saveCommentEdit() {
+  const c = comment.value
+  const body = commentDraft.value.trim()
+  if (!c || !body) return
+  await store.editComment(c.id, body)
+  if (!store.error) cancelCommentEdit()
+}
+
+function armCommentDelete() {
+  if (confirmingCommentDelete.value) {
+    confirmingCommentDelete.value = false
+    deleteThread()
+    return
+  }
+  editingComment.value = false
+  editingReplyId.value = null
+  confirmingReplyDeleteId.value = null
+  confirmingCommentDelete.value = true
+}
+
+function cancelCommentDelete() {
+  confirmingCommentDelete.value = false
+}
+
+function startReplyEdit(r: { id: string; body: string }) {
+  editingComment.value = false
+  confirmingCommentDelete.value = false
+  confirmingReplyDeleteId.value = null
+  editingReplyId.value = r.id
+  replyDraft.value = r.body
+}
+
+function cancelReplyEdit() {
+  editingReplyId.value = null
+  replyDraft.value = ''
+}
+
+async function saveReplyEdit(commentId: string) {
+  const id = editingReplyId.value
+  const body = replyDraft.value.trim()
+  if (!id || !body) return
+  await store.editReply(commentId, id, body)
+  if (!store.error) cancelReplyEdit()
+}
+
+function armReplyDelete(id: string) {
+  if (confirmingReplyDeleteId.value === id) {
+    confirmingReplyDeleteId.value = null
+    const c = comment.value
+    if (c) store.deleteReply(c.id, id)
+    return
+  }
+  editingComment.value = false
+  editingReplyId.value = null
+  confirmingCommentDelete.value = false
+  confirmingReplyDeleteId.value = id
+}
+
+function cancelReplyDelete() {
+  confirmingReplyDeleteId.value = null
+}
 </script>
 
 <template>
@@ -120,6 +220,7 @@ function deleteThread() {
         {{ displayName(comment.authorName) }}
       </span>
       <span class="c11n-popover-date">{{ displayDate(comment.created) }}</span>
+      <span v-if="wasEdited(comment)" class="c11n-edited">(edited)</span>
       <button
         class="c11n-popover-close"
         type="button"
@@ -130,12 +231,108 @@ function deleteThread() {
       </button>
     </div>
 
-    <p class="c11n-popover-body">{{ comment.body }}</p>
+    <div v-if="editingComment" class="c11n-edit">
+      <textarea
+        v-model="commentDraft"
+        class="c11n-edit-textarea c11n-comment-edit-text"
+        aria-label="Edit comment"
+        rows="3"
+        :disabled="store.loading"
+        @keydown.esc="cancelCommentEdit"
+      />
+      <div class="c11n-edit-actions">
+        <button
+          class="c11n-btn c11n-edit-save c11n-comment-edit-save"
+          type="button"
+          :disabled="store.loading || !commentDraft.trim()"
+          @click="saveCommentEdit"
+        >
+          Save
+        </button>
+        <button
+          class="c11n-btn c11n-btn-ghost c11n-edit-cancel c11n-comment-edit-cancel"
+          type="button"
+          :disabled="store.loading"
+          @click="cancelCommentEdit"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+    <p v-else class="c11n-popover-body">{{ comment.body }}</p>
 
     <ul v-if="replies.length" class="c11n-popover-replies">
       <li v-for="r in replies" :key="r.id" class="c11n-popover-reply">
-        <span class="c11n-popover-author">{{ displayName(r.authorName) }}</span>
-        <span class="c11n-popover-reply-body">{{ r.body }}</span>
+        <template v-if="editingReplyId === r.id">
+          <textarea
+            v-model="replyDraft"
+            class="c11n-edit-textarea c11n-reply-edit-text"
+            aria-label="Edit reply"
+            rows="2"
+            :disabled="store.loading"
+            @keydown.esc="cancelReplyEdit"
+          />
+          <div class="c11n-edit-actions">
+            <button
+              class="c11n-btn c11n-reply-edit-save"
+              type="button"
+              :disabled="store.loading || !replyDraft.trim()"
+              @click="saveReplyEdit(comment.id)"
+            >
+              Save
+            </button>
+            <button
+              class="c11n-btn c11n-btn-ghost c11n-reply-edit-cancel"
+              type="button"
+              :disabled="store.loading"
+              @click="cancelReplyEdit"
+            >
+              Cancel
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <span class="c11n-popover-author">{{ displayName(r.authorName) }}</span>
+          <span class="c11n-popover-reply-body">{{ r.body }}</span>
+          <span v-if="wasEdited(r)" class="c11n-edited">(edited)</span>
+          <span v-if="isMyReply(r)" class="c11n-reply-actions">
+            <button
+              class="c11n-btn c11n-btn-ghost c11n-reply-edit"
+              type="button"
+              :disabled="store.loading"
+              @click="startReplyEdit(r)"
+            >
+              Edit
+            </button>
+            <template v-if="confirmingReplyDeleteId === r.id">
+              <button
+                class="c11n-btn c11n-reply-delete-confirm"
+                type="button"
+                :disabled="store.loading"
+                @click="armReplyDelete(r.id)"
+              >
+                Confirm
+              </button>
+              <button
+                class="c11n-btn c11n-btn-ghost c11n-reply-delete-cancel"
+                type="button"
+                :disabled="store.loading"
+                @click="cancelReplyDelete"
+              >
+                Cancel
+              </button>
+            </template>
+            <button
+              v-else
+              class="c11n-btn c11n-btn-ghost c11n-reply-delete"
+              type="button"
+              :disabled="store.loading"
+              @click="armReplyDelete(r.id)"
+            >
+              Delete
+            </button>
+          </span>
+        </template>
       </li>
     </ul>
 
@@ -150,14 +347,43 @@ function deleteThread() {
 
     <div class="c11n-popover-actions">
       <button
-        v-if="mayDelete"
-        class="c11n-btn c11n-btn-ghost c11n-popover-delete"
+        v-if="mayEdit && !editingComment"
+        class="c11n-btn c11n-btn-ghost c11n-popover-edit"
         type="button"
         :disabled="store.loading"
-        @click="deleteThread"
+        @click="startCommentEdit"
       >
-        Delete
+        Edit
       </button>
+      <template v-if="mayDelete && !editingComment">
+        <template v-if="confirmingCommentDelete">
+          <button
+            class="c11n-btn c11n-popover-delete-confirm"
+            type="button"
+            :disabled="store.loading"
+            @click="armCommentDelete"
+          >
+            Confirm delete
+          </button>
+          <button
+            class="c11n-btn c11n-btn-ghost c11n-popover-delete-cancel"
+            type="button"
+            :disabled="store.loading"
+            @click="cancelCommentDelete"
+          >
+            Cancel
+          </button>
+        </template>
+        <button
+          v-else
+          class="c11n-btn c11n-btn-ghost c11n-popover-delete"
+          type="button"
+          :disabled="store.loading"
+          @click="armCommentDelete"
+        >
+          Delete
+        </button>
+      </template>
       <button
         v-if="mayResolve && !comment.resolved"
         class="c11n-btn c11n-btn-ghost c11n-popover-resolve"

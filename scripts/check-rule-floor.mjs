@@ -189,6 +189,17 @@ async function main() {
     String(repliesCollection.json?.listRule ?? '').includes('@request.auth.role != ""'),
     'replies.listRule requires an authenticated role',
   )
+  // 6.6: editing/deleting a reply is the author's alone — a non-author cannot
+  // be let in by a later rule rewrite. (The immutable hook covers `comment`;
+  // this is the rule floor a hooks-less deploy still gets.)
+  check(
+    String(repliesCollection.json?.updateRule ?? '').includes('author = @request.auth.id'),
+    'replies.updateRule stays author-scoped',
+  )
+  check(
+    String(repliesCollection.json?.deleteRule ?? '').includes('author = @request.auth.id'),
+    'replies.deleteRule stays author-scoped',
+  )
 
   const commentsCreateRule = String(collection.json?.createRule ?? '')
   console.log('applied createRule:', commentsCreateRule)

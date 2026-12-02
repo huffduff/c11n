@@ -43,7 +43,7 @@ onRecordUpdateRequest((e) => {
     return e.next();
   }
   const original = e.record.original();
-  const immutable = ["author", "project", "seq"];
+  const immutable = ["author", "project", "seq", "path", "selector"];
   for (let i = 0; i < immutable.length; i++) {
     const field = immutable[i];
     // Relation fields normalise to a string id, seq to a number. Compare as
@@ -53,6 +53,23 @@ onRecordUpdateRequest((e) => {
     if (before !== after) {
       throw new BadRequestError(field + " is immutable");
     }
+  }
+  // anchorMeta is a JSON field: the getter may hand back an object or its
+  // raw string depending on the side, so compare the serialised form.
+  const metaBefore = JSON.stringify(original.get("anchorMeta") ?? null);
+  const metaAfter = JSON.stringify(e.record.get("anchorMeta") ?? null);
+  if (metaBefore !== metaAfter) {
+    throw new BadRequestError("anchorMeta is immutable");
+  }
+  // 6.6: stamp a body edit so the UI can show "(edited)". Compared against the
+  // stored row for the same reason as the fields above — a PATCH that echoes
+  // an unchanged body (a full-record PUT, a form) is not an edit. Superusers
+  // returned above, so an admin repair does not set it; that is acceptable,
+  // the badge is a reviewer-facing courtesy.
+  const beforeBody = String(original.get("body") ?? "");
+  const afterBody = String(e.record.get("body") ?? "");
+  if (beforeBody !== afterBody) {
+    e.record.set("editedAt", new Date().toISOString());
   }
   // Request hooks must hand control back to PocketBase's default handler;
   // without e.next() the update is skipped and the API answers 200 with the
@@ -74,6 +91,12 @@ onRecordUpdateRequest((e) => {
     if (before !== after) {
       throw new BadRequestError(field + " is immutable");
     }
+  }
+  // 6.6: same body-edit stamp as comments (see there for the why).
+  const beforeBody = String(original.get("body") ?? "");
+  const afterBody = String(e.record.get("body") ?? "");
+  if (beforeBody !== afterBody) {
+    e.record.set("editedAt", new Date().toISOString());
   }
   e.next();
 }, "replies");

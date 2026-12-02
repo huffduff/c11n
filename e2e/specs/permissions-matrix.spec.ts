@@ -220,7 +220,89 @@ test.describe('own content', () => {
       const res = await api(request, 'DELETE', replyPath(reply.id), actor.token)
       expect(res.status(), await res.text()).toBe(204)
     })
+
+    test(`${role} · edit own reply · allowed`, async ({ request }) => {
+      const actor = await createUserWithRole(role)
+      const mine = await seedComment({ author: actor.id, body: 'thread' })
+      const reply = await seedReply(mine.id, actor.id, 'before')
+      const res = await api(request, 'PATCH', replyPath(reply.id), actor.token, { body: 'after' })
+      expect(res.status(), await res.text()).toBe(200)
+      const stored = (await res.json()) as PbReply
+      expect(stored.body).toBe('after')
+      // 6.6: the edit is stamped so the UI can show "(edited)".
+      expect(stored.editedAt, 'an edit stamps editedAt').toBeTruthy()
+    })
   }
+})
+
+// ---------------------------------------------------------------------------
+// Edit is the author's alone: nobody else — not even the owner — rewrites it
+// ---------------------------------------------------------------------------
+
+test.describe('edit others content', () => {
+  for (const role of ['owner', 'team', 'client', 'agent'] as Role[]) {
+    test(`${role} · edit others' comment · denied`, async ({ request }) => {
+      const author = await victim()
+      const thread = await seedComment({ author: author.id, body: 'not yours to rewrite' })
+      const actor = await createUserWithRole(role)
+      const res = await api(request, 'PATCH', commentPath(thread.id), actor.token, { body: 'hijacked' })
+      expectDenied(res.status(), await res.text())
+      const stored = await api(request, 'GET', commentPath(thread.id), await superuserTokenFor())
+      expect(((await stored.json()) as PbComment).body).toBe('not yours to rewrite')
+    })
+
+    test(`${role} · edit others' reply · denied`, async ({ request }) => {
+      const author = await victim()
+      const thread = await seedComment({ author: author.id, body: 'thread' })
+      const reply = await seedReply(thread.id, author.id, 'original reply')
+      const actor = await createUserWithRole(role)
+      const res = await api(request, 'PATCH', replyPath(reply.id), actor.token, { body: 'hijacked' })
+      expectDenied(res.status(), await res.text())
+      const stored = await api(request, 'GET', replyPath(reply.id), await superuserTokenFor())
+      expect(((await stored.json()) as PbReply).body).toBe('original reply')
+    })
+  }
+
+  test('an edit that also rewrites an immutable field is rejected whole', async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const mine = await seedComment({ author: actor.id, body: 'before' })
+    const su = await superuserTokenFor()
+    const projectRes = await api(request, 'POST', '/api/collections/projects/records', su, {
+      name: 'elsewhere',
+      slug: `elsewhere-${Date.now()}`,
+    })
+    expect(projectRes.status(), await projectRes.text()).toBe(200)
+    const otherProject = (await projectRes.json()) as { id: string }
+
+    for (const [field, value] of [
+      ['author', (await victim()).id],
+      ['project', otherProject.id],
+      ['seq', 99],
+      ['path', '/somewhere-else'],
+      ['selector', '#other'],
+      ['anchorMeta', { tag: 'div', text: 'x', rect: { x: 0, y: 0, width: 1, height: 1 } }],
+    ] as const) {
+      const res = await api(request, 'PATCH', commentPath(mine.id), actor.token, {
+        body: 'edited body',
+        [field]: value,
+      })
+      expect([400, 404], await res.text()).toContain(res.status())
+      const stored = await api(request, 'GET', commentPath(mine.id), su)
+      expect(((await stored.json()) as PbComment).body).toBe('before')
+    }
+  })
+
+  test('resolve/reopen does not stamp editedAt; an edit does', async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const mine = await seedComment({ author: actor.id, body: 'no badge yet' })
+    const resolved = await api(request, 'PATCH', commentPath(mine.id), actor.token, { resolved: true })
+    expect(resolved.status(), await resolved.text()).toBe(200)
+    expect(((await resolved.json()) as PbComment).editedAt, 'resolve is not an edit').toBeFalsy()
+
+    const edited = await api(request, 'PATCH', commentPath(mine.id), actor.token, { body: 'now edited' })
+    expect(edited.status(), await edited.text()).toBe(200)
+    expect(((await edited.json()) as PbComment).editedAt).toBeTruthy()
+  })
 })
 
 // ---------------------------------------------------------------------------

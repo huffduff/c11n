@@ -19,10 +19,13 @@ export const backend: C11nBackend = {
   listComments: (project, path) =>
     path === undefined ? impl.listComments(project) : impl.listComments(project, path),
   createComment: (input) => impl.createComment(input),
+  editComment: (id, body) => impl.editComment(id, body),
   setResolved: (id, resolved) => impl.setResolved(id, resolved),
   deleteComment: (id) => impl.deleteComment(id),
   listReplies: (commentId) => impl.listReplies(commentId),
   createReply: (commentId, body) => impl.createReply(commentId, body),
+  editReply: (id, body) => impl.editReply(id, body),
+  deleteReply: (id) => impl.deleteReply(id),
   subscribe: (project, handlers) => impl.subscribe(project, handlers),
 }
 

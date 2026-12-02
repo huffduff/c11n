@@ -77,6 +77,7 @@ test.describe('overlay role gating', () => {
 
     await expect(page.locator('.c11n-popover-delete')).toBeVisible()
     await page.locator('.c11n-popover-delete').click()
+    await page.locator('.c11n-popover-delete-confirm').click()
     await expect(page.locator('.c11n-popover')).toHaveCount(0)
     await expect(page.locator('.c11n-pin')).toHaveCount(0)
     await expect(page.locator('.c11n-sidebar-row')).toHaveCount(0)

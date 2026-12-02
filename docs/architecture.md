@@ -77,6 +77,12 @@ manages its own, `agent` is API-only (the session route answers 403 to an HTML
 document request for that role). Editing and deleting a reply is its author's
 alone.
 
+`anchorMeta` (capped at 4 KB by migration `1767000100`) carries the reviewer's
+context beside the anchor — the paintable viewport, `devicePixelRatio` and the
+raw `userAgent`, captured once when the comment is created (6.4). The thread
+popover renders a one-line summary (`1280×720 @2x · Chrome 131 / macOS`) with
+the raw UA in its title. Screenshots stay deferred (ADR 0004).
+
 **Swap escape hatch:** the overlay talks to the backend exclusively through
 the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing
 and write methods + `subscribe`). Replacing PocketBase with a custom Go server

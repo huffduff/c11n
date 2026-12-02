@@ -436,6 +436,13 @@
   font-size: 11px;
 }
 
+/* 6.4 — reviewer context: viewport × DPR, browser / OS (raw UA in the title). */
+.c11n-context {
+  margin: 0;
+  font-size: 11px;
+  color: #6b6b76;
+}
+
 .c11n-popover-actions {
   display: flex;
   justify-content: flex-end;

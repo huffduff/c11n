@@ -14,6 +14,7 @@ import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
 import { canDelete, canResolve } from '../lib/permissions'
 import { resolveAnchor } from '../lib/anchor'
+import { formatAnchorContext } from '../lib/context'
 import type { AnchorMeta } from '../lib/anchor'
 import type { CommentRec } from '../lib/types'
 
@@ -41,6 +42,11 @@ const comment = computed<CommentRec | null>(
 const replies = computed(() =>
   comment.value ? (store.replies.get(comment.value.id) ?? []) : [],
 )
+
+// 6.4: the reviewer's viewport/DPR/UA, captured at anchor time. Empty for a
+// legacy comment that stored no context, in which case the line is hidden.
+const contextLine = computed(() => formatAnchorContext(comment.value?.anchorMeta))
+const rawUserAgent = computed(() => comment.value?.anchorMeta?.userAgent ?? '')
 
 // ADR 0008: resolve/reopen is owner+team on any thread, client on its own,
 // never the agent; delete is the owner on anyone's, everyone else on their own.
@@ -260,6 +266,8 @@ function cancelReplyDelete() {
       </div>
     </div>
     <p v-else class="c11n-popover-body">{{ comment.body }}</p>
+
+    <p v-if="contextLine" class="c11n-context" :title="rawUserAgent">{{ contextLine }}</p>
 
     <ul v-if="replies.length" class="c11n-popover-replies">
       <li v-for="r in replies" :key="r.id" class="c11n-popover-reply">

@@ -13,6 +13,7 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { trackElements } from '../lib/tracker'
+import { clampPin, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../lib/pins'
 import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
 
@@ -96,10 +97,24 @@ onBeforeUnmount(() => {
   tracker = null
 })
 
+/**
+ * Pin geometry: just outside the element's top-right corner, then clamped into
+ * the viewport (6.2). A full-width element's `right + 4` is off-screen; the
+ * clamp also keeps clear of the open sidebar and the toolbar, both of which are
+ * fixed chrome over the right/bottom edge. `rects` is reactive and the tracker
+ * recomputes it on scroll/resize, so the clamp is re-applied there too.
+ */
 function pinStyle(id: string): Record<string, string> {
   const r = rects.value.get(id)
   if (!r) return { display: 'none' } // no rect yet, or target disconnected
-  return { left: `${r.right + 4}px`, top: `${r.top - 4}px` }
+  const placement = clampPin(r, {
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    rightInset: store.sidebarOpen ? SIDEBAR_WIDTH : 0,
+    bottomInset: TOOLBAR_RESERVE,
+  })
+  if (!placement) return { display: 'none' } // anchor scrolled fully out of view
+  return { left: `${placement.left}px`, top: `${placement.top}px` }
 }
 </script>
 

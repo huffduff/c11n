@@ -6,6 +6,7 @@ import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, CommentRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
+import { clampPin, PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
 import PinLayer from '../src/components/PinLayer.vue'
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
@@ -199,9 +200,9 @@ describe('PinLayer.vue', () => {
     const { wrapper } = mountLayer([c1()])
 
     const style = wrapper.find('.c11n-pin').attributes('style') ?? ''
-    // jsdom rects are all zeros → right+4 / top-4
+    // jsdom rects are all zeros → right+4 / top-4, then clamped to the margin.
     expect(style).toContain('left: 4px')
-    expect(style).toContain('top: -4px')
+    expect(style).toContain('top: 4px')
   })
 
   it('clicking a pin opens its thread', async () => {
@@ -359,6 +360,64 @@ describe('PinLayer.vue inside a shadow root', () => {
 
     expect(store.orphans.map((c) => c.id)).toEqual(['c2'])
     expect(host.shadowRoot!.querySelectorAll('.c11n-pin')).toHaveLength(0)
+  })
+})
+
+// 6.2: the placement math, without a layout engine. The browser e2e proves the
+// result lands on screen; these pin the numbers down.
+describe('clampPin', () => {
+  const box = (left: number, top: number, width: number, height: number) => ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+  })
+  const desktop = { viewportWidth: 1280, viewportHeight: 720 }
+
+  it('sits just right of the element, level with its top', () => {
+    expect(clampPin(box(100, 50, 80, 30), desktop)).toEqual({ left: 184, top: 46 })
+  })
+
+  it('clamps a full-width element inside the viewport at 1280', () => {
+    const placed = clampPin(box(0, 200, 1280, 40), desktop)
+    expect(placed).toEqual({ left: 1280 - 4 - PIN_SIZE, top: 196 })
+    expect(placed!.left + PIN_SIZE).toBe(1280 - 4)
+  })
+
+  it('clamps a full-width element inside the viewport at 375', () => {
+    const placed = clampPin(box(0, 200, 375, 40), { viewportWidth: 375, viewportHeight: 720 })
+    expect(placed).toEqual({ left: 375 - 4 - PIN_SIZE, top: 196 })
+    expect(placed!.left).toBeGreaterThanOrEqual(0)
+  })
+
+  it('reserves the open sidebar on the right', () => {
+    const placed = clampPin(box(0, 100, 1280, 40), { ...desktop, rightInset: SIDEBAR_WIDTH })
+    expect(placed!.left).toBe(1280 - 4 - SIDEBAR_WIDTH - PIN_SIZE)
+  })
+
+  it('never pushes a pin left of the margin when the insets exceed the viewport', () => {
+    const placed = clampPin(box(0, 100, 200, 40), { viewportWidth: 200, viewportHeight: 400, rightInset: 320 })
+    expect(placed!.left).toBe(4)
+  })
+
+  it('keeps the top inside the viewport and clear of the toolbar band', () => {
+    // Element above the fold: pin would start at -4.
+    expect(clampPin(box(10, 0, 50, 20), desktop)!.top).toBe(4)
+    // Element at the bottom: pin would sit under the toolbar.
+    const bottom = clampPin(box(10, 700, 50, 20), { ...desktop, bottomInset: TOOLBAR_RESERVE })!
+    expect(bottom.top).toBe(720 - 4 - TOOLBAR_RESERVE - PIN_SIZE)
+  })
+
+  it('returns null when the anchor is entirely outside the viewport', () => {
+    expect(clampPin(box(10, -80, 50, 20), desktop)).toBeNull() // scrolled above
+    expect(clampPin(box(1300, 100, 50, 20), desktop)).toBeNull() // off to the right
+  })
+
+  it('keeps the pin on screen when the element is only partly visible', () => {
+    const placed = clampPin(box(-60, 100, 100, 40), desktop)
+    expect(placed).toEqual({ left: 44, top: 96 })
   })
 })
 

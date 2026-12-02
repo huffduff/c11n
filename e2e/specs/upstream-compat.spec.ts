@@ -618,7 +618,15 @@ test.describe('realworld upstream compatibility', () => {
       await directPage.goto(`${UPSTREAM}/#/login`)
       await directPage.locator('.auth-page form').waitFor()
       await appSignIn(directPage)
+      // appSignIn returns when the nav shows the username, but the app's own
+      // router.push('/') after login finalises a beat later and rewrites any
+      // hash we navigate to back to '#/'. Same barrier as the proxy leg above:
+      // wait for the feed the initial navigation settles on, so the settings
+      // goto below is not racing it.
+      await landingReady(directPage)
       await directPage.goto(`${UPSTREAM}/#/settings`)
+      await expect(directPage).toHaveURL(/#\/settings$/)
+      await expect(directPage.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
       await directPage.reload()
       await expect(directPage.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
       await directPage.waitForTimeout(750)

@@ -218,6 +218,9 @@
 
 .c11n-pin {
   position: fixed;
+  /* PIN_SIZE (pins.ts) is the pin's full edge: with content-box the 2px border
+     on each side made it 26px, and the clamp would reserve too little. */
+  box-sizing: border-box;
   width: 22px;
   height: 22px;
   padding: 0;

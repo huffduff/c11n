@@ -107,9 +107,12 @@ onBeforeUnmount(() => {
 function pinStyle(id: string): Record<string, string> {
   const r = rects.value.get(id)
   if (!r) return { display: 'none' } // no rect yet, or target disconnected
+  // clientWidth/Height are the paintable viewport: innerWidth includes the
+  // scrollbar gutter, and a pin clamped to that is painted under the scrollbar.
+  const de = document.documentElement
   const placement = clampPin(r, {
-    viewportWidth: window.innerWidth,
-    viewportHeight: window.innerHeight,
+    viewportWidth: de.clientWidth,
+    viewportHeight: de.clientHeight,
     rightInset: store.sidebarOpen ? SIDEBAR_WIDTH : 0,
     bottomInset: TOOLBAR_RESERVE,
   })

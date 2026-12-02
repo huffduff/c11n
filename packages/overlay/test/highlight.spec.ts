@@ -58,14 +58,31 @@ describe('overlayRoot', () => {
 describe('createHighlightBox', () => {
   let box: HighlightBox | null = null
   let host: HTMLElement
+  // Manual frame queue: show()/tick() schedule the next frame, so the loop can
+  // be stepped deterministically (and a synchronous stub would recurse).
+  let queue: Array<{ id: number; cb: FrameRequestCallback }> = []
+  let nextId = 1
+  let scheduled = 0
+
+  const flush = () => {
+    const frames = queue
+    queue = []
+    for (const f of frames) f.cb(0)
+  }
 
   beforeEach(() => {
-    // Synchronous frame: a scroll/resize recompute lands inside the dispatch.
+    queue = []
+    nextId = 1
+    scheduled = 0
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-      cb(0)
-      return 0
+      scheduled += 1
+      const id = nextId++
+      queue.push({ id, cb })
+      return id
     })
-    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      queue = queue.filter((f) => f.id !== id)
+    })
     document.body.innerHTML = ''
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -88,6 +105,7 @@ describe('createHighlightBox', () => {
     expect(el).toBe(b.element)
     expect(el?.getAttribute('aria-hidden')).toBe('true')
     expect(b.element.style.display).toBe('none')
+    expect(queue).toHaveLength(0) // no loop until shown
   })
 
   it('show() draws the ring around the target rect and never writes to the target', () => {
@@ -115,7 +133,7 @@ describe('createHighlightBox', () => {
     expect(target.style.outline).toBe('')
   })
 
-  it('follows the target on resize', () => {
+  it('follows the target on the next frame (motion without a scroll event)', () => {
     const target = document.createElement('div')
     host.appendChild(target)
     let current = rect(0, 0, 10, 10)
@@ -125,25 +143,49 @@ describe('createHighlightBox', () => {
     b.show(target, { color: '#000' })
     expect(b.element.style.left).toBe('0px')
 
+    // A CSS transition / sticky header moves the rect with no scroll or
+    // resize dispatch: the loop must still pick it up.
     current = rect(40, 60, 10, 10)
-    window.dispatchEvent(new Event('resize'))
+    flush()
 
     expect(b.element.style.left).toBe('40px')
     expect(b.element.style.top).toBe('60px')
   })
 
-  it('hides on hide() and stops following the target', () => {
+  it('does not write styles on a frame where the rect has not changed', () => {
     const target = document.createElement('div')
     host.appendChild(target)
-    target.getBoundingClientRect = () => rect(1, 2, 3, 4)
+    target.getBoundingClientRect = () => rect(5, 6, 7, 8)
 
     const b = mountBox()
     b.show(target, { color: '#000' })
-    b.hide()
+    b.element.style.left = '999px' // a write the loop must not make
+    flush()
+    expect(b.element.style.left).toBe('999px')
+  })
 
+  it('stops the frame loop on hide() and does not follow the target again', () => {
+    const target = document.createElement('div')
+    host.appendChild(target)
+    let current = rect(1, 2, 3, 4)
+    target.getBoundingClientRect = () => current
+
+    const b = mountBox()
+    b.show(target, { color: '#000' })
+    expect(queue).toHaveLength(1) // one frame scheduled, not a burst
+    flush()
+    expect(queue).toHaveLength(1) // the loop re-arms itself
+
+    b.hide()
+    expect(queue).toHaveLength(0) // pending frame cancelled
+    const afterHide = scheduled
+
+    // Moving the rect and stepping frames cannot resurrect the ring.
+    current = rect(50, 50, 10, 10)
+    flush()
+    expect(scheduled).toBe(afterHide)
     expect(b.element.style.display).toBe('none')
-    window.dispatchEvent(new Event('resize'))
-    expect(b.element.style.display).toBe('none')
+    expect(b.element.style.left).toBe('1px')
   })
 
   it('hides itself when the target leaves the document', () => {
@@ -153,9 +195,10 @@ describe('createHighlightBox', () => {
     b.show(target, { color: '#000' })
 
     target.remove()
-    window.dispatchEvent(new Event('resize'))
+    flush()
 
     expect(b.element.style.display).toBe('none')
+    expect(queue).toHaveLength(0)
   })
 
   it('destroy() removes the ring from the DOM', () => {

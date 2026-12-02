@@ -59,7 +59,23 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   // Name the run after its fixture: the reporter output of the two runs is
   // otherwise indistinguishable.
-  projects: [{ name: fixture }],
+  //
+  // One project per fixture, except that the pin-placement spec gets its own
+  // project with the headless "--hide-scrollbars" default removed. Without a
+  // scrollbar there is no gutter, and documentElement.clientWidth equals
+  // window.innerWidth — so the very bug 6.2 fixed (a pin clamped to innerWidth
+  // is painted under the scrollbar) would be invisible in the test.
+  projects:
+    fixture === 'realworld'
+      ? [{ name: fixture }]
+      : [
+          { name: fixture, testIgnore: ['**/pin-placement.spec.ts'] },
+          {
+            name: `${fixture}-scrollbars`,
+            testMatch: ['**/pin-placement.spec.ts'],
+            use: { launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } },
+          },
+        ],
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL,

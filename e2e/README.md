@@ -38,6 +38,13 @@ fixture. Upstreams are otherwise interchangeable: Caddy's config is identical,
 and `specs/topology.spec.ts` holds the specs that only make sense for one side
 (each skips on the other).
 
+Each demo fixture runs as two Playwright projects: `<fixture>` for the suite
+and `<fixture>-scrollbars` for `pin-placement.spec.ts` only. Headless Chromium
+starts with `--hide-scrollbars`, and a page without a scrollbar has no gutter,
+so `documentElement.clientWidth` would equal `window.innerWidth` — exactly the
+distinction 6.2 clamps into. The second project drops that launch default, so
+the pins are measured against a viewport that really excludes a scrollbar.
+
 ## The realworld fixture (Phase 4)
 
 `C11N_FIXTURE=realworld` reviews the pinned `mutoe/vue3-realworld-example-app`

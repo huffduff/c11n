@@ -6,9 +6,11 @@
  *
  * Highlight approach (ADR 0004): a hover ring drawn inside the overlay's
  * shadow root by lib/highlight. The reviewed element is read, never written —
- * no inline outline, no class. (The crosshair cursor still goes on
- * document.body's inline style; it is chrome, not the reviewed element, and
- * is restored on exit.)
+ * no inline outline, no class. The crosshair cursor does go on
+ * document.body's inline style: it is the page's cursor, not the reviewed
+ * element, and it is restored on exit. That is a known exception to ADR 0004,
+ * accepted only until task 6.3 replaces pick mode's document-level listeners
+ * with a full-page capture layer that owns the cursor.
  */
 import { createHighlightBox } from './highlight'
 

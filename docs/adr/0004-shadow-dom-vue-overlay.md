@@ -31,9 +31,34 @@ Phase 6 (task 6.1) removed the v1 violation: the picker's hover outline and
 the sidebar's flash used to set inline `outline`/`outline-offset` and a
 `c11n-flash` class on the customer's element. Both now draw
 `.c11n-highlight` — a fixed, `pointer-events:none` box inside the shadow
-root, positioned from `getBoundingClientRect()` and rAF-throttled on
-scroll/resize. `e2e/specs/highlight.spec.ts` asserts the target's `style`
-and `class` attributes are byte-identical across a hover and a flash.
+root, positioned from `getBoundingClientRect()` and re-placed every animation
+frame while visible (frame-diffed, so a static ring does no DOM writes; the
+loop stops when the ring hides). `e2e/specs/highlight.spec.ts` asserts the
+target's `style` and `class` attributes are byte-identical across a hover and
+a flash, and that the ring exists only in the shadow root, never in the light
+DOM.
+
+Two caveats on this rule:
+
+- Hovering in pick mode sets an inline `cursor: crosshair` on `document.body`
+  (not on the reviewed element, and restored on exit). Task 6.3 replaces pick
+  mode's document-level listeners with a capture layer that owns the cursor,
+  removing this write.
+- `document.body` is still where `overlayRoot()` falls back to when the
+  overlay host is absent, but only under jsdom (`import.meta.env.MODE ===
+  'test'`); in a browser it warns on the console instead of silently drawing
+  chrome in the light DOM.
+
+## Known limits
+
+- **iframes are not tracked.** The ring and the pins follow elements in the
+  top document only; an anchor inside an iframe's document gets a resolved
+  selector it cannot measure (the pin hides), and hovering into an iframe
+  leaves the ring at the iframe's own rect.
+- **The toolbar reserve can push a pin above its element.** `clampPin`
+  reserves `TOOLBAR_RESERVE` at the bottom, so an anchor whose corner is under
+  the toolbar gets a pin above the anchor's top edge rather than under the
+  chrome. It points at the right element, just not at the exact corner.
 
 ## Consequences
 

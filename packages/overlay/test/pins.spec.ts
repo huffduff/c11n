@@ -9,6 +9,20 @@ import { useCommentsStore } from '../src/stores/comments'
 import { clampPin, PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
 import PinLayer from '../src/components/PinLayer.vue'
 
+/**
+ * jsdom's documentElement reports clientWidth/clientHeight 0 (it has no layout),
+ * and PinLayer clamps to that paintable viewport. Pin the numbers the browser
+ * would have for a 1024×768 window so the placement assertions mean something.
+ */
+function stubPaintableViewport(width = 1024, height = 768): void {
+  for (const [prop, value] of [
+    ['clientWidth', width],
+    ['clientHeight', height],
+  ] as const) {
+    Object.defineProperty(document.documentElement, prop, { configurable: true, value })
+  }
+}
+
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
   return {
     id: 'c1',
@@ -162,6 +176,7 @@ describe('PinLayer.vue', () => {
       return 0
     })
     vi.stubGlobal('cancelAnimationFrame', () => {})
+    stubPaintableViewport()
     setActivePinia((pinia = createPinia()))
     setBackend(makeMockBackend())
     seedDom()
@@ -294,6 +309,7 @@ describe('PinLayer.vue inside a shadow root', () => {
       return frameQueue.length
     })
     vi.stubGlobal('cancelAnimationFrame', () => {})
+    stubPaintableViewport()
     setActivePinia((pinia = createPinia()))
     setBackend(makeMockBackend())
     seedDom()

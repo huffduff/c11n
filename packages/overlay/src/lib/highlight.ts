@@ -6,8 +6,9 @@
  * did the same), which both changed the customer's element and could leave a
  * style behind on a crash. This module replaces that with one absolutely
  * positioned, pointer-events:none box that tracks the target's
- * getBoundingClientRect() — scroll and resize included, coalesced per animation
- * frame — and is hidden on leave/end.
+ * getBoundingClientRect() on every animation frame while visible (so CSS
+ * transitions, sticky headers and smooth scrollIntoView are followed, not just
+ * scroll/resize events) and is hidden on leave/end.
  *
  * The box is DOM, not a Vue component, so the picker (a plain module with raw
  * listeners, testable without a component) and the sidebar share one
@@ -51,15 +52,27 @@ export interface HighlightBox {
 
 export const HIGHLIGHT_CLASS = 'c11n-highlight'
 
+let warnedNoHost = false
+
 /**
  * Where overlay-owned DOM belongs. The host is created and its shadow root
  * attached before the app mounts (main.ts), so this resolves to the shadow root
- * in production. jsdom unit tests mount without a host; document.body keeps the
- * box inside the same document the assertions read.
+ * in production.
+ *
+ * jsdom unit tests mount without a host, so they get document.body. In a
+ * browser that is never a legitimate state — main.ts creates the host first —
+ * so it is reported instead of silently drawing overlay chrome in the light
+ * DOM (where the customer's styles could reach it and review tooling would
+ * see it as a mutation).
  */
 export function overlayRoot(): ParentNode {
   const host = document.getElementById('c11n-root')
-  return host?.shadowRoot ?? document.body
+  if (host?.shadowRoot) return host.shadowRoot
+  if (import.meta.env.MODE !== 'test' && !warnedNoHost) {
+    warnedNoHost = true
+    console.warn('[c11n] overlay host #c11n-root missing; fallback to document.body')
+  }
+  return document.body
 }
 
 /**
@@ -85,6 +98,9 @@ export function createHighlightBox(container: ParentNode = overlayRoot()): Highl
   let target: Element | null = null
   let pad = 0
   let frame = 0
+  // Last geometry written. A frame whose rect is unchanged does no DOM writes,
+  // so an idle hover costs one getBoundingClientRect per frame and nothing else.
+  let painted: HighlightRect | null = null
 
   // jsdom has no requestAnimationFrame; same fallback as the pin tracker.
   const raf = (cb: FrameRequestCallback): number =>
@@ -97,7 +113,29 @@ export function createHighlightBox(container: ParentNode = overlayRoot()): Highl
     else clearTimeout(id)
   }
 
-  const place = () => {
+  const paint = () => {
+    if (!target) return
+    const box = highlightRect(target.getBoundingClientRect(), pad)
+    if (
+      painted &&
+      painted.left === box.left &&
+      painted.top === box.top &&
+      painted.width === box.width &&
+      painted.height === box.height
+    ) {
+      return
+    }
+    painted = box
+    element.style.left = `${box.left}px`
+    element.style.top = `${box.top}px`
+    element.style.width = `${box.width}px`
+    element.style.height = `${box.height}px`
+  }
+
+  // While visible, re-place every frame: scroll and resize are only two of the
+  // ways a rect moves (CSS transitions, sticky headers, smooth scrollIntoView),
+  // and a frame diff makes the static case free. Hidden ⇒ no loop.
+  const tick = () => {
     frame = 0
     if (!target) return
     if (!target.isConnected) {
@@ -105,17 +143,8 @@ export function createHighlightBox(container: ParentNode = overlayRoot()): Highl
       hide()
       return
     }
-    const box = highlightRect(target.getBoundingClientRect(), pad)
-    element.style.left = `${box.left}px`
-    element.style.top = `${box.top}px`
-    element.style.width = `${box.width}px`
-    element.style.height = `${box.height}px`
-    element.style.display = 'block'
-  }
-
-  const schedule = () => {
-    if (!target || frame !== 0) return
-    frame = raf(place)
+    paint()
+    frame = raf(tick)
   }
 
   function hide() {
@@ -124,24 +153,20 @@ export function createHighlightBox(container: ParentNode = overlayRoot()): Highl
       frame = 0
     }
     target = null
+    painted = null
     element.style.display = 'none'
-    window.removeEventListener('scroll', schedule, { capture: true })
-    window.removeEventListener('resize', schedule)
   }
 
   function show(el: Element, options: HighlightOptions) {
-    // Listeners are added once per show() call: hide() removes them, so a
-    // retarget does not stack duplicates.
-    if (!target) {
-      window.addEventListener('scroll', schedule, { capture: true, passive: true })
-      window.addEventListener('resize', schedule)
-    }
     target = el
     pad = options.pad ?? 0
     element.style.border = `${options.width ?? 2}px solid ${options.color}`
-    // Measure now, then again after the frame: a show() during a scroll
-    // (scrollIntoView) then tracks the move instead of lagging a frame.
-    place()
+    element.style.display = 'block'
+    painted = null
+    // Measure now rather than on the first tick: a show() during a scroll
+    // (scrollIntoView) is placed correctly immediately.
+    paint()
+    if (frame === 0) frame = raf(tick)
   }
 
   return {

@@ -43,6 +43,13 @@ const confirmingReplyDeleteId = ref<string | null>(null)
  */
 const savingCommentEdit = ref(false)
 const savingReplyEdit = ref(false)
+/** The edit textareas, so a failed save can put the caret back. */
+const commentEditEl = ref<HTMLTextAreaElement | null>(null)
+const replyEditEl = ref<HTMLTextAreaElement | null>(null)
+/** The reply editor lives inside v-for, where a string ref becomes an array. */
+function setReplyEditEl(el: unknown): void {
+  replyEditEl.value = (el as HTMLTextAreaElement | null) ?? null
+}
 
 const comment = computed<CommentRec | null>(
   () => store.items.find((c) => c.id === store.activeCommentId) ?? null,
@@ -167,12 +174,18 @@ async function saveCommentEdit() {
   const c = comment.value
   const body = commentDraft.value.trim()
   if (!c || !body) return
-  // In flight (double Enter, or another op): one PATCH per edit.
-  if (savingCommentEdit.value || store.loading) return
+  // In flight (double Enter, or another op): one PATCH per edit. The store's
+  // `loading` is NOT part of this: it covers unrelated requests (a page
+  // refresh, another thread), and Enter during one of those silently did
+  // nothing while the editor stayed open. A real failure below keeps the
+  // editor open and puts the caret back in the textarea, so retrying is one
+  // Enter away.
+  if (savingCommentEdit.value) return
   savingCommentEdit.value = true
   try {
     await store.editComment(c.id, body)
     if (!store.error) cancelCommentEdit()
+    else commentEditEl.value?.focus()
   } finally {
     savingCommentEdit.value = false
   }
@@ -223,11 +236,14 @@ async function saveReplyEdit(commentId: string) {
   const id = editingReplyId.value
   const body = replyDraft.value.trim()
   if (!id || !body) return
-  if (savingReplyEdit.value || store.loading) return
+  // Same single-PATCH rule as saveCommentEdit, and for the same reason it is
+  // the local flag alone: `store.loading` also flips for unrelated requests.
+  if (savingReplyEdit.value) return
   savingReplyEdit.value = true
   try {
     await store.editReply(commentId, id, body)
     if (!store.error) cancelReplyEdit()
+    else replyEditEl.value?.focus()
   } finally {
     savingReplyEdit.value = false
   }
@@ -279,11 +295,13 @@ function cancelReplyDelete() {
 
     <div v-if="editingComment" class="c11n-edit">
       <textarea
+        ref="commentEditEl"
         v-model="commentDraft"
         class="c11n-edit-textarea c11n-comment-edit-text"
         aria-label="Edit comment"
         rows="3"
-        :disabled="store.loading || savingCommentEdit"
+        :readonly="savingCommentEdit"
+        :aria-busy="savingCommentEdit"
         @keydown.esc="cancelCommentEdit"
         @keydown.enter.exact="onCommentEditEnter"
       />
@@ -291,7 +309,7 @@ function cancelReplyDelete() {
         <button
           class="c11n-btn c11n-edit-save c11n-comment-edit-save"
           type="button"
-          :disabled="store.loading || !commentDraft.trim()"
+          :disabled="savingCommentEdit || !commentDraft.trim()"
           @click="saveCommentEdit"
         >
           Save
@@ -314,11 +332,13 @@ function cancelReplyDelete() {
       <li v-for="r in replies" :key="r.id" class="c11n-popover-reply">
         <template v-if="editingReplyId === r.id">
           <textarea
+            :ref="setReplyEditEl"
             v-model="replyDraft"
             class="c11n-edit-textarea c11n-reply-edit-text"
             aria-label="Edit reply"
             rows="2"
-            :disabled="store.loading || savingReplyEdit"
+            :readonly="savingReplyEdit"
+            :aria-busy="savingReplyEdit"
             @keydown.esc="cancelReplyEdit"
             @keydown.enter.exact="onReplyEditEnter($event, comment.id)"
           />
@@ -326,7 +346,7 @@ function cancelReplyDelete() {
             <button
               class="c11n-btn c11n-reply-edit-save"
               type="button"
-              :disabled="store.loading || !replyDraft.trim()"
+              :disabled="savingReplyEdit || !replyDraft.trim()"
               @click="saveReplyEdit(comment.id)"
             >
               Save

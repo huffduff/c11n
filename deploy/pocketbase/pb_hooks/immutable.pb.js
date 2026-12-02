@@ -49,11 +49,17 @@
 //
 // The cap is measured in real UTF-8 BYTES. On create the JSVM hands a json
 // value back as its raw bytes — a plain Array of numbers, one per byte
-// (verified on 0.39.11: `get("anchorMeta").length` was 3064 for a 3 KB ASCII
-// payload and 6064 for 1500 emoji). `JSON.stringify` of that array would count
-// ~4 characters per byte and quietly turn the cap into ~1 KB. TextEncoder does
-// not exist in the goja JSVM (also verified), so the non-array fallback counts
-// UTF-8 bytes by hand, one code point at a time.
+// (verified on 0.39.11: a 3072-byte ASCII payload arrives as an array of 3072
+// numbers, and a 1500-emoji payload as 6000). `JSON.stringify` of that array
+// would count ~4 characters per byte and quietly turn the cap into ~1 KB.
+// TextEncoder does not exist in the goja JSVM (also verified), which is why
+// this does not try to re-encode the value.
+//
+// The array is the ONLY shape 0.39.11 produces here. A non-array is therefore
+// a broken assumption, not a case to guess at: the previous code had a
+// hand-rolled UTF-8 fallback for it that nothing could reach or test. It now
+// fails closed (400) instead, because a silent miscount is a storage cap that
+// no longer holds.
 //
 // Superusers are exempt here for the same reason as below, and it is what lets
 // a seed/repair write an oversized row (simulating data from before the cap);
@@ -63,18 +69,11 @@ onRecordCreateRequest((e) => {
     return e.next();
   }
   const value = e.record.get("anchorMeta");
-  let bytes = 0;
-  if (Array.isArray(value)) {
-    // Raw byte array: its length is the byte size, no serialisation needed.
-    bytes = value.length;
-  } else {
-    const json = JSON.stringify(value ?? null);
-    for (let i = 0; i < json.length; i++) {
-      const code = json.codePointAt(i);
-      if (code > 0xffff) i++; // a surrogate pair is one 4-byte code point
-      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    }
+  if (!Array.isArray(value)) {
+    throw new BadRequestError("anchorMeta must arrive as a byte array");
   }
+  // Raw byte array: its length is the byte size, no serialisation needed.
+  const bytes = value.length;
   if (bytes > 4096) {
     throw new BadRequestError("anchorMeta exceeds 4096 bytes (" + bytes + ")");
   }

@@ -40,14 +40,21 @@ migrate((app) => {
   // Remove only the clause this migration added, rather than restoring a
   // hard-coded copy of the 1766000100 rule: if a later migration extends the
   // same rule, a literal restore would silently drop that change, while a
-  // string replace keeps whatever else is there. The clause appears exactly
-  // once (inside the non-author branch; the author branch never had it).
-  // Worst case it is absent (a later migration removed it too) and the
-  // replace is a no-op.
+  // string removal keeps whatever else is there.
+  //
+  // Two details that matter:
+  //   - `split/join`, not `String.replace`: replace only removes the FIRST
+  //     occurrence, so a rule that (legitimately) contains the clause twice
+  //     would come back still mentioning editedAt.
+  //   - a NULL rule stays NULL. `String(null ?? "")` produced "", which in
+  //     PocketBase means "deny everyone" — a different rule from "no rule at
+  //     all". The down must not grant or revoke anything the up did not.
+  // Worst case the clause is absent and the split/join is a no-op.
   const comments = app.findCollectionByNameOrId("comments");
-  comments.updateRule = String(comments.updateRule ?? "").replace(
-    " && @request.body.editedAt:isset = false",
-    ""
-  );
-  app.save(comments);
+  if (comments.updateRule !== null && comments.updateRule !== undefined) {
+    comments.updateRule = String(comments.updateRule)
+      .split(" && @request.body.editedAt:isset = false")
+      .join("");
+    app.save(comments);
+  }
 });

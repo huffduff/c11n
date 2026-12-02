@@ -262,6 +262,118 @@ describe('me / logout / invite (cookie identity, ADR 0006)', () => {
   })
 })
 
+describe('sliding sessions and members (6.9)', () => {
+  /** A fetch mock that answers each call in order with [status, body]. */
+  function stubSequence(...responses: Array<[number, unknown]>) {
+    let i = 0
+    const fetchMock = vi.fn(async () => {
+      const [status, body] = responses[Math.min(i++, responses.length - 1)]
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        json: async () => body,
+        text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it('me() renews the cookie when the server says the session is stale', async () => {
+    const { backend } = setup()
+    const fetchMock = stubSequence(
+      [200, { id: 'u1', email: 'tom@hfdf.io', name: 'Tom', role: 'team', renew: true }],
+      [200, { renewed: true }],
+    )
+
+    await backend.me()
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/__c11n/auth/renew',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'same-origin',
+        body: '{}',
+      }),
+    )
+  })
+
+  it('me() does not renew a fresh session', async () => {
+    const { backend } = setup()
+    const fetchMock = stubSequence([
+      200,
+      { id: 'u1', email: 'tom@hfdf.io', name: 'Tom', role: 'team', renew: false },
+    ])
+
+    await backend.me()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('renew() swallows a network failure: the old cookie still works', async () => {
+    const { backend } = setup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('offline')
+      }),
+    )
+
+    await expect(backend.renew()).resolves.toBeUndefined()
+  })
+
+  it('listMembers() maps the member list', async () => {
+    const { backend } = setup()
+    const fetchMock = stubSequence([
+      200,
+      {
+        items: [
+          { id: 'u1', email: 'owner@x.test', name: 'Owner', role: 'owner', disabled: false },
+          { id: 'u2', email: 'client@x.test', role: 'client', disabled: true },
+        ],
+      },
+    ])
+
+    const members = await backend.listMembers()
+
+    expect(members).toEqual([
+      { id: 'u1', email: 'owner@x.test', name: 'Owner', role: 'owner', disabled: false },
+      // No name: the email is the display name, same as me().
+      { id: 'u2', email: 'client@x.test', name: 'client@x.test', role: 'client', disabled: true },
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/__c11n/pb/api/c11n/members',
+      expect.objectContaining({ credentials: 'same-origin' }),
+    )
+  })
+
+  it('revokeMember() posts the id and surfaces the server error', async () => {
+    const { backend } = setup()
+    const fetchMock = stubSequence([
+      403,
+      { message: 'team members can only revoke clients' },
+    ])
+
+    const err = (await backend.revokeMember('u2').catch((e) => e)) as {
+      status?: number
+      message: string
+    }
+    expect(err.status).toBe(403)
+    expect(err.message).toContain('only revoke clients')
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/__c11n/pb/api/c11n/members/u2/revoke',
+      expect.objectContaining({ method: 'POST', body: '{}' }),
+    )
+  })
+
+  it('revokeMember() resolves on 200', async () => {
+    const { backend } = setup()
+    stubSequence([200, { disabled: true }])
+    await expect(backend.revokeMember('u2')).resolves.toBeUndefined()
+  })
+})
+
 describe('listComments', () => {
   it('resolves the project slug to a record id for the filter (relation field)', async () => {
     const { backend, pb } = setup()

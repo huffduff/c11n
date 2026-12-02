@@ -142,3 +142,42 @@ scripts can read it. The proxy-held httpOnly cookie is what makes identity
   token for that user (`tokenKey` rotation).
 - The PocketBase admin UI (`/_/`) must not be exposed through the review
   host. Reach it with port-forward, or on a separate, restricted ingress.
+
+## Amendment as built: sliding sessions and revoke (2026-12-02)
+
+The 2026-12-02 amendment above changed the model; this records the concrete
+build (Phase 6 task 6.9) so a later reader does not have to reverse-engineer
+it from `identity.pb.js`.
+
+- **Lifetime.** `C11N_SESSION_TTL_DAYS` defaults to **365** and accepts
+  1..400; the Helm value `session.ttlDays` and the compose default follow.
+  Claim sets `users.sessionIssuedAt`. `/api/c11n/me` answers
+  `renew: true` when that timestamp is empty or older than 24 h, and the
+  overlay's `me()` then POSTs `/api/c11n/auth/renew` once per page load.
+- **Why a renewal route, not the gate.** Caddy's `forward_auth` relays the
+  subrequest's status and only the headers named in `copy_headers`
+  (`X-C11n-User`, `X-C11n-Role`); it does **not** relay the auth response's
+  `Set-Cookie` to the browser. A renewal performed inside `/api/c11n/session`
+  would therefore be invisible to the client. The renewal route mints a fresh
+  token with the full TTL and the same cookie flags (HttpOnly, Secure unless
+  `C11N_COOKIE_SECURE=false`, SameSite=Lax, Path=/), through one shared helper
+  that claim also uses, so the two cannot drift.
+- **Revocation is checked first.** Renewal validates the token before doing
+  anything, and `disabled` accounts are refused. A revoked cookie can never
+  extend itself. The *old* token is not shortened by renewal (PocketBase
+  static tokens cannot be), so a stolen copy stays valid until its own `exp`;
+  revoke, not renewal, is the kill switch. That is the residual named in the
+  amendment.
+- **Revoke.** `POST /api/c11n/members/{id}/revoke` (same-origin JSON, like
+  claim) rotates the target's `tokenKey` (every session dies at once), sets
+  `users.disabled = true`, clears `sessionIssuedAt`, and marks the target's
+  unused invite links used. Claim and renewal refuse a disabled account, so
+  new links are inert until an owner/team member re-invites the address —
+  the invite route clears `disabled`. Who may revoke whom is ADR 0008's
+  matrix; owners are not revocable and nobody revokes themselves.
+  `GET /api/c11n/members` (owner/team) feeds the sidebar's Members panel.
+- **Tests.** `e2e/specs/sessions.spec.ts` covers the browser bounce, the
+  dead link + re-invite, the revoke matrix, renewal past a short token's
+  expiry, and renewal of a revoked session; `permissions-matrix.spec.ts` owns
+  the API cells. Migration `1767000300` adds the two columns and reverts
+  cleanly (`scripts/check-migrations.mjs`).

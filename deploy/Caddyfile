@@ -82,6 +82,16 @@
 		reverse_proxy {$C11N_PB_ADDR:pocketbase:8090}
 	}
 
+	# 6.9: renewal is a public identity route like claim/logout. It carries the
+	# session cookie and answers 401 for anything else, so it sits outside the
+	# gate: a revoked session must get a JSON 401 from this route (and a
+	# Set-Cookie for a live one) rather than a 302 to the sign-in page.
+	handle /__c11n/auth/renew {
+		header Cache-Control "private, no-store"
+		rewrite * /api/c11n/auth/renew
+		reverse_proxy {$C11N_PB_ADDR:pocketbase:8090}
+	}
+
 	# Static sign-in page. handle_path strips the prefix, so /__c11n/auth/
 	# serves index.html out of C11N_SIGNIN_DIR.
 	#

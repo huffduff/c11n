@@ -114,9 +114,11 @@ account at any time.
 4. Open the **Sidebar** to see every comment grouped by route, reply in a
    thread, and resolve it.
 
-When a session expires (14 days by default, `C11N_SESSION_TTL_DAYS`), any page
-load shows the c11n sign-in page with "Your session has expired…". Ask the
-project contact for a new link.
+Sessions last about a year and renew while the user is active
+(`C11N_SESSION_TTL_DAYS`, default 365). A session only ends when the user logs
+out, when an owner or team member revokes them in the sidebar's **Members**
+panel (all their sessions end at once), or when the cookie itself is deleted.
+A revoked user needs a fresh invite to come back.
 
 ---
 

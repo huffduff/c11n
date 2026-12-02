@@ -275,7 +275,7 @@ test.describe('3.4 magic-link claim', () => {
     expect(cookie.attributes).toContain('path=/')
     expect(cookie.attributes).toContain('httponly')
     expect(cookie.attributes).toContain('samesite=lax')
-    expect(cookie.attributes).toContain('max-age=1209600') // 14 days
+    expect(cookie.attributes).toContain('max-age=31536000') // 365 days
     expect(cookie.attributes).toContain('secure')
 
     // The token inside the cookie really is that user's identity: PocketBase's
@@ -287,7 +287,7 @@ test.describe('3.4 magic-link claim', () => {
     })
     expect(me.status(), await me.text()).toBe(200)
 
-    // And the session lasts C11N_SESSION_TTL_DAYS (14) — read from the JWT.
+    // And the session lasts C11N_SESSION_TTL_DAYS (365) — read from the JWT.
     // (The claims carry `exp`; there is no `iat`, so compare against now.)
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as {
       exp: number
@@ -295,8 +295,8 @@ test.describe('3.4 magic-link claim', () => {
     }
     expect(payload.type).toBe('auth')
     const ttlSeconds = payload.exp - Math.floor(Date.now() / 1000)
-    expect(ttlSeconds).toBeGreaterThan(14 * 86400 - 120)
-    expect(ttlSeconds).toBeLessThan(14 * 86400 + 120)
+    expect(ttlSeconds).toBeGreaterThan(365 * 86400 - 120)
+    expect(ttlSeconds).toBeLessThan(365 * 86400 + 120)
 
     // Spent: the row is marked, and the same token is now dead.
     const rows = await invitesFor(invite.email)
@@ -469,7 +469,15 @@ test.describe('3.6 session, me and logout', () => {
     ] as Array<Record<string, string>>) {
       const res = await request.get(`${readCreds().pbUrl}/api/c11n/me`, { headers })
       expect(res.status(), JSON.stringify(headers) + ' ' + (await res.text())).toBe(200)
-      expect(await res.json()).toEqual({ id: user.id, email: user.email, name: user.name, role: 'client' })
+      expect(await res.json()).toEqual({
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: 'client',
+        // 6.9: the renewal hint is part of the answer now; `me` is the only
+        // route that decides it.
+        renew: expect.any(Boolean),
+      })
     }
 
     // Anonymous and superuser checks run in a context with its own cookie jar:

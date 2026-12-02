@@ -26,6 +26,10 @@ There is one `role` field on `users`, with these values:
 | Delete any comment | ✓ | – | – | – |
 | Invite `client` users | ✓ | ✓ | – | – |
 | Invite `team` / `owner` users | ✓ | – | – | – |
+| Revoke a `client` (and re-invite) | ✓ | ✓ | – | – |
+| Revoke a `team` member or an `agent` | ✓ | – | – | – |
+| Revoke an `owner` | – | – | – | – |
+| Revoke yourself | – | – | – | – |
 
 ### Agent role
 
@@ -81,3 +85,9 @@ There is one `role` field on `users`, with these values:
   already.
 - The invite rows stay in `pb_hooks/identity.pb.js` (team → client, owner →
   any); the matrix spec covers them alongside the rule-level cells.
+- The revoke rows (6.9) are the same table read as management: owner manages
+  team/client/agent, team manages clients, no owner is revocable (not even by
+  another owner — a superuser is the break-glass path) and nobody revokes
+  themselves (Logout is the self-service answer). Enforced in
+  `POST /api/c11n/members/{id}/revoke`; the overlay's Members panel hides the
+  same cells.

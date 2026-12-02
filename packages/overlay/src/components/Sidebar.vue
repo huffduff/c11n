@@ -8,7 +8,7 @@
 // (`/#/article/x`, ADR 0010) the pathname does not change, so it is a
 // same-document navigation the app's own router handles and the overlay
 // re-anchors off the hashchange.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
 import { backend } from '../lib/backend'
@@ -16,7 +16,7 @@ import { canResolve } from '../lib/permissions'
 import { resolveAnchor } from '../lib/anchor'
 import { createHighlightBox } from '../lib/highlight'
 import type { AnchorMeta } from '../lib/anchor'
-import type { CommentRec, Role } from '../lib/types'
+import type { CommentRec, Member, Role } from '../lib/types'
 
 const EMPTY_META: AnchorMeta = { tag: '', text: '', rect: { x: 0, y: 0, width: 0, height: 0 } }
 const FLASH_MS = 1200
@@ -201,6 +201,80 @@ async function copyInvite() {
   linkInput.value?.select()
   inviteCopied.value = true
 }
+
+// ---- Members and revoke (6.9, ADR 0006 amended) ---------------------------
+// Who may revoke whom is ADR 0008's invite rows read as management rows: owner
+// manages team/client/agent, team manages clients, nobody manages an owner and
+// nobody manages themselves (a self-revoke would end the owner's own way back
+// in). The server enforces the same table; hiding the button is courtesy, not
+// access control. `disabled` rows stay visible so a re-invite is discoverable.
+const canManageMembers = computed(
+  () => session.me?.role === 'owner' || session.me?.role === 'team',
+)
+const members = ref<Member[]>([])
+const membersLoading = ref(false)
+const membersError = ref<string | null>(null)
+const confirmingMemberId = ref<string | null>(null)
+const revokingMemberId = ref<string | null>(null)
+
+function canRevokeMember(m: Member): boolean {
+  const me = session.me
+  if (!me || m.disabled || m.id === me.id) return false
+  if (me.role === 'owner') return m.role !== 'owner'
+  if (me.role === 'team') return m.role === 'client'
+  return false
+}
+
+async function loadMembers(): Promise<void> {
+  if (!canManageMembers.value) return
+  membersLoading.value = true
+  membersError.value = null
+  try {
+    members.value = await backend.listMembers()
+  } catch (err) {
+    membersError.value = (err as Error).message || 'Could not load members'
+  } finally {
+    membersLoading.value = false
+  }
+}
+
+// The sidebar mounts with the overlay; the role is known by then (App renders
+// nothing until `me` answered), and a late role change still loads the list.
+onMounted(() => {
+  void loadMembers()
+})
+watch(canManageMembers, (allowed) => {
+  if (allowed) void loadMembers()
+  else members.value = []
+})
+
+async function revokeMember(m: Member): Promise<void> {
+  if (revokingMemberId.value) return
+  // Two-step like delete: the first click arms, the second confirms.
+  if (confirmingMemberId.value !== m.id) {
+    confirmingMemberId.value = m.id
+    return
+  }
+  revokingMemberId.value = m.id
+  membersError.value = null
+  try {
+    await backend.revokeMember(m.id)
+    confirmingMemberId.value = null
+    await loadMembers()
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status
+    membersError.value =
+      status === 403
+        ? 'Your role cannot revoke that member.'
+        : (err as Error).message || 'Could not revoke the member'
+  } finally {
+    revokingMemberId.value = null
+  }
+}
+
+function cancelRevoke(): void {
+  confirmingMemberId.value = null
+}
 </script>
 
 <template>
@@ -260,6 +334,54 @@ async function copyInvite() {
           {{ inviteCopied ? 'Copied' : 'Copy' }}
         </button>
       </div>
+    </section>
+
+    <section v-if="canManageMembers" class="c11n-members" aria-label="Members">
+      <h3 class="c11n-members-title">Members</h3>
+      <p v-if="membersLoading" class="c11n-members-loading">Loading members…</p>
+      <p v-if="membersError" class="c11n-members-error" role="alert">{{ membersError }}</p>
+      <ul v-if="members.length" class="c11n-members-list">
+        <li
+          v-for="m in members"
+          :key="m.id"
+          class="c11n-member"
+          :class="{ 'c11n-member-disabled': m.disabled }"
+          :data-member-email="m.email"
+        >
+          <span class="c11n-member-email" :title="m.email">{{ m.email }}</span>
+          <span class="c11n-member-role">{{ m.role }}</span>
+          <span v-if="m.disabled" class="c11n-member-disabled-tag">revoked</span>
+          <template v-if="canRevokeMember(m)">
+            <template v-if="confirmingMemberId === m.id">
+              <button
+                class="c11n-btn c11n-member-revoke-confirm"
+                type="button"
+                :disabled="revokingMemberId === m.id"
+                @click="revokeMember(m)"
+              >
+                {{ revokingMemberId === m.id ? 'Revoking…' : 'Confirm' }}
+              </button>
+              <button
+                class="c11n-btn c11n-btn-ghost c11n-member-revoke-cancel"
+                type="button"
+                :disabled="revokingMemberId === m.id"
+                @click="cancelRevoke"
+              >
+                Cancel
+              </button>
+            </template>
+            <button
+              v-else
+              class="c11n-btn c11n-btn-ghost c11n-member-revoke"
+              type="button"
+              :disabled="!!revokingMemberId"
+              @click="revokeMember(m)"
+            >
+              Revoke
+            </button>
+          </template>
+        </li>
+      </ul>
     </section>
 
     <div class="c11n-sidebar-tabs" role="tablist">

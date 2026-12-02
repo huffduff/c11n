@@ -14,6 +14,9 @@ export const backend: C11nBackend = {
   me: () => impl.me(),
   logout: () => impl.logout(),
   invite: (email, role) => impl.invite(email, role),
+  renew: () => impl.renew(),
+  listMembers: () => impl.listMembers(),
+  revokeMember: (id) => impl.revokeMember(id),
   // Arity-preserving: an omitted path must reach the impl as an omitted
   // argument (project-wide sidebar query), not an explicit undefined.
   listComments: (project, path) =>

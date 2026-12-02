@@ -1,8 +1,17 @@
 import PocketBase, { BaseAuthStore } from 'pocketbase'
 import { goToSignIn } from './signin'
-import type { CommentRec, InviteResult, Me, NewComment, RealtimeHandlers, ReplyRec, Role } from './types'
+import type {
+  CommentRec,
+  InviteResult,
+  Me,
+  Member,
+  NewComment,
+  RealtimeHandlers,
+  ReplyRec,
+  Role,
+} from './types'
 
-export type { CommentRec, InviteResult, Me, NewComment, RealtimeHandlers, ReplyRec, Role }
+export type { CommentRec, InviteResult, Me, Member, NewComment, RealtimeHandlers, ReplyRec, Role }
 
 /**
  * Swappable data-access layer for the overlay. The UI only ever talks to
@@ -20,6 +29,16 @@ export interface C11nBackend {
   logout(): Promise<void>
   /** Owner/team: mint a copy-link invite for `email` at `role`. */
   invite(email: string, role: Role): Promise<InviteResult>
+  /**
+   * Roll an ageing session onto a fresh full lifetime (6.9). `me()` calls it
+   * when the server says the session is old; it never throws into the UI (a
+   * failed renewal is just "try again on the next page load").
+   */
+  renew(): Promise<void>
+  /** Owner/team: every member of the project, revoked ones included. */
+  listMembers(): Promise<Member[]>
+  /** Owner/team: end every session of one member and disable the account. */
+  revokeMember(id: string): Promise<void>
   /**
    * Comments sorted by `created` asc. With `path`: the hot per-page query.
    * Without `path`: every comment in the project (sidebar listing) — any
@@ -115,6 +134,52 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     }
   }
 
+  /**
+   * 6.9 sliding sessions. `me()` calls this when the server marks the session
+   * stale; a failure is deliberately swallowed — the old token is still valid
+   * until its own expiry, so the worst case is renewing on the next page load.
+   */
+  async function renewSession(): Promise<void> {
+    try {
+      // The public identity route (like logout): outside the gate, so a dead
+      // session gets a JSON 401 here instead of a 302 to the sign-in page.
+      const res = await fetch('/__c11n/auth/renew', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'same-origin',
+        body: '{}',
+      })
+      // A 401/403 here means the session died between /me and this call (a
+      // revoke, or a logout in another tab): hand the user to the sign-in page
+      // rather than let the UI keep claiming they are signed in.
+      if (res.status === 401 || res.status === 403) noteUnauthorized(res.status)
+    } catch (err) {
+      console.warn('c11n: session renewal failed, will retry on the next load', err)
+    }
+  }
+
+  /** One JSON POST to a c11n hook route, with the error shape the UI expects. */
+  async function identityPost(path: string, body: unknown): Promise<void> {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(body ?? {}),
+    })
+    if (res.ok) return
+    let message = ''
+    try {
+      const parsed = (await res.json()) as { message?: string }
+      message = parsed.message ?? ''
+    } catch {
+      // not JSON: an error page
+    }
+    noteUnauthorized(res.status)
+    const err = new Error(message || `Request failed (${res.status})`) as Error & { status?: number }
+    err.status = res.status
+    throw err
+  }
+
   /** Display name from an expanded author relation, if present. */
   function expandedAuthorName(r: AnyRecord): string | undefined {
     const a = r.expand?.author
@@ -187,6 +252,11 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       if (!res.ok) throw new Error(`c11n: me failed (${res.status})`)
       const body = (await res.json()) as AnyRecord
       current = mapMe(body)
+      // 6.9: the server decides whether this session is old enough to renew
+      // (`sessionIssuedAt` on the user row). Doing it here means it happens
+      // once per page load, before the overlay starts writing, and never for a
+      // session the server has already rejected.
+      if (body.renew === true) await renewSession()
       return current
     },
 
@@ -228,6 +298,45 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       }
       if (!body.link) throw new Error('Invite returned no link')
       return { link: body.link, expiresAt: body.expiresAt ?? '' }
+    },
+
+    renew() {
+      return renewSession()
+    },
+
+    async listMembers() {
+      const res = await fetch(`${baseUrl}/api/c11n/members`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+      if (res.status === 401) {
+        noteUnauthorized(401)
+        current = null
+        throw Object.assign(new Error('Your session has ended'), { status: 401 })
+      }
+      if (!res.ok) {
+        let message = ''
+        try {
+          message = ((await res.json()) as { message?: string }).message ?? ''
+        } catch {
+          // error page
+        }
+        throw Object.assign(new Error(message || `Could not load members (${res.status})`), {
+          status: res.status,
+        })
+      }
+      const body = (await res.json()) as { items?: AnyRecord[] }
+      return (body.items ?? []).map((r) => ({
+        id: r.id,
+        email: r.email ?? '',
+        name: r.name || r.email || '',
+        role: (r.role as Role) ?? 'client',
+        disabled: !!r.disabled,
+      }))
+    },
+
+    revokeMember(id: string) {
+      return identityPost(`/api/c11n/members/${encodeURIComponent(id)}/revoke`, {})
     },
 
     async listComments(project, path) {

@@ -60,7 +60,7 @@ services:
       # published caddy port above.
       - C11N_PUBLIC_URL=${C11N_PUBLIC_URL:-http://localhost:8080}
       - C11N_LINK_TTL_HOURS=${C11N_LINK_TTL_HOURS:-72}
-      - C11N_SESSION_TTL_DAYS=${C11N_SESSION_TTL_DAYS:-14}
+      - C11N_SESSION_TTL_DAYS=${C11N_SESSION_TTL_DAYS:-365}
       # Keep true for any https review host. The local compose stack is served
       # on localhost, which browsers treat as trustworthy, so the default holds.
       - C11N_COOKIE_SECURE=${C11N_COOKIE_SECURE:-true}

@@ -354,7 +354,7 @@ spec:
         app.kubernetes.io/instance: c11n
         app.kubernetes.io/component: pocketbase
       annotations:
-        checksum/config: f4846079beafe7b4b84aefcdde91bc804743a831461ec371ee65610f467ed919
+        checksum/config: cf43a0be2fd95ca791a026928f547ce86b4cb6a1e2f6f4ac2c2ff943f1614631
     spec:
       # Nothing in this pod talks to the Kubernetes API.
       automountServiceAccountToken: false
@@ -406,7 +406,7 @@ spec:
             - name: C11N_PUBLIC_URL
               value: "http://c11n.closedcloud.test"
             - name: C11N_SESSION_TTL_DAYS
-              value: "14"
+              value: "365"
             - name: C11N_LINK_TTL_HOURS
               value: "72"
             - name: C11N_INVITE_RATE_PER_HOUR

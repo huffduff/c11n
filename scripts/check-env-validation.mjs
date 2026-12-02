@@ -9,8 +9,9 @@
 //
 // What it proves:
 //   1. with C11N_SESSION_TTL_DAYS=abc and C11N_LINK_TTL_HOURS=9999 the server
-//      falls back to 14 days / 72 hours (cookie Max-Age 1209600, JWT exp ~14d,
-//      invite expiresAt ~72h) and prints a stdout warning for each bad knob;
+//      falls back to 365 days / 72 hours (cookie Max-Age 31536000, JWT exp
+//      ~365d, invite expiresAt ~72h) and prints a stdout warning for each bad
+//      knob;
 //   2. with valid values (7 days / 5 hours) those values are honoured.
 //
 // Usage: node scripts/check-env-validation.mjs [--keep] [--port 28196]
@@ -190,10 +191,10 @@ async function main() {
     { C11N_SESSION_TTL_DAYS: 'abc', C11N_LINK_TTL_HOURS: '9999' },
     dirs,
   )
-  check(garbage.maxAge === 1209600, `cookie Max-Age falls back to 14 days (got ${garbage.maxAge})`)
+  check(garbage.maxAge === 31536000, `cookie Max-Age falls back to 365 days (got ${garbage.maxAge})`)
   check(
-    Math.abs(garbage.jwtTtlSeconds - 14 * 86400) < 120,
-    `token exp is ~14 days (got ${garbage.jwtTtlSeconds}s)`,
+    Math.abs(garbage.jwtTtlSeconds - 365 * 86400) < 120,
+    `token exp is ~365 days (got ${garbage.jwtTtlSeconds}s)`,
   )
   check(
     Math.abs(garbage.inviteHours - 72) < 0.5,

@@ -50,11 +50,13 @@ const MIGRATION = '1764001000_roles_and_invites.js'
 const FLOOR_MIGRATION = '1764001100_users_update_rule_floor.js'
 const EDITED_AT_MIGRATION = '1767000000_edited_at.js'
 const EDITED_AT_RULE_MIGRATION = '1767000200_comments_edited_at_rule.js'
+const SESSION_MIGRATION = '1767000300_users_session_lifecycle.js'
 const IDENTITY_MIGRATIONS = [MIGRATION, FLOOR_MIGRATION]
 // 6.6's pair rides the same batch: the editedAt column and its update-rule
 // clause must also revert and re-apply on a DB that already has rows.
 const EDIT_MIGRATIONS = [EDITED_AT_MIGRATION, EDITED_AT_RULE_MIGRATION]
-const UNDER_TEST = [...IDENTITY_MIGRATIONS, ...EDIT_MIGRATIONS]
+// 6.9's session-lifecycle columns ride it too (disabled + sessionIssuedAt).
+const UNDER_TEST = [...IDENTITY_MIGRATIONS, ...EDIT_MIGRATIONS, SESSION_MIGRATION]
 const ROLES = ['owner', 'team', 'client', 'agent']
 
 const ADMIN = { email: 'migrations-admin@c11n.test', password: 'migrations-password' }
@@ -285,6 +287,20 @@ async function main() {
     )
   }
   check(usersCol.json?.createRule === null, `users.createRule is null after all migrations (got ${JSON.stringify(usersCol.json?.createRule)})`)
+  for (const field of ['disabled', 'sessionIssuedAt']) {
+    check(
+      usersRule.includes(`@request.body.${field}:isset = false`),
+      `users.updateRule requires ${field} to be unset for the account itself`,
+    )
+  }
+
+  // 6.9: the session-lifecycle columns, and the backfill on an existing row.
+  const userFields = (usersCol.json?.fields ?? []).map((f) => f.name)
+  check(userFields.includes('disabled'), 'users.disabled exists after up')
+  check(userFields.includes('sessionIssuedAt'), 'users.sessionIssuedAt exists after up')
+  const disabledField = (usersCol.json?.fields ?? []).find((f) => f.name === 'disabled')
+  check(disabledField?.type === 'bool', `users.disabled is a bool (got ${disabledField?.type})`)
+  check(backfilled.json?.disabled === false, `the pre-existing user is backfilled to enabled (got ${JSON.stringify(backfilled.json?.disabled)})`)
 
   // A row in `invites` before the down: reverting a migration has to work on a
   // populated table, not just on an empty one.
@@ -336,6 +352,10 @@ async function main() {
   check(invitesAfter.status === 404, `invites is gone after down (got ${invitesAfter.status})`)
   const usersAfter = await api('GET', '/api/collections/users', { token: su })
   check(!(usersAfter.json?.fields ?? []).some((f) => f.name === 'role'), 'users.role is gone after down')
+  check(
+    !(usersAfter.json?.fields ?? []).some((f) => f.name === 'disabled' || f.name === 'sessionIssuedAt'),
+    'users.disabled and users.sessionIssuedAt are gone after down',
+  )
 
   // 6.6's pair is gone too: the date fields dropped, and the comments rule
   // lost only the editedAt clause it added (not the 1766000100 clauses).
@@ -380,6 +400,12 @@ async function main() {
   su = await superuserToken()
   const reUsers = await api('GET', '/api/collections/users', { token: su })
   check((reUsers.json?.fields ?? []).some((f) => f.name === 'role'), 'users.role is back after re-up')
+  check(
+    ['disabled', 'sessionIssuedAt'].every((name) =>
+      (reUsers.json?.fields ?? []).some((f) => f.name === name),
+    ),
+    'users.disabled and users.sessionIssuedAt are back after re-up',
+  )
   const reBackfill = await api('GET', `/api/collections/users/records/${user.id}`, { token: su })
   check(reBackfill.json?.role === 'team', `the backfill is idempotent (got ${reBackfill.json?.role})`)
   const reInvites = await api('GET', '/api/collections/invites', { token: su })

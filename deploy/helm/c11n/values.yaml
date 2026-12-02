@@ -72,8 +72,9 @@ owner:
   email: ""
 
 session:
-  # Session cookie lifetime in days (C11N_SESSION_TTL_DAYS, 1..30).
-  ttlDays: 14
+  # Session cookie lifetime in days (C11N_SESSION_TTL_DAYS, 1..400). The
+  # session renews while in use; owner/team revoke is the way to end one.
+  ttlDays: 365
 
 invite:
   # Invite link lifetime in hours (C11N_LINK_TTL_HOURS, 1..168).

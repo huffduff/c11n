@@ -35,6 +35,11 @@ import {
  *   Delete any comment           owner only
  *   Invite client                owner team  (client/agent denied)
  *   Invite team/owner            owner only
+ *   Revoke a client              owner team  (client/agent denied)
+ *   Revoke a team member/agent   owner only
+ *   Revoke an owner              nobody (not even another owner; a re-auth or
+ *                                a superuser is the break-glass path)
+ *   Revoke yourself              nobody (Logout is the self-service answer)
  *
  * Naming is `<role> · <action> · allowed|denied` so a failure names the cell.
  */
@@ -56,6 +61,11 @@ async function api(
     headers: {
       ...(token ? { authorization: token } : {}),
       ...(data ? { 'content-type': 'application/json' } : {}),
+      // The identity hook routes (invite/revoke) check the same-origin
+      // headers; sending them here costs nothing for collection calls and lets
+      // the matrix drive those routes too.
+      origin: readCreds().baseUrl,
+      'sec-fetch-site': 'same-origin',
     },
     ...(data ? { data } : {}),
   })
@@ -568,5 +578,78 @@ test.describe('invite', () => {
   test('agent · invite client · denied', async ({ request }) => {
     const res = await invite(request, 'agent', 'client', 'client')
     expect(res.status, res.text).toBe(403)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Revoke (6.9): the invite rows read as management rows
+// ---------------------------------------------------------------------------
+
+test.describe('revoke', () => {
+  const revokePath = (id: string) => `/api/c11n/members/${id}/revoke`
+
+  async function actorAndTarget(
+    actorRole: Role,
+    targetRole: Role,
+  ): Promise<{ actorRole: Role; actor: { id: string; token: string }; target: { id: string } }> {
+    return {
+      actorRole,
+      actor: await createUserWithRole(actorRole),
+      target: await createUser(undefined, `revoke-${targetRole}`, targetRole),
+    }
+  }
+
+  test('owner · revoke client · allowed', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('owner', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(200)
+  })
+
+  test('owner · revoke team · allowed', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('owner', 'team')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(200)
+  })
+
+  test('team · revoke client · allowed', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('team', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(200)
+  })
+
+  test('team · revoke team · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('team', 'team')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('owner · revoke owner · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('owner', 'owner')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('owner · revoke self · denied', async ({ request }) => {
+    const actor = await createUserWithRole('owner')
+    const res = await api(request, 'POST', revokePath(actor.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('client · revoke client · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('client', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('agent · revoke client · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('agent', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('anonymous · revoke client · denied', async ({ request }) => {
+    const target = await createUser(undefined, 'revoke-anon', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), null, {})
+    expect(res.status(), await res.text()).toBe(401)
   })
 })

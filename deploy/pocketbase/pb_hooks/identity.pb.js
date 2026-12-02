@@ -80,6 +80,29 @@ const setSessionCookie = (e, user, ttlDays) => {
 }
 $app.store().set("c11n_set_session_cookie", setSessionCookie)
 
+// ---- 6.9: is THIS session old enough to renew? ----------------------------
+// Derived from the presented token, not from the user row. Two devices on one
+// account carry their own issue times, so renewing one must not reset the
+// other's clock (round-1 review of 6.9). PocketBase static tokens carry `exp`
+// and were minted with the configured TTL, so `exp - TTL` is this token's
+// issue time; that avoids decoding `iat` and means a TTL change only affects
+// tokens minted after it. A malformed token is PocketBase's problem (the
+// route validates first); this returns false so the caller never renews what
+// it could not read.
+const sessionNeedsRenewal = (token, ttlDays) => {
+  let payload = null
+  try {
+    payload = $security.parseUnverifiedJWT(token)
+  } catch (err) {
+    return false
+  }
+  const exp = Number(payload && payload.exp)
+  if (!isFinite(exp) || exp <= 0) return false
+  const issuedAtSeconds = exp - ttlDays * 86400
+  return Date.now() / 1000 - issuedAtSeconds >= 86400
+}
+$app.store().set("c11n_session_needs_renewal", sessionNeedsRenewal)
+
 // ---- 6.9: same-origin JSON for the state-changing POSTs --------------------
 // Claim has this logic inline (with its own 415/403 split). Renewal and revoke
 // are new, and both need the same two headers claim checks: a JSON media type
@@ -297,19 +320,24 @@ routerAdd("POST", "/api/c11n/invite", (e) => {
   }
 
   if (target) {
-    if (target.get("role") !== role) {
-      target.set("role", role)
+    // 6.9 round 1: an owner is not revocable (ADR 0008), so the invite route
+    // must not be able to demote one first. Without this, owner -> client via
+    // re-invite made the account revocable through the front door. A superuser
+    // keeps the break-glass path; team can never even reach an owner target
+    // (the role check above refuses a non-client target).
+    if (!isSuperuser && target.get("role") === "owner" && role !== "owner") {
+      return e.json(403, { message: "an owner's role cannot be changed by an invite" })
     }
-    if (!target.get("verified")) {
-      target.set("verified", true)
-    }
-    // 6.9: a re-invite is the undo for a revoke. The account keeps its id and
-    // history, and the revoked flag is what claim/renew check, so it has to be
-    // cleared here — the rotated tokenKey already ended the old sessions.
-    if (target.get("disabled")) {
-      target.set("disabled", false)
-    }
-    e.app.save(target)
+    // Targeted UPDATE, never a full-record save (round-1 review): a save built
+    // from a snapshot read before a concurrent revoke would write disabled=false
+    // and the OLD tokenKey back, silently undoing the revoke. Only the three
+    // lifecycle columns an invite owns are touched; tokenKey, email and name
+    // are left exactly as they are.
+    e.app
+      .db()
+      .newQuery("UPDATE users SET role = {:role}, verified = 1, disabled = 0 WHERE id = {:id}")
+      .bind({ role: role, id: target.id })
+      .execute()
   } else {
     const users = e.app.findCollectionByNameOrId("users")
     target = new Record(users)
@@ -506,8 +534,9 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
   // Session token: a real PocketBase auth token for the user, minted
   // server-side and non-refreshable — the cookie's lifetime is the session's
   // lifetime, decided here from C11N_SESSION_TTL_DAYS. 6.9: the shared helper
-  // sets the cookie, and the user row records when this full TTL was issued so
-  // the renewal route can decide "older than a day" without decoding the JWT.
+  // sets the cookie. No user row is written: renewal is decided from the
+  // token's own exp (round-1 review), so there is no session clock to stamp
+  // and no full-record save that could undo a concurrent revoke.
   const ttlDays = (() => {
     try {
       const configured = $app.store().get("c11n_session_ttl_days")
@@ -518,8 +547,6 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
     return 365
   })()
   try {
-    user.set("sessionIssuedAt", new Date().toISOString())
-    e.app.save(user)
     const setSession = $app.store().get("c11n_set_session_cookie")
     if (typeof setSession !== "function") throw new Error("session helper missing")
     setSession(e, user, ttlDays)
@@ -686,17 +713,29 @@ routerAdd("GET", "/api/c11n/me", (e) => {
     if (record.get("disabled")) {
       return e.json(401, { message: "not signed in" })
     }
-    // 6.9: tell the page whether this session is old enough to renew. The
-    // decision is server-side (the row owns it); the overlay just acts on it.
-    const issued = String(record.get("sessionIssuedAt") || "")
-    const issuedMs = issued ? new Date(issued).getTime() : 0
-    const stale = !issuedMs || Date.now() - issuedMs >= 86400 * 1000
+    // 6.9: tell the page whether THIS session is old enough to renew. The
+    // token owns its issue time (exp - configured TTL), so one device's
+    // renewal cannot reset another device's clock.
+    let ttlDays = 365
+    try {
+      const configured = $app.store().get("c11n_session_ttl_days")
+      if (typeof configured === "number") ttlDays = configured
+    } catch (err) {
+      ttlDays = 365
+    }
+    let renew = false
+    try {
+      const decide = $app.store().get("c11n_session_needs_renewal")
+      if (typeof decide === "function") renew = decide(token, ttlDays) === true
+    } catch (err) {
+      renew = false
+    }
     return e.json(200, {
       id: record.id,
       email: String(record.get("email") || ""),
       name: String(record.get("name") || ""),
       role: String(record.get("role") || ""),
-      renew: stale,
+      renew: renew,
     })
   } catch (err) {
     return e.json(401, { message: "not signed in" })
@@ -720,8 +759,17 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
       try {
         const record = e.app.findAuthRecordByToken(sessionToken, "auth")
         if (record && record.collection().name === "users") {
+          // Targeted UPDATE, not save() (round-1 review): a full save from this
+          // snapshot could write back a pre-revoke `disabled`/tokenKey.
           record.refreshTokenKey()
-          e.app.save(record)
+          const freshKey = String(record.get("tokenKey") || "")
+          if (freshKey) {
+            e.app
+              .db()
+              .newQuery("UPDATE users SET tokenKey = {:tk} WHERE id = {:id}")
+              .bind({ tk: freshKey, id: record.id })
+              .execute()
+          }
         }
       } catch (err) {
         // Not a live token: nothing to revoke.
@@ -807,15 +855,6 @@ routerAdd("POST", "/api/c11n/auth/renew", (e) => {
     return e.json(401, { message: "not signed in" })
   }
 
-  const issued = String(user.get("sessionIssuedAt") || "")
-  const issuedMs = issued ? new Date(issued).getTime() : 0
-  // 24 h: renew at most once a day, so an active session costs one write per
-  // day and a passive one keeps its original expiry until it comes back.
-  const stale = !issuedMs || Date.now() - issuedMs >= 86400 * 1000
-  if (!stale) {
-    return e.json(200, { renewed: false })
-  }
-
   let ttlDays = 365
   try {
     const configured = $app.store().get("c11n_session_ttl_days")
@@ -823,9 +862,33 @@ routerAdd("POST", "/api/c11n/auth/renew", (e) => {
   } catch (err) {
     ttlDays = 365
   }
+  // 24 h: renew at most once a day per session. The decision is derived from
+  // the token's own exp, so each device has its own clock (round-1 review).
+  let needsRenewal = false
   try {
-    user.set("sessionIssuedAt", new Date().toISOString())
-    e.app.save(user)
+    const decide = $app.store().get("c11n_session_needs_renewal")
+    if (typeof decide === "function") needsRenewal = decide(token, ttlDays) === true
+  } catch (err) {
+    needsRenewal = false
+  }
+  if (!needsRenewal) {
+    return e.json(200, { renewed: false })
+  }
+
+  // Re-read the token before writing anything: this closes the gap where a
+  // revoke lands between the first validation and the cookie write. A minted
+  // cookie for a session revoked in that microsecond is already dead at
+  // PocketBase, but answering 401 is the honest answer.
+  try {
+    const recheck = e.app.findAuthRecordByToken(token, "auth")
+    if (!recheck || recheck.collection().name !== "users" || recheck.get("disabled")) {
+      return e.json(401, { message: "not signed in" })
+    }
+  } catch (err) {
+    return e.json(401, { message: "not signed in" })
+  }
+
+  try {
     const setSession = $app.store().get("c11n_set_session_cookie")
     if (typeof setSession !== "function") throw new Error("session helper missing")
     setSession(e, user, ttlDays)
@@ -849,6 +912,11 @@ routerAdd("POST", "/api/c11n/auth/renew", (e) => {
 // ever minted for them (the same mechanism logout uses, with the target as the
 // subject), sets `disabled` so claim/renew/links stay shut until a re-invite,
 // and marks their unused invite links spent.
+// GET /api/c11n/members returns up to 500 members plus `hasMore` (round-1
+// review: the cap used to be silent). One deployment per site means the list
+// is that project's stakeholders anyway; team callers see owner/agent emails
+// just as they see client ones — that is the boundary ADR 0005 draws, not a
+// leak of another project's data.
 routerAdd("GET", "/api/c11n/members", (e) => {
   e.response.header().set("Cache-Control", "private, no-store")
   const isSuperuser = e.hasSuperuserAuth()
@@ -863,8 +931,14 @@ routerAdd("GET", "/api/c11n/members", (e) => {
     }
   }
   let users = []
+  let hasMore = false
   try {
-    users = e.app.findRecordsByFilter("users", "", "role,email", 500, 0) || []
+    // Fetch one past the cap so `hasMore` is a fact, not a guess.
+    users = e.app.findRecordsByFilter("users", "", "role,email", 501, 0) || []
+    if (users.length > 500) {
+      hasMore = true
+      users = users.slice(0, 500)
+    }
   } catch (err) {
     users = []
   }
@@ -879,7 +953,7 @@ routerAdd("GET", "/api/c11n/members", (e) => {
       disabled: !!u.get("disabled"),
     })
   }
-  return e.json(200, { items: items })
+  return e.json(200, { items: items, hasMore: hasMore })
 })
 
 routerAdd("POST", "/api/c11n/members/{id}/revoke", (e) => {
@@ -952,15 +1026,53 @@ routerAdd("POST", "/api/c11n/members/{id}/revoke", (e) => {
     }
   }
 
+  // Round-1 review: the revoke is ONE targeted UPDATE, never a save() of the
+  // record read above. A save writes every column from that snapshot, so a
+  // concurrent renew/claim/invite that read the same row before this point
+  // could write disabled=false and the OLD tokenKey back afterwards (reproduced:
+  // revoke 200, stale save, /me 200 again). A single UPDATE cannot lose that
+  // race: whichever statement lands last, the other never rewrites these two
+  // columns.
+  //
+  // The new tokenKey is generated from a fresh read (refreshTokenKey is the
+  // same call logout uses), then written with `disabled` in the same statement.
+  const oldKey = String(target.get("tokenKey") || "")
+  let freshKey = ""
   try {
-    // disable first then rotate: if the save fails halfway the account is at
-    // worst temporarily flagged, never silently still-live.
-    target.set("disabled", true)
-    target.set("sessionIssuedAt", "")
-    target.refreshTokenKey()
-    e.app.save(target)
+    const fresh = e.app.findRecordById("users", targetId)
+    fresh.refreshTokenKey()
+    freshKey = String(fresh.get("tokenKey") || "")
+  } catch (err) {
+    freshKey = ""
+  }
+  if (!freshKey) {
+    return e.json(500, { message: "could not revoke the member" })
+  }
+  try {
+    e.app
+      .db()
+      .newQuery("UPDATE users SET disabled = 1, tokenKey = {:tk} WHERE id = {:id}")
+      .bind({ tk: freshKey, id: targetId })
+      .execute()
   } catch (err) {
     return e.json(500, { message: "could not revoke the member" })
+  }
+
+  // Re-read: a 200 must mean the revoke is actually on the row. If either
+  // column is not what was written, the revoke is NOT reported as success.
+  let confirmed = null
+  try {
+    confirmed = e.app.findRecordById("users", targetId)
+  } catch (err) {
+    confirmed = null
+  }
+  if (
+    !confirmed ||
+    confirmed.get("disabled") !== true ||
+    String(confirmed.get("tokenKey") || "") !== freshKey ||
+    String(confirmed.get("tokenKey") || "") === oldKey
+  ) {
+    return e.json(500, { message: "could not verify the revoke" })
   }
 
   // Same rule as the invite route's M7: every unused link is a credential, so

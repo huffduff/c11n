@@ -189,6 +189,13 @@ jobs:
       - name: Env validation
         run: node scripts/check-env-validation.mjs
 
+      # A revoke must not be undone by a renewal holding a stale snapshot
+      # (round-1 review of 6.9). Boots a scratch PocketBase and interleaves
+      # revoke with renewal N times; fails if a full-record save returns to the
+      # renew path.
+      - name: Revoke/renew race
+        run: node scripts/check-revoke-race.mjs
+
       # Backups: the env-driven settings hook, then a real local backup and
       # restore on a scratch database (no S3 bucket involved). Three scratch
       # PocketBases, no browser.

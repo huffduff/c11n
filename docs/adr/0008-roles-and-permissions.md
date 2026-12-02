@@ -84,7 +84,11 @@ There is one `role` field on `users`, with these values:
   path is Phase 7 too; the role's behaviour on the existing actions is enforced
   already.
 - The invite rows stay in `pb_hooks/identity.pb.js` (team → client, owner →
-  any); the matrix spec covers them alongside the rule-level cells.
+  any); the matrix spec covers them alongside the rule-level cells. An existing
+  owner's role is immutable through the invite route (403 unless superuser):
+  otherwise an owner could be demoted to client and then revoked, which would
+  put a hole in the "no owner is revocable" row above. An existing team
+  member's role may only be changed by an owner.
 - The revoke rows (6.9) are the same table read as management: owner manages
   team/client/agent, team manages clients, no owner is revocable (not even by
   another owner — a superuser is the break-glass path) and nobody revokes

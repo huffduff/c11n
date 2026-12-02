@@ -329,6 +329,10 @@ async function main() {
     ['role', { role: 'owner' }, 404],
     ['verified', { verified: true }, 404],
     ['email', { email: `hijack-${Date.now()}@c11n.test` }, 404],
+    // 6.9 lifecycle columns: with no hooks, the migration's rule floor alone
+    // must refuse a revoked account reviving itself or freezing its clock.
+    ['disabled', { disabled: false }, 404],
+    ['sessionIssuedAt', { sessionIssuedAt: new Date(Date.now() - 86400_000).toISOString() }, 404],
     // Control: a field the floor leaves self-service.
     ['name', { name: 'Bob Renamed' }, 200],
   ]

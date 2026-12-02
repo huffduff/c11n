@@ -19,6 +19,7 @@
     "check:migrations": "node scripts/check-migrations.mjs",
     "check:anchor-meta": "node scripts/check-anchor-meta.mjs",
     "check:env": "node scripts/check-env-validation.mjs",
+    "check:revoke-race": "node scripts/check-revoke-race.mjs",
     "check:chart": "node scripts/check-chart.mjs",
     "check:backups": "node scripts/check-backups.mjs"
   }

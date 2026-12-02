@@ -137,20 +137,23 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   overlay request (an expired cookie, or a sign-out in another tab) routes the
   page to the sign-in screen.
 - **Long-lived, sliding sessions (6.9).** Sessions last 365 days by default
-  (`C11N_SESSION_TTL_DAYS`, 1..400) and renew while in use: claim records
-  `users.sessionIssuedAt`, `GET /api/c11n/me` says whether it is older than
-  24 h, and the overlay POSTs `/api/c11n/auth/renew` once per page load when it
-  is. Renewal is a separate route because Caddy's `forward_auth` does not
-  forward the auth subrequest's `Set-Cookie` to the browser. Renewal validates
-  the token first, so a revoked session is never extended; the old token keeps
-  its own `exp`, so revoke is the kill switch rather than renewal.
+  (`C11N_SESSION_TTL_DAYS`, 1..400) and renew while in use. The decision is per
+  presented token — `exp - TTL` is its issue time — so two devices on one
+  account renew independently; `GET /api/c11n/me` says whether this session is
+  older than 24 h, and the overlay POSTs `/api/c11n/auth/renew` once per page
+  load when it is. Renewal is a separate route because Caddy's `forward_auth`
+  does not forward the auth subrequest's `Set-Cookie` to the browser. Renewal
+  validates the token first, so a revoked session is never extended; the old
+  token keeps its own `exp`, so revoke is the kill switch rather than renewal.
 - **Revoke (6.9).** Owner/team see a **Members** panel in the sidebar and can
   revoke a member (`POST /api/c11n/members/{id}/revoke`, same-origin JSON):
-  the target's `tokenKey` is rotated (every session dies at once), the account
-  is marked `disabled`, its unused invite links are spent, and claim/renewal
-  refuse it until a re-invite clears the flag. Owner manages team/client/agent,
-  team manages clients, owners are not revocable and nobody revokes themselves
-  (ADR 0008).
+  one targeted UPDATE rotates the target's `tokenKey` (every session dies at
+  once) and sets `disabled`, then the route re-reads the row and refuses to
+  report 200 unless both took. Its unused invite links are spent, and
+  claim/renewal refuse it until a re-invite clears the flag with another
+  targeted update. Owner manages team/client/agent, team manages clients,
+  owners are not revocable (nor demotable through the invite route) and nobody
+  revokes themselves (ADR 0008).
 
 ### 3. Overlay (Vue 3, shadow DOM)
 

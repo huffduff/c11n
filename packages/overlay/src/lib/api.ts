@@ -70,6 +70,11 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
   // httpOnly c11n_session cookie into Authorization for /__c11n/pb/*.
   const pb = new PocketBase(baseUrl, new BaseAuthStore())
 
+  // The public identity routes live one level above the PocketBase mount
+  // (`/__c11n/pb` -> `/__c11n`), so logout and renewal derive their base from
+  // the same `baseUrl` as the other auth calls instead of hardcoding it.
+  const identityBase = baseUrl.replace(/\/pb\/?$/, '')
+
   // Last successful `me()`. Writes need the author id, and the SDK has no
   // record to read it from — every request is authenticated by the proxy, not
   // by a token this page owns.
@@ -143,7 +148,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     try {
       // The public identity route (like logout): outside the gate, so a dead
       // session gets a JSON 401 here instead of a 302 to the sign-in page.
-      const res = await fetch('/__c11n/auth/renew', {
+      const res = await fetch(`${identityBase}/auth/renew`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         credentials: 'same-origin',
@@ -253,7 +258,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       const body = (await res.json()) as AnyRecord
       current = mapMe(body)
       // 6.9: the server decides whether this session is old enough to renew
-      // (`sessionIssuedAt` on the user row). Doing it here means it happens
+      // (from the presented token's own exp). Doing it here means it happens
       // once per page load, before the overlay starts writing, and never for a
       // session the server has already rejected.
       if (body.renew === true) await renewSession()
@@ -264,7 +269,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       current = null
       pb.authStore.clear()
       try {
-        await fetch('/__c11n/auth/logout', { method: 'POST', credentials: 'same-origin' })
+        await fetch(`${identityBase}/auth/logout`, { method: 'POST', credentials: 'same-origin' })
       } finally {
         // Leave even if clearing failed: staying on a page the gate will
         // reject on the next request is worse than one extra sign-in.

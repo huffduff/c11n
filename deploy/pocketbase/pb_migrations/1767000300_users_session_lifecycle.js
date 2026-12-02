@@ -9,10 +9,14 @@
 // because the role must survive a revoke: re-inviting restores the same
 // account, and the audit trail still says who they were.
 //
-// `sessionIssuedAt` is the last time a full-lifetime token was issued (claim
-// or renewal). Renewal is server-decided from this value, which makes
-// "older than a day" testable without waiting a day: an e2e spec PATCHes the
-// timestamp into the past as a superuser and the next page load renews.
+// `sessionIssuedAt` is retained but no longer written: renewal is decided per
+// session from the presented token's own exp (round-1 review), so two devices
+// on one account do not share a clock. The column stays for the rule floor and
+// the migration history rather than being dropped in the same task.
+//
+// ROLLBACK: dropping `disabled` makes every account claimable again on the next
+// `up` (the backfill sets false); tokenKeys stay rotated, so old sessions stay
+// dead. Re-invite is the intended undo; do not roll this back on a live site.
 //
 // Both are hooks-and-superusers only, like the rest of the identity columns:
 // `users.updateRule` (migration 1764001100's floor) already refuses `role`,

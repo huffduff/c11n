@@ -5,7 +5,6 @@ import {
   createUserWithRole,
   inviteAs,
   membersAs,
-  patchUser,
   readCreds,
   renewSession,
   revokeAs,
@@ -198,6 +197,34 @@ test.describe('6.9 revoke', () => {
     expect((await membersAs(request, clientActor.token)).status).toBe(403)
     expect((await membersAs(request, null)).status).toBe(401)
   })
+
+  test("an owner cannot be demoted through the invite route (the revoke back door)", async ({
+    request,
+  }) => {
+    const owner = await createUserWithRole('owner')
+    const otherOwner = await createUserWithRole('owner')
+    const team = await createUserWithRole('team')
+
+    // owner -> owner as client: the old route accepted this, which made the
+    // "owners are not revocable" cell reachable in two steps.
+    const demote = await inviteAs(request, owner.token, otherOwner.email, 'client')
+    expect(demote.status, demote.text).toBe(403)
+    expect((await userByEmail(otherOwner.email))?.role).toBe('owner')
+
+    // ...so the revoke that would have followed is still refused.
+    expect((await revokeAs(request, owner.token, otherOwner.id)).status).toBe(403)
+
+    // team cannot touch an owner either, via invite or revoke.
+    expect((await inviteAs(request, team.token, otherOwner.email, 'client')).status).toBe(403)
+    expect((await revokeAs(request, team.token, otherOwner.id)).status).toBe(403)
+
+    // A superuser keeps the break-glass path: demotion is allowed, and only
+    // then does a revoke work.
+    const suDemote = await inviteAs(request, null, otherOwner.email, 'client')
+    expect(suDemote.status, suDemote.text).toBe(200)
+    expect((await userByEmail(otherOwner.email))?.role).toBe('client')
+    expect((await revokeAs(request, owner.token, otherOwner.id)).status).toBe(200)
+  })
 })
 
 test.describe('6.9 renewal', () => {
@@ -208,10 +235,8 @@ test.describe('6.9 renewal', () => {
   }) => {
     const user = await createUser(undefined, 'Renew Browser', 'client')
     // A deliberately short-lived token, as if this session were nearly over.
+    // Renewal is decided per token (exp - TTL), so 90 s is "old enough".
     const short = await userToken(user.email, 90)
-    await patchUser(user.id, {
-      sessionIssuedAt: new Date(Date.now() - 25 * 3600_000).toISOString(),
-    })
 
     const context = await browser.newContext()
     await context.addCookies([
@@ -262,16 +287,11 @@ test.describe('6.9 renewal', () => {
     expect(fresh.json?.renewed).toBe(false)
     expect(fresh.setCookie).toBeUndefined()
 
-    // Fake an old issue time (the row is the server's clock, so this is the
-    // only way to test a day-old session in a 30-second suite).
-    await patchUser(user.id, {
-      sessionIssuedAt: new Date(Date.now() - 25 * 3600_000).toISOString(),
-    })
-    // PB static tokens embed `exp` in whole seconds: minted in the same second
-    // as the claim, the "fresh" token would be byte-identical. Cross a second
-    // so the assertion below is about the renewal, not the clock.
-    await new Promise((resolve) => setTimeout(resolve, 1100))
-    const renewed = await renewSession(request, token)
+    // A token whose own lifetime is under a day is stale by construction
+    // (exp - TTL is its issue time), which is how this suite fakes a day-old
+    // session without waiting a day.
+    const old = await userToken(user.email, 90)
+    const renewed = await renewSession(request, old)
     expect(renewed.status, renewed.body).toBe(200)
     expect(renewed.json?.renewed).toBe(true)
     const cookie = renewed.setCookie ?? ''
@@ -281,20 +301,37 @@ test.describe('6.9 renewal', () => {
     expect(cookie.toLowerCase()).toContain(`max-age=${YEAR}`)
     // The old token is still live (static tokens cannot be shortened); the new
     // one is a different token with the full lifetime.
-    expect(sessionToken(cookie)).not.toBe(token)
+    expect(sessionToken(cookie)).not.toBe(old)
 
     // CSRF guard: the renewal is a state-changing POST.
-    await patchUser(user.id, {
-      sessionIssuedAt: new Date(Date.now() - 25 * 3600_000).toISOString(),
-    })
-    expect((await renewSession(request, token, { origin: 'https://evil.test' })).status).toBe(403)
-    expect((await renewSession(request, token, { contentType: 'text/plain' })).status).toBe(415)
+    expect((await renewSession(request, old, { origin: 'https://evil.test' })).status).toBe(403)
+    expect((await renewSession(request, old, { contentType: 'text/plain' })).status).toBe(415)
 
     // Revoked: the tokenKey rotation makes the token fail validation, so the
     // renewal is never even considered (no Set-Cookie on a 401).
     expect((await revokeAs(request, owner.token, user.id)).status).toBe(200)
-    const revoked = await renewSession(request, token)
+    const revoked = await renewSession(request, old)
     expect(revoked.status).toBe(401)
     expect(revoked.setCookie).toBeUndefined()
+  })
+
+  test('two sessions on one account renew independently (no shared clock)', async ({
+    request,
+  }) => {
+    const user = await createUser(undefined, 'Two Device Client', 'client')
+    // Two stale sessions for the same user: a phone and a laptop.
+    const phone = await userToken(user.email, 90)
+    const laptop = await userToken(user.email, 90)
+
+    const first = await renewSession(request, phone)
+    expect(first.status, first.body).toBe(200)
+    expect(first.json?.renewed).toBe(true)
+
+    // The phone renewing must not make the laptop look fresh: the decision is
+    // per presented token, not a row-level `sessionIssuedAt`.
+    const second = await renewSession(request, laptop)
+    expect(second.status, second.body).toBe(200)
+    expect(second.json?.renewed).toBe(true)
+    expect(second.setCookie).toBeTruthy()
   })
 })

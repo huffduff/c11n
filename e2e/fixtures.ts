@@ -779,7 +779,7 @@ export async function revokeAs(
   return { status: res.status(), text: await res.text() }
 }
 
-/** PATCH a user as superuser (fixtures fake `sessionIssuedAt` with this). */
+/** PATCH a user as superuser (role/state changes in specs that need them). */
 export async function patchUser(id: string, data: Record<string, unknown>): Promise<void> {
   const creds = readCreds()
   const res = await (await ctx()).patch(`${creds.pbUrl}/api/collections/users/records/${id}`, {

@@ -9,17 +9,20 @@
 // scratch port, plain HTTP, no browser, exit 1 on a regression.
 //
 // What it proves, in order:
-//   1. the schema BEFORE the identity pair accepts data (users, comments,
-//      replies), then both migrations apply on top of that DB;
+//   1. the schema BEFORE the migrations under test accepts data (users,
+//      comments, replies), then all four apply on top of that DB;
 //   2. after `up`: `users.role` is a required select with the four ADR 0008
 //      values, pre-existing users are backfilled to `team`, `invites` exists
-//      with all five API rules null, `users.updateRule` carries the C1 floor and
-//      `users.createRule` is still null;
-//   3. `down 2` removes `invites`, the `role` field and the rule floor — with a
-//      row in `invites` — and LEAVES THE DATA ALONE (user, comment and reply
-//      rows survive);
-//   4. `up` again reapplies cleanly (the backfill is idempotent) and the floor
-//      is back.
+//      with all five API rules null, `users.updateRule` carries the C1 floor,
+//      `users.createRule` is still null, and `comments`/`replies` gained their
+//      `editedAt` date while the comments rule refuses it on the non-author
+//      branch;
+//   3. `down 4` removes `invites`, the `role` field, the rule floor and both
+//      `editedAt` pieces — with a row in `invites` — and LEAVES THE DATA ALONE
+//      (user, comment and reply rows survive; the comments rule keeps its
+//      1766000100 clauses and loses only the editedAt clause);
+//   4. `up` again reapplies cleanly (the backfill is idempotent) and every
+//      piece is back.
 //
 // Usage: node scripts/check-migrations.mjs [--keep] [--port 28197]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -45,7 +48,13 @@ const BASE = `http://127.0.0.1:${PORT}`
 // applied in this order, and `down` has to revert exactly them.
 const MIGRATION = '1764001000_roles_and_invites.js'
 const FLOOR_MIGRATION = '1764001100_users_update_rule_floor.js'
+const EDITED_AT_MIGRATION = '1767000000_edited_at.js'
+const EDITED_AT_RULE_MIGRATION = '1767000200_comments_edited_at_rule.js'
 const IDENTITY_MIGRATIONS = [MIGRATION, FLOOR_MIGRATION]
+// 6.6's pair rides the same batch: the editedAt column and its update-rule
+// clause must also revert and re-apply on a DB that already has rows.
+const EDIT_MIGRATIONS = [EDITED_AT_MIGRATION, EDITED_AT_RULE_MIGRATION]
+const UNDER_TEST = [...IDENTITY_MIGRATIONS, ...EDIT_MIGRATIONS]
 const ROLES = ['owner', 'team', 'client', 'agent']
 
 const ADMIN = { email: 'migrations-admin@c11n.test', password: 'migrations-password' }
@@ -171,13 +180,14 @@ async function main() {
 
   const sourceDir = path.join(repoRoot, 'deploy', 'pocketbase', 'pb_migrations')
   const all = fs.readdirSync(sourceDir).filter((f) => f.endsWith('.js'))
-  for (const migration of IDENTITY_MIGRATIONS) {
+  for (const migration of UNDER_TEST) {
     if (!all.includes(migration)) throw new Error(`${migration} is missing from deploy/pocketbase/pb_migrations`)
   }
-  // "pre" is every migration EXCEPT the identity pair, so the DB really starts
-  // without `users.role`, without `invites` and without the users rule floor.
+  // "pre" is every migration EXCEPT the ones under test, so the DB really
+  // starts without `users.role`, without `invites`, without the users rule
+  // floor and without `editedAt`.
   for (const file of all) {
-    if (IDENTITY_MIGRATIONS.includes(file)) continue
+    if (UNDER_TEST.includes(file)) continue
     fs.copyFileSync(path.join(sourceDir, file), path.join(preDir, file))
   }
   fs.cpSync(sourceDir, fullDir, { recursive: true })
@@ -245,6 +255,26 @@ async function main() {
   const hashIndexes = (invitesCol.json?.indexes ?? []).join(' ')
   check(/UNIQUE INDEX idx_invites_token_hash ON invites \(tokenHash\)/.test(hashIndexes), 'invites.tokenHash has a unique index')
 
+  // 6.6's pair: the editedAt column on both collections and the comments rule
+  // clause that keeps a non-author from writing it.
+  const commentsCol = await api('GET', '/api/collections/comments', { token: su })
+  const editedAtField = (commentsCol.json?.fields ?? []).find((f) => f.name === 'editedAt')
+  check(!!editedAtField, 'comments.editedAt exists after up')
+  check(editedAtField?.type === 'date', `comments.editedAt is a date (got ${editedAtField?.type})`)
+  const repliesCol = await api('GET', '/api/collections/replies', { token: su })
+  check(
+    (repliesCol.json?.fields ?? []).some((f) => f.name === 'editedAt'),
+    'replies.editedAt exists after up',
+  )
+  const commentsRule = String(commentsCol.json?.updateRule ?? '')
+  check(
+    commentsRule.includes('@request.body.editedAt:isset = false'),
+    'comments.updateRule refuses editedAt for a non-author after up',
+  )
+  // The pre-existing row predates the field; adding it must not lose the row.
+  const legacyComment = await api('GET', `/api/collections/comments/records/${comment.id}`, { token: su })
+  check(legacyComment.status === 200, `the pre-existing comment survives the editedAt up (got ${legacyComment.status})`)
+
   // C1's rule floor rides on the same batch: `users` must not let an account
   // PATCH its own role/email/verified, and public signup must stay closed.
   const usersRule = String(usersCol.json?.updateRule ?? '')
@@ -288,10 +318,11 @@ async function main() {
   await stop()
 
   // ---- 3. down: gone, and the data is not --------------------------------
-  // Two migrations now: the schema (role + invites) and the users rule floor.
-  // `down N` reverts the last N applied, which is exactly this pair.
-  console.log(`\nmigrate down ${IDENTITY_MIGRATIONS.length}`)
-  await run(pb, ['migrate', 'down', String(IDENTITY_MIGRATIONS.length), ...fullDirs], { input: 'y\n' })
+  // Four migrations: the identity pair (role + invites, users rule floor) and
+  // 6.6's editedAt pair (column + comments rule clause). `down N` reverts the
+  // last N applied, newest first, which is exactly this batch.
+  console.log(`\nmigrate down ${UNDER_TEST.length}`)
+  await run(pb, ['migrate', 'down', String(UNDER_TEST.length), ...fullDirs], { input: 'y\n' })
   // Serve against the PRE-identity migrations dir. `pocketbase serve` applies
   // every pending migration at startup regardless of --automigrate (that flag
   // only controls admin-UI schema snapshotting), so pointing it at fullDir here
@@ -305,6 +336,26 @@ async function main() {
   check(invitesAfter.status === 404, `invites is gone after down (got ${invitesAfter.status})`)
   const usersAfter = await api('GET', '/api/collections/users', { token: su })
   check(!(usersAfter.json?.fields ?? []).some((f) => f.name === 'role'), 'users.role is gone after down')
+
+  // 6.6's pair is gone too: the date fields dropped, and the comments rule
+  // lost only the editedAt clause it added (not the 1766000100 clauses).
+  const commentsAfter = await api('GET', '/api/collections/comments', { token: su })
+  check(
+    !(commentsAfter.json?.fields ?? []).some((f) => f.name === 'editedAt'),
+    'comments.editedAt is gone after down',
+  )
+  const repliesAfter = await api('GET', '/api/collections/replies', { token: su })
+  check(
+    !(repliesAfter.json?.fields ?? []).some((f) => f.name === 'editedAt'),
+    'replies.editedAt is gone after down',
+  )
+  const commentsRuleAfter = String(commentsAfter.json?.updateRule ?? '')
+  check(!commentsRuleAfter.includes('editedAt'), 'the comments rule no longer mentions editedAt after down')
+  check(
+    commentsRuleAfter.includes('@request.body.seq:isset = false') &&
+      commentsRuleAfter.includes('@request.body.anchorMeta:isset = false'),
+    `the rest of the 1766000100 comments rule survived the down (got ${JSON.stringify(commentsRuleAfter)})`,
+  )
   // The floor is gone too: back to PocketBase's default, and signup still closed
   // (1764000000 is not part of this batch).
   check(
@@ -338,6 +389,22 @@ async function main() {
     reUsersRule.includes('@request.body.role:isset = false'),
     `the users rule floor is back after re-up (got ${JSON.stringify(reUsersRule)})`,
   )
+
+  // 6.6's pair is back too.
+  const reComments = await api('GET', '/api/collections/comments', { token: su })
+  check(
+    (reComments.json?.fields ?? []).some((f) => f.name === 'editedAt'),
+    'comments.editedAt is back after re-up',
+  )
+  const reReplies = await api('GET', '/api/collections/replies', { token: su })
+  check(
+    (reReplies.json?.fields ?? []).some((f) => f.name === 'editedAt'),
+    'replies.editedAt is back after re-up',
+  )
+  check(
+    String(reComments.json?.updateRule ?? '').includes('@request.body.editedAt:isset = false'),
+    'the comments editedAt clause is back after re-up',
+  )
 }
 
 try {
@@ -356,4 +423,4 @@ if (failures.length > 0) {
 }
 
 if (!keep) fs.rmSync(SCRATCH, { recursive: true, force: true })
-console.log(`\n${MIGRATION} applies, reverts and re-applies on a DB with data`)
+console.log('the identity and editedAt migrations apply, revert and re-apply on a DB with data')

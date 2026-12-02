@@ -47,6 +47,7 @@
  */
 import { createHighlightBox, overlayRoot } from './highlight'
 import { acquirePointerSession, clearPointerSession } from './global-input'
+import { isImeComposing } from './keys'
 
 const HOST_ID = 'c11n-root'
 
@@ -133,7 +134,7 @@ export function isTypingTarget(el: Element | null): boolean {
  * overlay's own) are crossed correctly by focusedElement().
  */
 export function isCommentShortcut(e: KeyboardEvent, doc: Document = document): boolean {
-  if (e.isComposing || e.keyCode === 229) return false // IME composition in progress
+  if (isImeComposing(e)) return false // IME composition in progress
   if (e.key.toLowerCase() !== 'c') return false
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false
   return !isTypingTarget(focusedElement(doc))

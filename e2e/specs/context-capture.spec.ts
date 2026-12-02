@@ -66,6 +66,34 @@ test('a comment stores viewport, DPR and UA, and the popover shows a context lin
   await context.close()
 })
 
+test('anchorMeta of ~3 KB is accepted at create (the cap is bytes, not stringified chars)', async ({
+  request,
+}) => {
+  const user = await createUser(undefined, 'Context Keeper')
+  const cookie = await sessionCookie(user.email, 'client')
+  const project = await defaultProjectId()
+
+  const res = await request.post('/__c11n/pb/api/collections/comments/records', {
+    headers: { cookie },
+    data: {
+      project,
+      path: '/',
+      selector: 'h1',
+      body: 'three KB meta',
+      author: user.id,
+      anchorMeta: {
+        tag: 'h1',
+        text: 'x'.repeat(3000),
+        rect: { x: 0, y: 0, width: 1, height: 1 },
+      },
+    },
+  })
+  expect(res.status(), await res.text()).toBe(200)
+  const stored = (await listComments()).find((c) => c.body === 'three KB meta')
+  expect(stored).toBeTruthy()
+  expect((stored!.anchorMeta as { text?: string }).text?.length).toBe(3000)
+})
+
 test('anchorMeta larger than 4 KB is rejected at create', async ({ request }) => {
   const user = await createUser(undefined, 'Context Abuser')
   const cookie = await sessionCookie(user.email, 'client')

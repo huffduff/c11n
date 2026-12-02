@@ -15,14 +15,16 @@
 // What it proves:
 //   1. `comments.anchorMeta` has NOT been shrunk (maxSize stays 50000); the
 //      4 KB rule is not a schema constraint;
-//   2. a client create with >4 KB of anchorMeta is rejected 400 with a clear
-//      message (the create hook is the cap);
-//   3. a superuser can still seed such a row (the repair/import path);
+//   2. the create hook measures UTF-8 BYTES: 3072 and exactly 4096 are
+//      accepted, 4097 is rejected and the message reports 4097, and ~6 KB of
+//      multibyte (1500 emoji = 6000 UTF-8 bytes, 3000 JS units) is rejected;
+//   3. a superuser can still seed a 10 KB row (the repair/import path);
 //   4. its author can resolve it through the API with the hooks active (200),
 //      and the oversized anchorMeta is untouched.
 //
-// MUTATION: re-add a migration that sets anchorMeta.maxSize = 4096 — check (1)
-// fails, and (3) fails too (the seed is rejected by the field).
+// MUTATION: measure `JSON.stringify(e.record.get(...)).length` instead (the
+// old code counts ['{', '"', ...] at ~4 chars per byte) — check (2) fails on
+// the 3072-byte positive case.
 //
 // Usage: node scripts/check-anchor-meta.mjs [--keep] [--port 28196]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -201,16 +203,45 @@ async function main() {
 
   const bigMeta = { tag: 'h1', text: 'x'.repeat(10_000), rect: { x: 0, y: 0, width: 1, height: 1 } }
 
-  // 2. The cap exists, at create, for a normal caller.
-  const tooBig = await api('POST', '/api/collections/comments/records', {
-    token: authorToken,
-    data: { project, path: '/', selector: 'h1', body: 'stuffed meta', author: author.id, anchorMeta: bigMeta },
-  })
-  check(tooBig.status === 400, `client create with >4 KB anchorMeta -> ${tooBig.status} (expected 400) ${tooBig.text}`)
+  // anchorMeta whose serialised JSON is exactly `bytes` UTF-8 bytes. The hook
+  // measures the bytes PocketBase hands it (the stored JSON), ASCII == bytes.
+  function metaOfBytes(bytes) {
+    const base = { tag: 'h1', text: '', rect: { x: 0, y: 0, width: 1, height: 1 } }
+    const overhead = Buffer.byteLength(JSON.stringify(base))
+    return { ...base, text: 'x'.repeat(bytes - overhead) }
+  }
+
+  async function createWith(anchorMeta, body) {
+    return api('POST', '/api/collections/comments/records', {
+      token: authorToken,
+      data: { project, path: '/', selector: 'h1', body, author: author.id, anchorMeta },
+    })
+  }
+
+  // 2. The cap: 4 KB of JSON, not 4 KB of "characters JSON.stringify saw".
+  const ok3k = await createWith(metaOfBytes(3072), 'three KB meta')
+  check(ok3k.status === 200, `client create with 3072-byte anchorMeta -> ${ok3k.status} (expected 200) ${ok3k.text.slice(0, 200)}`)
+  const exact = await createWith(metaOfBytes(4096), 'exactly four KB meta')
+  check(exact.status === 200, `client create with exactly 4096-byte anchorMeta -> ${exact.status} (expected 200) ${exact.text.slice(0, 200)}`)
+  const over = await createWith(metaOfBytes(4097), 'one byte over meta')
+  check(over.status === 400, `client create with 4097-byte anchorMeta -> ${over.status} (expected 400) ${over.text.slice(0, 200)}`)
   check(
-    String(tooBig.json?.message ?? '').toLowerCase().includes('anchormeta'),
-    `the rejection names anchorMeta (got ${JSON.stringify(tooBig.json?.message)})`,
+    String(over.json?.message ?? '').includes('4097'),
+    `the rejection reports the measured byte size 4097 (got ${JSON.stringify(over.json?.message)})`,
   )
+  check(
+    String(over.json?.message ?? '').toLowerCase().includes('anchormeta'),
+    `the rejection names anchorMeta (got ${JSON.stringify(over.json?.message)})`,
+  )
+
+  // 2b. Multibyte: 1500 emoji are 6000 UTF-8 bytes of text (~6064 with the
+  //     envelope) but only 3000 JS string units on the wire — the old
+  //     char-count check let this through.
+  const emoji = await createWith(
+    { tag: 'h1', text: '\u{1F600}'.repeat(1500), rect: { x: 0, y: 0, width: 1, height: 1 } },
+    'multibyte meta',
+  )
+  check(emoji.status === 400, `client create with ~6 KB of emoji anchorMeta -> ${emoji.status} (expected 400) ${emoji.text.slice(0, 200)}`)
 
   // 3. An "old" row: the superuser path bypasses the create hook.
   const legacy = await api('POST', '/api/collections/comments/records', {

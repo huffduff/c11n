@@ -184,6 +184,102 @@ describe('ThreadPopover.vue', () => {
     expect(store.activeCommentId).toBeNull()
   })
 
+  // ---- Enter-to-save: IME and double-submit (6.6) -------------------------
+
+  function dispatchEnter(el: Element, init: { isComposing?: boolean; keyCode?: number } = {}) {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'isComposing', { value: init.isComposing ?? false })
+    Object.defineProperty(event, 'keyCode', { value: init.keyCode ?? 13 })
+    el.dispatchEvent(event)
+    return event
+  }
+
+  async function openCommentEditor(popover: VueWrapper) {
+    await popover.find('.c11n-popover-edit').trigger('click')
+    return popover.find('.c11n-comment-edit-text')
+  }
+
+  it('saves a comment edit on a plain Enter', async () => {
+    const { mock, wrapper } = await mountPopover(rec(), {
+      editComment: vi.fn().mockResolvedValue(rec({ body: 'edited body' })),
+    })
+    const textarea = await openCommentEditor(wrapper)
+    await textarea.setValue('edited body')
+
+    dispatchEnter(textarea.element)
+    await flush(wrapper)
+
+    expect(mock.editComment).toHaveBeenCalledTimes(1)
+    expect(mock.editComment).toHaveBeenCalledWith('c1', 'edited body')
+  })
+
+  it('does not save while an IME is composing (event.isComposing)', async () => {
+    const { mock, wrapper } = await mountPopover(rec(), {
+      editComment: vi.fn().mockResolvedValue(rec()),
+    })
+    const textarea = await openCommentEditor(wrapper)
+    await textarea.setValue('composition draft')
+
+    // Enter that confirms an IME candidate list: must stay in the textarea.
+    const event = dispatchEnter(textarea.element, { isComposing: true })
+    await flush(wrapper)
+
+    expect(event.defaultPrevented).toBe(false)
+    expect(mock.editComment).not.toHaveBeenCalled()
+    expect(wrapper.find('.c11n-comment-edit-text').exists()).toBe(true)
+  })
+
+  it('does not save on the legacy IME keyCode 229', async () => {
+    const { mock, wrapper } = await mountPopover(rec(), {
+      editComment: vi.fn().mockResolvedValue(rec()),
+    })
+    const textarea = await openCommentEditor(wrapper)
+    await textarea.setValue('composition draft')
+
+    dispatchEnter(textarea.element, { keyCode: 229 })
+    await flush(wrapper)
+
+    expect(mock.editComment).not.toHaveBeenCalled()
+    expect(wrapper.find('.c11n-comment-edit-text').exists()).toBe(true)
+  })
+
+  it('saves once when Enter is pressed again while the save is in flight', async () => {
+    let resolveEdit!: (r: CommentRec) => void
+    const editComment = vi
+      .fn()
+      .mockImplementation(() => new Promise<CommentRec>((resolve) => (resolveEdit = resolve)))
+    const { mock, wrapper } = await mountPopover(rec(), { editComment })
+    const textarea = await openCommentEditor(wrapper)
+    await textarea.setValue('once only')
+
+    dispatchEnter(textarea.element)
+    await flush(wrapper)
+    dispatchEnter(textarea.element)
+    dispatchEnter(textarea.element)
+    await flush(wrapper)
+
+    expect(mock.editComment).toHaveBeenCalledTimes(1)
+    resolveEdit(rec({ body: 'once only' }))
+    await flush(wrapper)
+  })
+
+  it('does not submit a reply edit on an IME Enter', async () => {
+    const { mock, wrapper } = await mountPopover(rec(), {
+      listReplies: vi.fn().mockResolvedValue([reply({ author: 'u1', authorName: 'Tom' })]),
+      editReply: vi.fn().mockResolvedValue(reply({ body: 'edited reply' })),
+    })
+    await wrapper.find('.c11n-reply-edit').trigger('click')
+    const textarea = wrapper.find('.c11n-reply-edit-text')
+    await textarea.setValue('reply draft')
+
+    dispatchEnter(textarea.element, { isComposing: true })
+    dispatchEnter(textarea.element, { keyCode: 229 })
+    await flush(wrapper)
+
+    expect(mock.editReply).not.toHaveBeenCalled()
+    expect(wrapper.find('.c11n-reply-edit-text').exists()).toBe(true)
+  })
+
   it('positions against the anchored element via computePosition (fixed strategy)', async () => {
     await mountPopover()
 

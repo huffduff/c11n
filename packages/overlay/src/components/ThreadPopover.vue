@@ -13,6 +13,7 @@ import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
 import { canDelete, canResolve } from '../lib/permissions'
+import { isImeComposing } from '../lib/keys'
 import { resolveAnchor } from '../lib/anchor'
 import { formatAnchorContext } from '../lib/context'
 import type { AnchorMeta } from '../lib/anchor'
@@ -35,6 +36,13 @@ const replyDraft = ref('')
 /** Two-step delete: the first click arms, the second confirms. */
 const confirmingCommentDelete = ref(false)
 const confirmingReplyDeleteId = ref<string | null>(null)
+/**
+ * Local in-flight flags. The store's `loading` already flips synchronously, but
+ * these keep Enter-to-save honest on its own: a held/duplicated Enter must not
+ * issue a second PATCH while the first is unanswered.
+ */
+const savingCommentEdit = ref(false)
+const savingReplyEdit = ref(false)
 
 const comment = computed<CommentRec | null>(
   () => store.items.find((c) => c.id === store.activeCommentId) ?? null,
@@ -159,8 +167,27 @@ async function saveCommentEdit() {
   const c = comment.value
   const body = commentDraft.value.trim()
   if (!c || !body) return
-  await store.editComment(c.id, body)
-  if (!store.error) cancelCommentEdit()
+  // In flight (double Enter, or another op): one PATCH per edit.
+  if (savingCommentEdit.value || store.loading) return
+  savingCommentEdit.value = true
+  try {
+    await store.editComment(c.id, body)
+    if (!store.error) cancelCommentEdit()
+  } finally {
+    savingCommentEdit.value = false
+  }
+}
+
+/**
+ * Enter-to-save for the comment editor. `event.isComposing` / keyCode 229 means
+ * the Enter is confirming an IME candidate list, not submitting — return
+ * BEFORE preventDefault so the IME keeps its key. The inline `@keydown.enter`
+ * modifier would preventDefault first, hence this handler.
+ */
+function onCommentEditEnter(event: KeyboardEvent) {
+  if (isImeComposing(event)) return
+  event.preventDefault()
+  void saveCommentEdit()
 }
 
 function armCommentDelete() {
@@ -196,8 +223,21 @@ async function saveReplyEdit(commentId: string) {
   const id = editingReplyId.value
   const body = replyDraft.value.trim()
   if (!id || !body) return
-  await store.editReply(commentId, id, body)
-  if (!store.error) cancelReplyEdit()
+  if (savingReplyEdit.value || store.loading) return
+  savingReplyEdit.value = true
+  try {
+    await store.editReply(commentId, id, body)
+    if (!store.error) cancelReplyEdit()
+  } finally {
+    savingReplyEdit.value = false
+  }
+}
+
+/** Enter-to-save for a reply editor: same IME and double-submit rules as above. */
+function onReplyEditEnter(event: KeyboardEvent, commentId: string) {
+  if (isImeComposing(event)) return
+  event.preventDefault()
+  void saveReplyEdit(commentId)
 }
 
 function armReplyDelete(id: string) {
@@ -243,9 +283,9 @@ function cancelReplyDelete() {
         class="c11n-edit-textarea c11n-comment-edit-text"
         aria-label="Edit comment"
         rows="3"
-        :disabled="store.loading"
+        :disabled="store.loading || savingCommentEdit"
         @keydown.esc="cancelCommentEdit"
-        @keydown.enter.exact.prevent="saveCommentEdit"
+        @keydown.enter.exact="onCommentEditEnter"
       />
       <div class="c11n-edit-actions">
         <button
@@ -278,9 +318,9 @@ function cancelReplyDelete() {
             class="c11n-edit-textarea c11n-reply-edit-text"
             aria-label="Edit reply"
             rows="2"
-            :disabled="store.loading"
+            :disabled="store.loading || savingReplyEdit"
             @keydown.esc="cancelReplyEdit"
-            @keydown.enter.exact.prevent="saveReplyEdit(comment.id)"
+            @keydown.enter.exact="onReplyEditEnter($event, comment.id)"
           />
           <div class="c11n-edit-actions">
             <button

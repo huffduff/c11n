@@ -14,6 +14,10 @@
 // client value instead of rejecting the request. The create rule is likewise
 // untouched — the hook forces the field empty on create.
 //
+// This rule is a floor, not the guard: a deployment that ships migrations but
+// NOT pb_hooks has no editedAt create guard and no 4 KB anchorMeta cap — rules
+// alone cannot enforce either.
+//
 // New migration rather than an edit of 1766000100: applied migrations are
 // append-only here, so a deployed database has their history.
 migrate((app) => {
@@ -33,19 +37,17 @@ migrate((app) => {
     "))";
   app.save(comments);
 }, (app) => {
-  // Back to the 1766000100 shape.
+  // Remove only the clause this migration added, rather than restoring a
+  // hard-coded copy of the 1766000100 rule: if a later migration extends the
+  // same rule, a literal restore would silently drop that change, while a
+  // string replace keeps whatever else is there. The clause appears exactly
+  // once (inside the non-author branch; the author branch never had it).
+  // Worst case it is absent (a later migration removed it too) and the
+  // replace is a no-op.
   const comments = app.findCollectionByNameOrId("comments");
-  comments.updateRule =
-    '@request.auth.id != "" && @request.auth.role != "" && (' +
-    '(author = @request.auth.id && (@request.auth.role != "agent" || @request.body.resolved:isset = false))' +
-    ' || ((@request.auth.role = "owner" || @request.auth.role = "team")' +
-    " && @request.body.body:isset = false" +
-    " && @request.body.selector:isset = false" +
-    " && @request.body.anchorMeta:isset = false" +
-    " && @request.body.path:isset = false" +
-    " && @request.body.author:isset = false" +
-    " && @request.body.project:isset = false" +
-    " && @request.body.seq:isset = false" +
-    "))";
+  comments.updateRule = String(comments.updateRule ?? "").replace(
+    " && @request.body.editedAt:isset = false",
+    ""
+  );
   app.save(comments);
 });

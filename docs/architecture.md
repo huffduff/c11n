@@ -94,7 +94,10 @@ validates the whole record on every save, so shrinking the field would make
 any pre-existing row with a larger anchorMeta permanently un-updatable through
 the API — even for a superuser. The field is immutable after create, so an
 update never needs to re-check its size (scripts/check-anchor-meta.mjs seeds
-such a legacy row and resolves it).
+such a legacy row and resolves it). Both this cap and the `editedAt` create
+guard live only in the hooks: a deployment that ships the migrations but not
+`pb_hooks/` accepts an oversized anchorMeta and a client-claimed `editedAt` —
+the rule strings cannot enforce either.
 
 **Swap escape hatch:** the overlay talks to the backend exclusively through
 the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing

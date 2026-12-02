@@ -65,7 +65,9 @@ window.addEventListener('beforeunload', onBeforeUnload)
 // (and only when) it returns true, leaving every other keydown untouched.
 // `isCommentShortcut` decides what counts as typing (inputs in either tree,
 // modifiers, IME composition). `Esc` is deliberately not gated on focus so it
-// still leaves comment mode from the composer's textarea.
+// still works from the composer's textarea: with the composer open it is the
+// composer's Cancel (discard the draft, stay in comment mode); with no draft
+// it leaves comment mode.
 //
 // Residual: an app window-capture keydown listener registered BEFORE the
 // overlay script still sees the key first (ADR 0004), as does one registered
@@ -74,7 +76,8 @@ function handleKeydown(e: KeyboardEvent): boolean {
   if (!session.isAuthed) return false
   if (e.key === 'Escape') {
     if (comments.mode !== 'pick') return false
-    comments.exitPickMode()
+    if (comments.pendingAnchor) comments.cancelCompose()
+    else comments.exitPickMode()
     return true
   }
   if (comments.mode === 'pick') return false // already in comment mode

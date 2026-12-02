@@ -40,6 +40,43 @@ async function clickPoint(page: Page, selector: string): Promise<void> {
   await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
 }
 
+/** window's registered listeners, with their passive flag (CDP). */
+async function windowListeners(page: Page): Promise<Array<{ type: string; passive: boolean }>> {
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Runtime.enable')
+    const evaluated = (await cdp.send('Runtime.evaluate', { expression: 'window' })) as {
+      result: { objectId?: string }
+    }
+    const got = (await cdp.send('DOMDebugger.getEventListeners', {
+      objectId: evaluated.result.objectId!,
+    })) as { listeners: Array<{ type: string; passive: boolean }> }
+    return got.listeners.map((l) => ({ type: l.type, passive: l.passive }))
+  } finally {
+    await cdp.detach()
+  }
+}
+
+/** A real multi-finger gesture over CDP, as the input pipeline sees it. */
+async function touchGesture(
+  page: Page,
+  steps: Array<{ type: 'touchStart' | 'touchMove' | 'touchEnd'; points: Array<{ x: number; y: number; id: number }> }>,
+  pauseMs = 30,
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    for (const step of steps) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: step.type,
+        touchPoints: step.points.map((p) => ({ x: p.x, y: p.y, id: p.id })),
+      })
+      await page.waitForTimeout(pauseMs)
+    }
+  } finally {
+    await cdp.detach()
+  }
+}
+
 test.describe('6.3 browse vs comment mode', () => {
   test('browse is the default: a link click navigates and no capture layer exists', async ({ page }) => {
     await signedIn(page)
@@ -153,11 +190,17 @@ test.describe('6.3 browse vs comment mode', () => {
 
     // Install the counters AFTER the overlay (page load), i.e. exactly the
     // listeners the overlay must precede. Both phases, window and document,
-    // plus the link itself.
+    // plus the link itself. Wheel is counted separately: the non-passive wheel
+    // listener is installed when comment mode starts (browse mode keeps the
+    // compositor scroll fast path), so it is registered LATER than a
+    // window-capture wheel listener the app added at page load — the same
+    // residual class as an app window-capture listener registered before the
+    // overlay. Every other phase still sees nothing (asserted below).
     await page.evaluate(() => {
-      const w = window as unknown as { __appEvents: string[] }
+      const w = window as unknown as { __appEvents: string[]; __wheelEvents: string[] }
       w.__appEvents = []
-      const types = ['click', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu', 'wheel']
+      w.__wheelEvents = []
+      const types = ['click', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu']
       const add = (label: string, target: EventTarget, capture: boolean) => {
         for (const type of types) {
           target.addEventListener(
@@ -173,6 +216,17 @@ test.describe('6.3 browse vs comment mode', () => {
       add('document', document, false)
       const link = [...document.querySelectorAll('a')].find((a) => a.textContent?.trim() === 'Pricing')!
       for (const type of types) link.addEventListener(type, () => w.__appEvents.push(`link:${type}`))
+      const wheelAdd = (label: string, target: EventTarget, capture: boolean) =>
+        target.addEventListener(
+          'wheel',
+          () => w.__wheelEvents.push(`${label}:${capture ? 'capture' : 'bubble'}`),
+          capture,
+        )
+      wheelAdd('window', window, true)
+      wheelAdd('window', window, false)
+      wheelAdd('document', document, true)
+      wheelAdd('document', document, false)
+      link.addEventListener('wheel', () => w.__wheelEvents.push('link'))
     })
 
     await page.keyboard.press('c')
@@ -185,7 +239,14 @@ test.describe('6.3 browse vs comment mode', () => {
 
     expect(
       await page.evaluate(() => (window as unknown as { __appEvents: string[] }).__appEvents),
-      'no app listener in either phase saw a comment-mode event',
+      'no app listener in either phase saw a comment-mode pointer/click event',
+    ).toEqual([])
+    const wheelEvents = await page.evaluate(
+      () => (window as unknown as { __wheelEvents: string[] }).__wheelEvents,
+    )
+    expect(
+      wheelEvents.filter((e) => e !== 'window:capture'),
+      'the wheel reaches no app listener except a window-capture one registered earlier (residual)',
     ).toEqual([])
     await expect(page).toHaveURL(/\/$/)
   })
@@ -214,6 +275,62 @@ test.describe('6.3 browse vs comment mode', () => {
     await expect(page).toHaveURL(/\/$/)
   })
 
+  test('the hover ring clears when the pointer leaves the layer for the toolbar', async ({ page }) => {
+    await signedIn(page)
+
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+
+    const title = await box(page, '#hero-title')
+    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2)
+    await expect(page.locator('.c11n-highlight'), 'hover ring appears').toBeVisible()
+
+    // pointerover/out from the shadow-root layer are not composed in Chromium
+    // (verified over CDP: the layer gets pointerout with the toolbar as
+    // relatedTarget, a window listener sees nothing), so the picker listens on
+    // the layer itself. The ring must clear when the pointer moves onto the
+    // overlay's own toolbar.
+    const toolbar = await box(page, '.c11n-toolbar')
+    await page.mouse.move(toolbar.x + toolbar.width / 2, toolbar.y + toolbar.height / 2)
+    await expect(page.locator('.c11n-highlight'), 'ring cleared off the layer').toBeHidden()
+  })
+
+  test('window has no non-passive wheel/touch listener in browse mode; comment mode installs one', async ({
+    page,
+  }) => {
+    await signedIn(page)
+
+    const scrollBlocking = (ls: Array<{ type: string; passive: boolean }>) =>
+      ls.filter((l) => !l.passive && ['wheel', 'touchstart', 'touchmove'].includes(l.type))
+
+    expect(scrollBlocking(await windowListeners(page)), 'browse mode keeps the compositor scroll path').toEqual([])
+
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+    const inMode = scrollBlocking(await windowListeners(page))
+    expect(inMode.map((l) => l.type), 'comment mode owns the wheel').toContain('wheel')
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator(LAYER)).toHaveCount(0)
+    expect(scrollBlocking(await windowListeners(page)), 'leaving removes it again').toEqual([])
+  })
+
+  test('with the composer open, `Esc` cancels the draft and stays in comment mode', async ({ page }) => {
+    await signedIn(page)
+
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+    await clickPoint(page, 'a[href="/pricing"]')
+    await expect(page.locator('.c11n-composer')).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.c11n-composer')).toHaveCount(0)
+    await expect(page.locator(LAYER), 'still in comment mode after cancelling').toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator(LAYER)).toHaveCount(0)
+  })
+
   test('comment mode writes no style to body or html', async ({ page }) => {
     await signedIn(page)
 
@@ -230,5 +347,86 @@ test.describe('6.3 browse vs comment mode', () => {
     await page.mouse.move(300, 300) // hover resolution runs
 
     expect(await styles()).toEqual(before)
+  })
+})
+
+/**
+ * Touch is where comments mode's input handling is easiest to get wrong by
+ * cancelling too much: a `preventDefault()` on the first finger's touchstart
+ * cancels the whole gesture, pinch-zoom included. These tests drive real
+ * touch input through CDP on a mobile-emulated context, not synthetic
+ * TouchEvents, because only the real pipeline exercises gesture recognition.
+ */
+test.describe('6.3 mobile touch', () => {
+  test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true })
+
+  test.beforeEach(async () => {
+    await resetData()
+  })
+
+  async function mobileSignedIn(page: Page): Promise<void> {
+    const user = await createUser(undefined, 'Mobile Comment Mode')
+    await signInAs(page, user.email)
+    await page.locator('.c11n-toolbar').waitFor()
+  }
+
+  test('two fingers pinch-zoom the page in comment mode', async ({ page }) => {
+    await mobileSignedIn(page)
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+
+    // Finger 1 down, finger 2 down, move them apart, lift. Every step goes
+    // through the real input pipeline so the browser's gesture recogniser runs.
+    const a = { x: 150, y: 300, id: 1 }
+    const b = { x: 225, y: 300, id: 2 }
+    const steps: Parameters<typeof touchGesture>[1] = [{ type: 'touchStart', points: [a] }]
+    steps.push({ type: 'touchStart', points: [a, b] })
+    for (let i = 1; i <= 8; i++) {
+      steps.push({
+        type: 'touchMove',
+        points: [
+          { x: a.x - 12 * i, y: a.y, id: 1 },
+          { x: b.x + 12 * i, y: b.y, id: 2 },
+        ],
+      })
+    }
+    steps.push({ type: 'touchEnd', points: [] })
+    await touchGesture(page, steps)
+
+    await expect
+      .poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1), {
+        message: 'pinch-zoom scaled the page',
+      })
+      .toBeGreaterThan(1)
+    // ...and no pick came out of the gesture.
+    await expect(page.locator('.c11n-composer')).toHaveCount(0)
+  })
+
+  test('a single-finger drag scrolls, and a tap opens the composer', async ({ page }) => {
+    await mobileSignedIn(page)
+    await page.evaluate(() => {
+      const spacer = document.createElement('div')
+      spacer.id = 'comment-mode-spacer'
+      spacer.style.height = '2400px'
+      document.body.appendChild(spacer)
+    })
+    await page.keyboard.press('c')
+    await expect(page.locator(LAYER)).toBeVisible()
+
+    await touchGesture(page, [
+      { type: 'touchStart', points: [{ x: 180, y: 520, id: 1 }] },
+      { type: 'touchMove', points: [{ x: 180, y: 470, id: 1 }] },
+      { type: 'touchMove', points: [{ x: 180, y: 400, id: 1 }] },
+      { type: 'touchMove', points: [{ x: 180, y: 330, id: 1 }] },
+      { type: 'touchEnd', points: [] },
+    ])
+    await expect.poll(() => page.evaluate(() => window.scrollY), { message: 'the drag scrolled' }).toBeGreaterThan(0)
+
+    await page.evaluate(() => window.scrollTo(0, 0))
+    const title = await box(page, '#hero-title')
+    await page.touchscreen.tap(title.x + title.width / 2, title.y + title.height / 2)
+
+    await expect(page.locator('.c11n-composer')).toBeVisible()
+    await expect(page).toHaveURL(/\/(#.*)?$/)
   })
 })

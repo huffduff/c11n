@@ -198,6 +198,39 @@ describe('App.vue comment mode integration', () => {
     expect(wrapper.find('.c11n-toolbar').exists()).toBe(true)
   })
 
+  it('with the composer open, `Esc` is its Cancel: it stays in comment mode; a second `Esc` exits', async () => {
+    const { wrapper } = await mountAuthed()
+    const comments = useCommentsStore()
+    const target = document.createElement('button')
+    target.id = 'hero-btn'
+    document.body.appendChild(target)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(comments.mode).toBe('pick')
+
+    stubHitTest(target)
+    clickLayer()
+    await nextTick()
+    expect(comments.pendingAnchor).not.toBeNull()
+    expect(wrapper.find('.c11n-composer').exists()).toBe(true)
+
+    const firstEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    window.dispatchEvent(firstEsc)
+    await nextTick()
+    // The draft is gone, the mode and its layer are not.
+    expect(comments.pendingAnchor).toBeNull()
+    expect(comments.mode).toBe('pick')
+    expect(document.querySelector('.c11n-capture-layer')).not.toBeNull()
+    expect(wrapper.find('.c11n-composer').exists()).toBe(false)
+    expect(firstEsc.defaultPrevented).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(comments.mode).toBe('off')
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
+  })
+
   it('`c` typed in an app text input types normally and does not enter comment mode', async () => {
     const { wrapper } = await mountAuthed()
     const comments = useCommentsStore()

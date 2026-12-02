@@ -290,33 +290,44 @@ function collectNetwork(page: Page): Network {
 }
 
 /**
- * Track the overlay's comment-list GETs from request to completion, so a spec
- * can wait for the LANDING route's list to answer before it navigates away. A
- * navigation while a list is in flight cancels it (net::ERR_ABORTED), which is
- * the harness's abort, not the proxy's — and the network assertions bound that
- * count. Waiting here keeps the number of cancellable loads at one per
- * navigation instead of two under load.
+ * Resolve when the overlay's per-page comment-list GET for `path` has
+ * answered. Register it BEFORE the action that triggers the load (a reload,
+ * a same-document route change): the response is the barrier, not a quiet
+ * window. A navigation while a list is in flight cancels it
+ * (net::ERR_ABORTED), which is the harness's abort, not the proxy's — and the
+ * network assertion bounds that count.
  */
-function trackCommentLists(page: Page): { settle: () => Promise<void> } {
-  const pending = new Set<Promise<unknown>>()
+function waitForCommentList(page: Page, path: string): Promise<unknown> {
+  return page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/collections/comments/records') &&
+      decodeURIComponent(res.url()).includes(`path = "${path}"`),
+  )
+}
+
+/**
+ * The overlay's comment-list GETs seen from this call on, as response
+ * promises. The realworld landing issues a burst of them: `/` at boot, then
+ * `/#/` when the hash router rewrites, then again after the app's own login
+ * navigates (`/#/login` → `/` → `/#/`). `settleAll()` awaits the RESPONSE of
+ * every one seen so far — and re-checks after each batch, so a request issued
+ * while waiting is awaited too. No quiet window: a navigation after it returns
+ * has nothing in flight to cancel.
+ */
+function trackCommentLists(page: Page): { settleAll: () => Promise<void> } {
+  const pending: Array<Promise<unknown>> = []
   page.on('request', (req) => {
     if (!req.url().includes('/api/collections/comments/records')) return
     // response() resolves to null on failure, so an aborted GET still clears.
-    pending.add(req.response().then(() => undefined, () => undefined))
+    pending.push(req.response().then(() => undefined, () => undefined))
   })
   return {
-    async settle(): Promise<void> {
-      // Drain what is in flight; a response can trigger a follow-up list GET
-      // (the app rewriting the hash after landing is a new page identity), so
-      // repeat until a pass adds nothing new.
-      for (let pass = 0; pass < 20; pass++) {
-        if (pending.size === 0) {
-          await page.waitForTimeout(75)
-          if (pending.size === 0) return
-        }
-        const batch = [...pending]
-        pending.clear()
+    async settleAll(): Promise<void> {
+      for (;;) {
+        const batch = pending.slice()
+        if (batch.length === 0) return
         await Promise.all(batch)
+        if (pending.length === batch.length) return
       }
     },
   }
@@ -599,7 +610,12 @@ test.describe('realworld upstream compatibility', () => {
     expect(page.url(), 'the app link did not navigate in comment mode').toContain(ARTICLE_PATH)
     await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
 
-    // Esc leaves: the same link now navigates normally.
+    // Esc with the composer open cancels the draft and stays in comment mode;
+    // a second Esc leaves it: the same link then navigates normally.
+    await expect(page.locator('.c11n-composer')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.c11n-composer')).toHaveCount(0)
+    await expect(page.locator('.c11n-capture-layer')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.locator('.c11n-capture-layer')).toHaveCount(0)
     await home.click()
@@ -637,6 +653,9 @@ test.describe('realworld upstream compatibility', () => {
     const mocked = await installApiMocks(page.context())
     const errors = collectErrors(page)
     const net = collectNetwork(page)
+    // The landing can issue two lists (`/` at boot, then `/#/` once the hash
+    // router rewrites); track both from before the claim and await their
+    // responses before navigating away.
     const lists = trackCommentLists(page)
 
     await signInAs(page)
@@ -657,13 +676,13 @@ test.describe('realworld upstream compatibility', () => {
     // Settings: a document load of a page that only exists when signed in.
     await expect.poll(() => net.realtimeStreams).toBeGreaterThan(0)
     const streamsBefore = net.realtimeStreams
-    // Let the LANDING route's comment list settle before navigating away. Under
-    // load it is still in flight when Settings is clicked, and that navigation
-    // cancels it — together with the settings list a moment later, which is how
-    // this check once measured 2. One list in flight per navigation keeps the
-    // cancellable count at the bound below. (The settings route's own list is
-    // awaited immediately below, before its reload.)
-    await lists.settle()
+    // Let the LANDING route's comment lists answer before navigating away.
+    // Under load a list is still in flight when Settings is clicked, and that
+    // navigation cancels it — together with the settings list a moment later,
+    // which is how this check once measured 2. One list in flight per
+    // navigation keeps the cancellable count at the bound below. (The settings
+    // route's own list is awaited immediately below, before its reload.)
+    await lists.settleAll()
     errors.clear()
     // The overlay fetches the new route's comment list as soon as the path
     // changes (ADR 0010); let that answer before reloading. A reload mid-fetch
@@ -680,6 +699,10 @@ test.describe('realworld upstream compatibility', () => {
     // the chunk request, which is the harness's abort, not the proxy's).
     await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
     await settingsComments
+    // The reload boots the overlay anew and it fetches the settings list
+    // again; register the wait first so the response is the barrier before the
+    // logout navigation (which would otherwise cancel it and count an abort).
+    const settingsReloadComments = waitForCommentList(page, '/#/settings')
     await page.reload()
     await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
     await expect(page.locator('.c11n-toolbar')).toBeVisible()
@@ -722,18 +745,20 @@ test.describe('realworld upstream compatibility', () => {
     expect(net.failed, 'failed same-origin requests on /#/settings').toEqual([])
     // Same one-GET-at-a-time argument as the per-route checks, and measured:
     // this path produced 0. Two boundaries exist (landing → /#/settings
-    // same-document, /#/settings → reload) but the settings list's response is
-    // awaited above before the reload, so only the landing GET could be the
-    // one cancelled. More than one means overlapping list GETs.
+    // same-document, /#/settings → reload); the landing's lists are settled
+    // before clicking and the settings list's response is awaited before the
+    // reload, so nothing should be cancelled. The bound of one stays as the
+    // flake ceiling; more than one means overlapping list GETs.
     expect(
       net.abortedCommentLists.length,
       'comment-list loads cancelled by navigation on /#/settings',
     ).toBeLessThanOrEqual(1)
 
     // Sign out through the app's own control (Settings.vue → updateUser(null)).
-    // The post-reload settings list is settled first: logging out is another
+    // The post-reload settings list has answered by now: logging out is another
     // navigation, and it must not be the one that cancels an in-flight load.
-    await lists.settle()
+    await settingsReloadComments
+    await lists.settleAll()
     await page.getByRole('button', { name: 'Logout' }).click()
     await expect(page).toHaveURL(/#\/$/)
     await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()

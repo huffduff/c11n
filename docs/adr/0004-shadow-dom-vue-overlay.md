@@ -57,34 +57,67 @@ Two caveats on this rule:
 ## Comment-mode input ownership
 
 Task 6.3's capture layer is a shadow-root element, and events dispatched on it
-are composed: the app's `window`/`document` CAPTURE listeners still run, with
-the event retargeted to the `#c11n-root` host, and an app `stopPropagation()` in
-a document-capture listener would prevent the layer's own target-phase
-listeners from running at all. Owning input is therefore a listener-ORDER
-problem. `packages/overlay/src/lib/global-input.ts` is imported first by
-`main.ts` and installs the listeners at module initialisation; the proxy injects
-the overlay as a deferred script in `<head>`, which runs before the app's module
-scripts (modules defer too, and a `<head>` script precedes body ones). The
-listeners are permanent (installed once, never removed — the count is balanced)
-and no-ops while no comment-mode session is registered, so browse mode is
-untouched.
+are composed: the app's `window`/`document` listeners still run, with the event
+retargeted to the `#c11n-root` host, and an app `stopPropagation()` in a
+document-capture listener would prevent the layer's own target-phase listeners
+from running at all. Owning input is therefore a listener-ORDER problem.
+`packages/overlay/src/lib/global-input.ts` is imported first by `main.ts` and
+installs the listeners on `window` in the CAPTURE phase at module
+initialisation.
 
-The contract:
+### What "the overlay runs first" actually means
 
-- App listeners registered AFTER the overlay script never see comment-mode
-  pointer/mouse/click/contextmenu/touch/wheel events, in either phase, on
-  `window` or `document`, or on the target. The overlay's window-capture
-  listener calls `stopImmediatePropagation()` (and cancels the default action
-  where there is one) when the event targets the capture layer, then dispatches
-  to the picker itself.
-- The same is true for keys: `c` (enter comment mode) and `Esc` (leave it) are
-  consumed only when the overlay actually acts; every other keydown is left
-  untouched for the app and the browser.
-- An app `window` CAPTURE listener registered BEFORE the overlay script ran
-  still sees these events, targeted at the `#c11n-root` host — e.g. a classic
-  inline body script, which executes before the deferred overlay (and can, with
-  `stopImmediatePropagation()`, starve the overlay). This is the documented
-  residual.
+The proxy injects the overlay as a **deferred classic script** just before
+`</head>` (`deploy/Caddyfile`; the proxy only rewrites the response body, it
+cannot reorder the document). A deferred classic script runs after every
+parser-blocking script and after module/deferred scripts that appear EARLIER in
+the document. That includes:
+
+- the standard production Vite build, whose module entry sits in `<head>`
+  before the injection point (modules defer, and it precedes the overlay in
+  document order);
+- Vite dev's head-prepended `@vite/client`.
+
+So the overlay does **not** run before the app's scripts in those topologies,
+and this ADR no longer claims it does.
+
+The contract that does hold:
+
+- App listeners on `window` in the CAPTURE phase that ran before the overlay
+  module initialised **do** see comment-mode pointer/mouse/click/contextmenu/
+  touch/wheel events. They see them targeted at the `#c11n-root` host — never
+  at the app's own elements — and one that calls `stopImmediatePropagation()`
+  there starves the overlay. **Accepted residual (Tom, 2026-12-02):** a
+  deferred script cannot win a listener-order race, and what leaks is overlay
+  chrome, not the app's own events.
+- App listeners on `document` in either phase, on bubble, and any listener
+  registered later never see those events: the overlay's window-capture
+  listener ends the dispatch first, and calls `preventDefault()` where the
+  event has a default action.
+- The same is true for keys: `c` (enter comment mode) and `Esc` (cancel the
+  open composer, then leave comment mode) are consumed only when the overlay
+  actually acts; every other keydown is left untouched for the app and the
+  browser.
+
+### Scroll cost and touch
+
+- The `wheel` listener is the only `passive:false` listener. It is installed
+  when a pick session is registered (`setPointerSession`, from `startPicking`)
+  and removed when it clears, along with the session. Leaving it installed
+  would disable the compositor scroll fast path on every reviewed page in
+  browse mode. Pointer, mouse, touch and key listeners stay permanent; the
+  touch ones are `passive:true` because they exist only to keep the app from
+  seeing the event. Consequence, accepted with the residual above: because the
+  wheel listener is registered at mode entry, an app `window`-capture wheel
+  listener that registered earlier still runs before it. `document`-level and
+  bubble wheel listeners, and any wheel listener registered after mode entry,
+  see nothing.
+- No touch default is ever cancelled. Cancelling a first-finger `touchstart`
+  cancels the entire gesture — measured: pinch-zoom ended at scale 1 instead
+  of 5. The layer's `touch-action: pinch-zoom` already stops one-finger
+  panning; one-finger drags still deliver `pointermove`, so the picker forwards
+  them to the app's scroll containers by hand, per axis, chaining past
+  containers already at their edge. Two-finger zoom is the browser's own.
 
 Other limits, in the same spirit as the DOM-mutation bookkeeping above:
 
@@ -96,10 +129,11 @@ Other limits, in the same spirit as the DOM-mutation bookkeeping above:
   document is never inspected (`c` is likewise swallowed while typing inside an
   iframe or a closed shadow root, because focus is reported as the iframe/host,
   not the text control).
-- The layer uses `touch-action: pinch-zoom` and never cancels a multi-touch
-  gesture: two-finger zoom is the browser's. One-finger drags are forwarded to
-  the app's scroll containers by hand, per axis, chaining past containers
-  already at their edge.
+- The hover ring clears from `pointerout` bound directly to the layer
+  (`relatedTarget` outside it), not from a window-capture `pointerleave`:
+  neither `pointerout` nor `pointerleave` is composed in Chromium for a
+  shadow-root layer, so the dispatcher never receives them (it keeps a
+  `pointerout` case for engines that do compose the event).
 
 ## Known limits
 

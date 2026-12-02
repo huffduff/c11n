@@ -4,20 +4,25 @@
  * Comment mode is a transparent, full-viewport capture layer drawn inside the
  * overlay's shadow root. Events targeted at the layer are consumed by
  * `lib/global-input.ts`, whose window-capture listeners are installed at
- * overlay module init — before the app's module scripts (the proxy injects the
- * overlay as a deferred <head> script, and module scripts defer too). The
- * contract is about listener ORDER, not event phase:
+ * overlay module init. The contract is about listener ORDER, not event phase:
  *
- * - App listeners registered AFTER the overlay script never see comment-mode
- *   pointer/mouse/click/touch/wheel events, in any phase, on window or document.
- *   (Events on the shadow-root layer are composed, so without this the app's
- *   capture listeners would still fire on the retargeted host, and a
- *   document-capture stopPropagation() would starve the layer's own handlers.)
- * - An app `window` CAPTURE listener registered BEFORE the overlay script ran
- *   still sees those events, targeted at the `#c11n-root` host — e.g. a classic
- *   inline body script, which executes before the deferred overlay. This is
- *   rare and cannot be fixed from here; it is the documented residual in
- *   ADR 0004.
+ * - App listeners on `window` in the CAPTURE phase that were registered
+ *   BEFORE the overlay module ran do see comment-mode pointer/mouse/click/
+ *   touch/wheel events, targeted at the `#c11n-root` host — and that is not
+ *   rare: the proxy injects the overlay as a deferred classic script before
+ *   </head>, so it runs after parser-blocking scripts and after module/deferred
+ *   scripts earlier in the document, which includes the standard production
+ *   Vite build (module entry in <head>) and Vite dev's @vite/client. Such a
+ *   listener calling stopImmediatePropagation() starves the overlay. Accepted
+ *   residual (Tom, 2026-12-02, ADR 0004).
+ * - Every other app listener — on `document` in either phase, on bubble, or on
+ *   `window` capture registered later — never sees those events, because the
+ *   overlay's window-capture listener ends the dispatch first. (For `wheel`,
+ *   whose listener is installed at mode entry, "later" means after comment
+ *   mode started.) (Events on the shadow-root layer are composed, so without
+ *   this the app's document-capture listeners would still fire on the
+ *   retargeted host, and a document-capture stopPropagation() would starve the
+ *   layer's own handlers.)
  *
  * What the layer does NOT cover: an app node whose z-index is >= the layer's
  * 2147483644 paints above it and receives the pointer directly; iframes are
@@ -41,7 +46,7 @@
  * easing).
  */
 import { createHighlightBox, overlayRoot } from './highlight'
-import { setPointerSession } from './global-input'
+import { clearPointerSession, setPointerSession } from './global-input'
 
 const HOST_ID = 'c11n-root'
 
@@ -312,10 +317,23 @@ export function startPicking(onPick: (el: Element) => void): () => void {
     else highlight.hide()
   }
 
-  const onPointerLeave = () => {
+  /**
+   * The ring clears when the pointer leaves the layer. pointerout is bound
+   * DIRECTLY to the layer: neither pointerout nor pointerleave is composed in
+   * Chromium, so a window-capture listener never receives them for the
+   * shadow-root layer (verified: the layer gets `pointerout` with the toolbar
+   * as relatedTarget; the window listener sees nothing). RelatedTarget
+   * outside the layer — the toolbar, a pin, another document, or null when the
+   * pointer leaves the window — means nothing is hovered any more.
+   */
+  const onPointerOut = (e: PointerEvent) => {
     if (touch) return
+    const next = e.relatedTarget as Node | null
+    // Moving between the layer and something it contains is not leaving.
+    if (next && next instanceof Node && layer.contains(next)) return
     clearHighlight()
   }
+  layer.addEventListener('pointerout', onPointerOut)
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.pointerType !== 'touch') return
@@ -375,8 +393,11 @@ export function startPicking(onPick: (el: Element) => void): () => void {
         return onPointerUp(e as PointerEvent)
       case 'pointercancel':
         return onPointerCancel(e as PointerEvent)
-      case 'pointerleave':
-        return onPointerLeave()
+      // Belt and braces: in Chromium pointerout from the shadow root is not
+      // composed (the direct layer listener above is what runs); where it IS
+      // composed, this keeps the app from seeing it and clears the ring.
+      case 'pointerout':
+        return onPointerOut(e as PointerEvent)
       case 'wheel':
         return onWheel(e as WheelEvent)
       default:
@@ -384,11 +405,13 @@ export function startPicking(onPick: (el: Element) => void): () => void {
     }
   }
 
-  setPointerSession({ layer, handle: onCaptureEvent })
+  const session = { layer, handle: onCaptureEvent }
+  setPointerSession(session)
 
   return () => {
-    // Only clear the session we installed; a later startPicking owns the slot.
-    setPointerSession(null)
+    // Only clear the session we installed; a later startPicking owns the slot
+    // (and its own cleanup is the one that removes the wheel listener).
+    clearPointerSession(session)
     clearHighlight()
     highlight.destroy()
     layer.remove()

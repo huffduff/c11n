@@ -392,7 +392,9 @@ describe('startPicking (capture layer)', () => {
     expect(target.getAttribute('style')).toBe(before.style)
     expect(target.getAttribute('class')).toBe(before.cls)
 
-    layer().dispatchEvent(pointerEvent('pointerleave', 10, 10))
+    // The ring clears on pointerout bound to the layer itself (boundary events
+    // from a shadow-root layer never reach window listeners: not composed).
+    layer().dispatchEvent(new MouseEvent('pointerout', { bubbles: true, cancelable: true, composed: true }))
     expect((document.querySelector('.c11n-highlight') as HTMLElement).style.display).toBe('none')
   })
 
@@ -440,6 +442,26 @@ describe('startPicking (capture layer)', () => {
       layer().dispatchEvent(ev)
       expect(ev.defaultPrevented, type).toBe(true)
     }
+  })
+
+  it('a stale picker cleanup does not clear the session a later picker installed', () => {
+    const target = document.createElement('a')
+    document.body.appendChild(target)
+    const firstPick = vi.fn()
+    const secondPick = vi.fn()
+    const cleanFirst = startPicking(firstPick)
+    cleanup = startPicking(secondPick)
+    stubElementsFromPoint([target])
+
+    cleanFirst()
+    const layers = document.querySelectorAll(`.${CAPTURE_LAYER_CLASS}`)
+    const secondLayer = layers[layers.length - 1] as HTMLElement
+    secondLayer.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, clientX: 5, clientY: 5 }),
+    )
+
+    expect(secondPick).toHaveBeenCalledTimes(1)
+    expect(firstPick).not.toHaveBeenCalled()
   })
 
   it('cleanup removes the layer, banner and ring, and detached listeners are no-ops', () => {
@@ -532,17 +554,57 @@ describe('comment-mode event ownership (listener ordering)', () => {
     }
   })
 
-  it('leaves two-finger gestures to the browser (pinch-zoom), cancelling only one-finger touches', () => {
+  it('never cancels a touch default: pinch-zoom depends on the whole gesture surviving', () => {
+    // A cancelled first-finger touchstart cancels the entire gesture, pinch
+    // included (measured: scale 1 instead of 5). One-finger panning is stopped
+    // by the layer's `touch-action: pinch-zoom`, and drags are forwarded from
+    // pointer events, so no touch default is ever cancelled.
     cleanup = startPicking(() => {})
-    const touch = (type: string, count: number) => {
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
       const ev = new Event(type, { bubbles: true, cancelable: true, composed: true })
-      Object.defineProperty(ev, 'touches', { value: { length: count } })
+      Object.defineProperty(ev, 'touches', { value: { length: 1 } })
       layer().dispatchEvent(ev)
-      return ev
+      expect(ev.defaultPrevented, `${type} is left to the browser`).toBe(false)
     }
+  })
 
-    expect(touch('touchstart', 2).defaultPrevented, 'two fingers: not cancelled').toBe(false)
-    expect(touch('touchmove', 2).defaultPrevented, 'two fingers: not cancelled').toBe(false)
-    expect(touch('touchmove', 1).defaultPrevented, 'one finger: cancelled, the picker scrolls').toBe(true)
+  it('clears the hover ring on pointerout when the pointer leaves the layer', () => {
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const toolbar = document.createElement('div')
+    toolbar.className = 'c11n-toolbar'
+    document.body.appendChild(toolbar)
+    cleanup = startPicking(() => {})
+    stubElementsFromPoint([layer(), target])
+
+    layer().dispatchEvent(pointerEvent('pointermove', 10, 10))
+    expect((document.querySelector('.c11n-highlight') as HTMLElement).style.display).toBe('block')
+
+    // pointerleave is not composed, so the window listener never sees it; the
+    // ring clears from pointerout with a relatedTarget outside the layer.
+    layer().dispatchEvent(
+      new MouseEvent('pointerout', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: 10,
+        clientY: 10,
+        relatedTarget: toolbar,
+      }),
+    )
+    expect((document.querySelector('.c11n-highlight') as HTMLElement).style.display).toBe('none')
+  })
+
+  it('also clears the ring when pointerout reports no relatedTarget (leaving the window)', () => {
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    cleanup = startPicking(() => {})
+    stubElementsFromPoint([layer(), target])
+
+    layer().dispatchEvent(pointerEvent('pointermove', 10, 10))
+    layer().dispatchEvent(
+      new MouseEvent('pointerout', { bubbles: true, cancelable: true, composed: true, clientX: 10, clientY: 10 }),
+    )
+    expect((document.querySelector('.c11n-highlight') as HTMLElement).style.display).toBe('none')
   })
 })

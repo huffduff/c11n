@@ -1,33 +1,48 @@
 /**
- * The overlay's earliest-registered global input listeners (task 6.3).
+ * The overlay's global input listeners (task 6.3).
  *
- * Comment mode has to own pointer and keyboard input BEFORE the reviewed app
- * can see it. That is a listener-ORDERING problem, not a phase problem: the
- * capture layer lives in the overlay's shadow root, and events on it are
- * composed, so the app's `window`/`document` CAPTURE listeners still run on the
- * retargeted event (target = the `#c11n-root` host) and an app that calls
- * stopPropagation() in one of them would stop the layer's own target-phase
- * listeners from ever running.
+ * Comment mode has to own pointer and keyboard input while a pick session is
+ * registered. The capture layer lives in the overlay's shadow root, and events
+ * on it are composed, so the app's `window`/`document` listeners still run on
+ * the retargeted event (target = the `#c11n-root` host) — and an app that calls
+ * stopPropagation() in a document-capture listener would stop the layer's own
+ * target-phase listeners from ever running.
  *
- * So the listeners are installed HERE, at module initialisation, from a module
- * imported first by main.ts. The proxy injects the overlay as a deferred script
- * in <head>, so it runs before the app's module scripts (modules are deferred
- * too, and a <head> script precedes body ones). Every listener the app adds
- * later — capture or bubble, on window or document — is registered after ours,
- * and stopImmediatePropagation() in our window-capture listener ends the
- * dispatch before the app (and before the layer's target phase) sees anything.
+ * So the listeners are installed HERE, on `window` in the CAPTURE phase, from a
+ * module imported first by main.ts, and they end the dispatch with
+ * stopImmediatePropagation() before the event reaches anything else.
  *
- * The listeners are permanent (installed once, never removed — the count stays
- * balanced) and are a no-op whenever no comment-mode session is registered, so
- * browse mode is untouched.
+ * ORDERING, stated honestly: the proxy injects the overlay as a DEFERRED
+ * CLASSIC script just before </head> (deploy/Caddyfile — the proxy only
+ * rewrites the response, it cannot reorder the document). A deferred classic
+ * script runs after every parser-blocking script in the document, and after
+ * module/deferred scripts that appear EARLIER in the document. That includes
+ * the standard production Vite build (a module entry in <head>, before the
+ * injection point) and Vite dev's head-prepended @vite/client: both run BEFORE
+ * this module, and so do any app listeners those imports register.
  *
- * Residual: an app listener registered on `window` in the CAPTURE phase before
- * this module ran still precedes ours. That means an earlier itself-injected
- * script or a classic inline body script (the overlay is deferred, so it runs
- * after those; it does run before the app's module scripts). Such a listener
- * sees the event targeted at the `#c11n-root` host, and a
- * stopImmediatePropagation() there would starve the overlay instead. Documented
- * in ADR 0004.
+ * What that means for the contract:
+ * - App listeners on `window` in the CAPTURE phase registered before this
+ *   module ran DO see comment-mode pointer/click/touch/wheel events, targeted
+ *   at the `#c11n-root` host. That is the accepted residual (Tom, 2026-12-02,
+ *   ADR 0004): the events are retargeted to overlay chrome, never to the app's
+ *   own elements, and such a listener calling stopImmediatePropagation() can
+ *   starve the overlay. We cannot win a listener-order race from a deferred
+ *   script and do not pretend to.
+ * - App listeners on `document` (either phase), on bubble, and any listener
+ *   registered later run AFTER ours and never see those events, because the
+ *   window-capture listener ends the dispatch first.
+ *
+ * Scroll cost: the wheel listener must be passive:false to cancel the layer's
+ * own default scroll, so it is installed only while a pick session exists and
+ * removed when it clears — otherwise every reviewed page would lose the
+ * compositor scroll fast path in browse mode. Consequence: registered at
+ * session start, it runs after any window-capture wheel listener the app
+ * registered earlier (same accepted residual), while document-level, bubble
+ * and later listeners still see nothing. Touch listeners stay installed but
+ * passive (ownership only): cancelling a first-finger touchstart cancels the
+ * whole gesture, pinch included, so touch defaults are never cancelled and the
+ * layer's `touch-action: pinch-zoom` leaves two-finger zoom to the browser.
  */
 
 /** Pointer-ish events comment mode owns while the pointer is over the layer. */
@@ -53,16 +68,18 @@ const POINTER_EVENTS = [
   'contextmenu',
 ] as const
 
-/** Touch events, kept passive:false so one-finger drags can be intercepted. */
+/**
+ * Touch events, passive and permanent. They are consumed for ownership only —
+ * never cancelled: a cancelled first-finger touchstart kills the entire
+ * gesture, pinch-zoom included. The layer's `touch-action: pinch-zoom` already
+ * stops one-finger panning, and pointer events (above) drive the picker.
+ */
 const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const
-
-/** Wheel, passive:false because the layer forwards the delta itself. */
-const WHEEL_EVENTS = ['wheel'] as const
 
 /**
  * Default actions the overlay cancels when it owns an event. pointermove is
  * not here: it has no default action, and pointercancel cannot be cancelled.
- * touchstart/touchmove are cancelled only for a single finger (see below).
+ * No touch event is here (see TOUCH_EVENTS).
  */
 const PREVENT_DEFAULT = new Set<string>([
   'pointerdown',
@@ -74,8 +91,6 @@ const PREVENT_DEFAULT = new Set<string>([
   'auxclick',
   'contextmenu',
   'wheel',
-  'touchstart',
-  'touchmove',
 ])
 
 /** The active comment-mode picker, when one exists. */
@@ -98,10 +113,42 @@ export interface KeyCaptureSession {
 
 let pointerSession: PointerCaptureSession | null = null
 let keySession: KeyCaptureSession | null = null
+let wheelInstalled = false
+
+/**
+ * The wheel listener is the only non-passive one: it has to preventDefault so
+ * the browser does not scroll the layer's ancestors (the picker forwards the
+ * delta to the app's scroll containers itself). Installed on entering comment
+ * mode, removed on leaving, so browse mode keeps the compositor scroll path.
+ */
+function installWheel(): void {
+  if (wheelInstalled) return
+  window.addEventListener('wheel', onPointerEvent, { capture: true, passive: false })
+  wheelInstalled = true
+}
+
+function removeWheel(): void {
+  if (!wheelInstalled) return
+  window.removeEventListener('wheel', onPointerEvent, { capture: true })
+  wheelInstalled = false
+}
 
 /** Register (or, with null, clear) the comment-mode pointer owner. */
 export function setPointerSession(session: PointerCaptureSession | null): void {
   pointerSession = session
+  if (session) installWheel()
+  else removeWheel()
+}
+
+/**
+ * Clear the pointer session only when `session` is still the active one: a
+ * picker that started later owns the slot, and its cleanup (not an earlier
+ * one's) must be what clears it.
+ */
+export function clearPointerSession(session: PointerCaptureSession): void {
+  if (pointerSession !== session) return
+  pointerSession = null
+  removeWheel()
 }
 
 /** Register (or, with null, clear) the comment-mode keyboard owner. */
@@ -117,23 +164,11 @@ function overLayer(event: Event, layer: Node): boolean {
   return target === layer || layer.contains(target)
 }
 
-/**
- * Two fingers down means a pinch, not a comment-mode gesture: cancel nothing so
- * the browser's own zoom (styles.css `touch-action: pinch-zoom`) can run. The
- * event is still the overlay's — it must not reach the app.
- */
-function isMultiTouch(event: Event): boolean {
-  const touches = (event as TouchEvent).touches
-  return event.type.startsWith('touch') && !!touches && touches.length > 1
-}
-
 function onPointerEvent(event: Event): void {
   const session = pointerSession
   if (!session || !overLayer(event, session.layer)) return
   event.stopImmediatePropagation()
-  if (PREVENT_DEFAULT.has(event.type) && !isMultiTouch(event)) {
-    event.preventDefault()
-  }
+  if (PREVENT_DEFAULT.has(event.type)) event.preventDefault()
   session.handle(event)
 }
 
@@ -145,13 +180,13 @@ function onKeydown(event: KeyboardEvent): void {
   event.preventDefault()
 }
 
-// Installed once, at module init. Main.ts imports this module first; the
-// overlay is a deferred <head> script, so it runs before the app's module
-// scripts (but after any classic inline body script — the documented residual).
+// Installed once, at module init. Pointer and key listeners are permanent and
+// passive-free but have no scroll cost; the non-passive wheel listener is
+// installed per comment-mode session (installWheel).
 for (const type of POINTER_EVENTS) {
   window.addEventListener(type, onPointerEvent, { capture: true })
 }
-for (const type of [...TOUCH_EVENTS, ...WHEEL_EVENTS]) {
-  window.addEventListener(type, onPointerEvent, { capture: true, passive: false })
+for (const type of TOUCH_EVENTS) {
+  window.addEventListener(type, onPointerEvent, { capture: true, passive: true })
 }
 window.addEventListener('keydown', onKeydown, { capture: true })

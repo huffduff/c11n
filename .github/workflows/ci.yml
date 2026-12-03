@@ -132,11 +132,22 @@ jobs:
           cache: false
 
       # The pinned binaries (.tools/caddy, .tools/pocketbase) are expensive to
-      # build/download and depend only on scripts/tools.env.
+      # build/download and depend only on scripts/tools.env — plus the Caddy
+      # build signature, which is named in the key on purpose: a cache entry
+      # that restored a Caddy without a required module (or built with another
+      # plugin ref) must MISS here instead of being reused. fetch-tools.sh also
+      # rebuilds a stale cached binary, so both layers heal.
+      - name: Tools cache signature
+        id: tools-signature
+        run: |
+          signature="$(sed -n 's/^CADDY_VERSION=//p;s/^REPLACE_RESPONSE_REF=//p;s/^CADDY_PLUGINS=//p' scripts/tools.env | tr '\n' '-')"
+          echo "caddy=$signature" >> "$GITHUB_OUTPUT"
+          echo "caddy build signature: $signature"
+
       - uses: actions/cache@v6
         with:
           path: .tools
-          key: tools-${{ runner.os }}-${{ hashFiles('scripts/tools.env') }}
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/tools.env') }}-${{ steps.tools-signature.outputs.caddy }}
 
       - name: Fetch pinned native tools
         run: scripts/fetch-tools.sh

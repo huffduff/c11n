@@ -10,17 +10,18 @@
 //
 // What it proves, in order:
 //   1. the schema BEFORE the migrations under test accepts data (users,
-//      comments, replies), then all four apply on top of that DB;
+//      comments, replies), then all six apply on top of that DB;
 //   2. after `up`: `users.role` is a required select with the four ADR 0008
 //      values, pre-existing users are backfilled to `team`, `invites` exists
 //      with all five API rules null, `users.updateRule` carries the C1 floor,
-//      `users.createRule` is still null, and `comments`/`replies` gained their
+//      `users.createRule` is still null, `comments`/`replies` gained their
 //      `editedAt` date while the comments rule refuses it on the non-author
-//      branch;
-//   3. `down 4` removes `invites`, the `role` field, the rule floor and both
-//      `editedAt` pieces — with a row in `invites` — and LEAVES THE DATA ALONE
-//      (user, comment and reply rows survive; the comments rule keeps its
-//      1766000100 clauses and loses only the editedAt clause);
+//      branch, the disabled gate leaves a PUBLIC ("") rule public, and
+//      `overlay_errors` exists with owner/team read rules;
+//   3. `down N` removes `invites`, the `role` field, the rule floor, both
+//      `editedAt` pieces and `overlay_errors` — with rows in `invites` — and
+//      LEAVES THE DATA ALONE (user, comment and reply rows survive; every
+//      gated rule is byte-identical to its pre-up string);
 //   4. `up` again reapplies cleanly (the backfill is idempotent) and every
 //      piece is back.
 //
@@ -52,13 +53,21 @@ const EDITED_AT_MIGRATION = '1767000000_edited_at.js'
 const EDITED_AT_RULE_MIGRATION = '1767000200_comments_edited_at_rule.js'
 const SESSION_MIGRATION = '1767000300_users_session_lifecycle.js'
 const DISABLED_GATE_MIGRATION = '1767000400_disabled_read_gate.js'
+const ERRORS_MIGRATION = '1767000500_overlay_errors.js'
 const IDENTITY_MIGRATIONS = [MIGRATION, FLOOR_MIGRATION]
 // 6.6's pair rides the same batch: the editedAt column and its update-rule
 // clause must also revert and re-apply on a DB that already has rows.
 const EDIT_MIGRATIONS = [EDITED_AT_MIGRATION, EDITED_AT_RULE_MIGRATION]
 // 6.9's session-lifecycle columns ride it too (disabled + sessionIssuedAt), and
 // round-3's rule gate that puts `disabled` into comments/replies/projects.
-const UNDER_TEST = [...IDENTITY_MIGRATIONS, ...EDIT_MIGRATIONS, SESSION_MIGRATION, DISABLED_GATE_MIGRATION]
+// 6.8's error-beacon collection is the newest and reverts first.
+const UNDER_TEST = [
+  ...IDENTITY_MIGRATIONS,
+  ...EDIT_MIGRATIONS,
+  SESSION_MIGRATION,
+  DISABLED_GATE_MIGRATION,
+  ERRORS_MIGRATION,
+]
 const ROLES = ['owner', 'team', 'client', 'agent']
 
 const ADMIN = { email: 'migrations-admin@c11n.test', password: 'migrations-password' }
@@ -345,6 +354,20 @@ async function main() {
     }
   }
 
+  // 6.8: the overlay error-beacon collection exists, with the ADR 0008 read
+  // rules (owner/team) and a hooks-only create.
+  const errorsCol = await api('GET', '/api/collections/overlay_errors', { token: su })
+  check(errorsCol.status === 200, `overlay_errors exists after up (got ${errorsCol.status})`)
+  const errorFields = (errorsCol.json?.fields ?? []).map((f) => f.name)
+  for (const name of ['message', 'stack', 'url', 'ua', 'version', 'count', 'firstSeen', 'lastSeen', 'user']) {
+    check(errorFields.includes(name), `overlay_errors.${name} exists after up`)
+  }
+  const errorsList = String(errorsCol.json?.listRule ?? '')
+  check(errorsList.includes('@request.auth.role = "owner"'), 'overlay_errors.listRule allows the owner')
+  check(errorsList.includes('@request.auth.role = "team"'), 'overlay_errors.listRule allows team')
+  check(!errorsList.includes('"client"'), 'overlay_errors.listRule keeps clients out')
+  check(errorsCol.json?.createRule === null, `overlay_errors.createRule is null (route only, got ${JSON.stringify(errorsCol.json?.createRule)})`)
+
   // A row in `invites` before the down: reverting a migration has to work on a
   // populated table, not just on an empty one.
   const inviteRow = await api('POST', '/api/collections/invites/records', {
@@ -448,6 +471,10 @@ async function main() {
       )
     }
   }
+  // 6.8's collection is gone after down.
+  const errorsAfter = await api('GET', '/api/collections/overlay_errors', { token: su })
+  check(errorsAfter.status === 404, `overlay_errors is gone after down (got ${errorsAfter.status})`)
+
   // The floor is gone too: back to PocketBase's default, and signup still closed
   // (1764000000 is not part of this batch).
   check(
@@ -503,6 +530,8 @@ async function main() {
     String(reComments.json?.updateRule ?? '').includes('@request.body.editedAt:isset = false'),
     'the comments editedAt clause is back after re-up',
   )
+  const reErrors = await api('GET', '/api/collections/overlay_errors', { token: su })
+  check(reErrors.status === 200, `overlay_errors is back after re-up (got ${reErrors.status})`)
   const reProjects = await api('GET', '/api/collections/projects', { token: su })
   check(reProjects.json?.listRule === '', `the public rule is still empty after re-up (got ${JSON.stringify(reProjects.json?.listRule)})`)
   for (const [name, col] of [

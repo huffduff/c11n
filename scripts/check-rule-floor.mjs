@@ -29,6 +29,9 @@
 //      so an account a superuser disabled WITHOUT rotating its tokenKey reads
 //      nothing and writes nothing here — the deployment that ships migrations
 //      but forgets pb_hooks still enforces a revoke.
+//   6. 6.8: `overlay_errors` is owner/team readable on the rules alone, a
+//      client can neither list nor view nor create a report, and a superuser
+//      can seed one.
 //
 // Usage: node scripts/check-rule-floor.mjs [--keep] [--port 28095]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -263,6 +266,7 @@ async function main() {
   const bob = await makeUser('bob')
   const carol = await makeUser('carol', 'owner')
   const dave = await makeUser('dave', 'agent')
+  const erin = await makeUser('erin', 'team')
 
   const comment = (await api('POST', '/api/collections/comments/records', {
     token: su,
@@ -283,6 +287,7 @@ async function main() {
   const bobToken = await impersonate(bob)
   const carolToken = await impersonate(carol)
   const daveToken = await impersonate(dave)
+  const erinToken = await impersonate(erin)
 
   const patchUrl = `/api/collections/comments/records/${comment.id}`
   const attempts = [
@@ -339,6 +344,43 @@ async function main() {
   })).json
   const ownerDelete = await api('DELETE', `/api/collections/comments/records/${throwaway.id}`, { token: carolToken })
   check(ownerDelete.status === 204, `owner DELETE another author's comment -> ${ownerDelete.status} (expected 204)`)
+
+  // 6.8: the overlay error beacon is owner/team readable and client-invisible,
+  // on the rules alone (this hooks dir is empty).
+  const errorRow = await api('POST', '/api/collections/overlay_errors/records', {
+    token: su,
+    data: {
+      message: 'overlay TypeError',
+      stack: 'at /__c11n/overlay.js:1:1',
+      url: '/',
+      ua: 'test',
+      version: '0.1.0',
+      count: 1,
+      firstSeen: new Date().toISOString(),
+      lastSeen: new Date().toISOString(),
+      user: alice.id,
+    },
+  })
+  check(errorRow.status === 200, `a superuser can seed an overlay error (got ${errorRow.status})`)
+  const teamErrors = await api('GET', '/api/collections/overlay_errors/records', { token: erinToken })
+  check(
+    teamErrors.status === 200 && (teamErrors.json?.items ?? []).some((r) => r.id === errorRow.json?.id),
+    `team can list overlay errors (got ${teamErrors.status})`,
+  )
+  const clientErrors = await api('GET', '/api/collections/overlay_errors/records', { token: bobToken })
+  check(
+    clientErrors.status === 403 || (clientErrors.json?.items ?? []).length === 0,
+    `a client lists no overlay errors (got ${clientErrors.status})`,
+  )
+  const clientErrorView = await api('GET', `/api/collections/overlay_errors/records/${errorRow.json?.id}`, {
+    token: bobToken,
+  })
+  check(clientErrorView.status === 404, `a client cannot view an overlay error (got ${clientErrorView.status})`)
+  const clientErrorCreate = await api('POST', '/api/collections/overlay_errors/records', {
+    token: bobToken,
+    data: { message: 'direct', count: 1, firstSeen: new Date().toISOString(), lastSeen: new Date().toISOString() },
+  })
+  check([400, 403].includes(clientErrorCreate.status), `a client cannot create an overlay error directly (got ${clientErrorCreate.status})`)
 
   const after = await api('GET', patchUrl, { token: su })
   check(after.json?.author === alice.id, 'author is unchanged after the rejected PATCH')

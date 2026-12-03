@@ -232,6 +232,14 @@ Key mechanics:
 - **Positioning:** [`@floating-ui/dom`](https://floating-ui.com/) for
   composer/popover placement; pins reposition on scroll/resize/mutation via a
   rAF-throttled observer.
+- **Error beacon (6.8):** the overlay reports only ITS OWN failures. Window
+  `error`/`unhandledrejection` handlers keep a report only when the filename or
+  stack contains `/__c11n/overlay.js`, and the API guard reports 5xx/network
+  failures explicitly; the reviewed app's errors are never read or sent.
+  Reports are batched client-side (identical message+stack counted), POSTed to
+  `/api/c11n/errors` (same-origin JSON), deduped server-side for 5 minutes by
+  incrementing `count`, and capped at 20 new signatures per user per minute.
+  Rows live in `overlay_errors`, readable by owner/team only (ADR 0008).
 
 ## Decisions log
 

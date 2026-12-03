@@ -16,7 +16,7 @@
 //     is compiled on that request's own Runtime.
 //
 //  2. RUNTIME. Boots the pinned PocketBase with the repo's real hooks and
-//     migrations on a free port and fires 9 endpoints — including
+//     migrations on a free port and fires 10 endpoints — including
 //     `GET /api/c11n/session` with `Accept: text/html`, the unauthenticated
 //     Caddy forward_auth gate that every page view hits, and the 6.9 routes
 //     that require the shared session helpers (renew anonymous and with a
@@ -260,7 +260,7 @@ async function stop() {
 }
 
 async function runtime() {
-  console.log(`runtime: 9 endpoints x ${ROUNDS} rounds x ${N} concurrent on 127.0.0.1:${PORT}`)
+  console.log(`runtime: 10 endpoints x ${ROUNDS} rounds x ${N} concurrent on 127.0.0.1:${PORT}`)
   if (!fs.existsSync(PB)) {
     ok(false, `pocketbase binary exists at ${PB} (run scripts/fetch-tools.sh or set POCKETBASE_BIN)`)
     return
@@ -321,7 +321,8 @@ async function runtime() {
     ok(false, `fixtures: ${err.message}`)
     return
   }
-  const memberCookie = `c11n_session=${await impersonate(member.id, 3600)}`
+  const memberToken = await impersonate(member.id, 3600)
+  const memberCookie = `c11n_session=${memberToken}`
   const agentCookie = `c11n_session=${await impersonate(agent.id, 3600)}`
   const ownerToken = await impersonate(owner.id, 3600)
 
@@ -345,6 +346,14 @@ async function runtime() {
     `renew with a due session answers 200 {renewed:true} (got ${renewDue.status} ${renewDue.text})`)
   const membersOwner = await req('GET', '/api/c11n/members', { token: ownerToken, headers: { accept: 'application/json' } })
   ok(membersOwner.status === 200, `owner member list answers 200 (got ${membersOwner.status})`)
+  // 6.8: mounted, authenticated and same-origin checked; an empty body is a
+  // 400, not a write — the load below must not fill the table.
+  const errorEmpty = await req('POST', '/api/c11n/errors', {
+    token: memberToken,
+    headers: { accept: 'application/json', ...CSRF },
+    data: {},
+  })
+  ok(errorEmpty.status === 400, `authed empty error report answers 400 (got ${errorEmpty.status})`)
 
   const endpoints = [
     ['GET /api/c11n/session (anonymous, HTML gate)', () => req('GET', '/api/c11n/session', { headers: { accept: 'text/html' } })],
@@ -356,6 +365,7 @@ async function runtime() {
     ['POST /api/c11n/auth/renew (anonymous)', () => req('POST', '/api/c11n/auth/renew', { headers: { accept: 'application/json', ...CSRF }, data: {} })],
     ['POST /api/c11n/auth/renew (due session)', () => req('POST', '/api/c11n/auth/renew', { headers: { accept: 'application/json', cookie: memberCookie, ...CSRF }, data: {} })],
     ['GET /api/c11n/members (owner token)', () => req('GET', '/api/c11n/members', { token: ownerToken, headers: { accept: 'application/json' } })],
+    ['POST /api/c11n/errors (empty body)', () => req('POST', '/api/c11n/errors', { token: memberToken, headers: { accept: 'application/json', ...CSRF }, data: {} })],
   ]
 
   for (const [name, call] of endpoints) {

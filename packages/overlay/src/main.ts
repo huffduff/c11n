@@ -2,10 +2,14 @@
 // window-capture listeners at module init (lib/global-input.ts). Import order
 // is the contract — an app listener registered earlier would win instead.
 import './lib/global-input'
+import { installErrorBeacon } from './lib/errors'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import cssText from './styles.css?inline'
+
+// Installed before the app mounts, so a failure in the first render is caught.
+installErrorBeacon()
 
 function mount() {
   if (document.getElementById('c11n-root')) return

@@ -1,5 +1,6 @@
 import PocketBase, { BaseAuthStore } from 'pocketbase'
 import { goToSignIn } from './signin'
+import { reportOverlayError } from './errors'
 import type {
   CommentRec,
   InviteResult,
@@ -134,7 +135,11 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       return await run()
     } catch (err) {
       const e = err as { status?: number; response?: { status?: number } } | null
-      noteUnauthorized(e?.status ?? e?.response?.status ?? 0)
+      const status = e?.status ?? e?.response?.status ?? 0
+      noteUnauthorized(status)
+      // 6.8: overlay failures an operator can act on are server faults and
+      // dead links, not a user's invalid input. 4xx stays out of the beacon.
+      if (status === 0 || status >= 500) reportOverlayError(err)
       throw err
     }
   }
@@ -182,6 +187,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     noteUnauthorized(res.status)
     const err = new Error(message || `Request failed (${res.status})`) as Error & { status?: number }
     err.status = res.status
+    if (res.status >= 500) reportOverlayError(err)
     throw err
   }
 

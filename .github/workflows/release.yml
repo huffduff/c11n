@@ -1,22 +1,18 @@
-# Release images on a tag.
+# Release the c11n image on a tag.
 #
-# A `v*` tag builds BOTH images for linux/amd64 and linux/arm64 and pushes
-# them to GHCR under one shared version, so a c11n release is exactly the pair
-# of images the tag names:
+# A `v*` tag builds THE image for linux/amd64 and linux/arm64 and pushes it to
+# GHCR under one version, so a c11n release is exactly the image the tag names:
 #
-#   ghcr.io/huffduff/c11n-caddy:1.2.3      ghcr.io/huffduff/c11n-pocketbase:1.2.3
-#   ghcr.io/huffduff/c11n-caddy:sha-1a2b3c4  …:sha-1a2b3c4
+#   ghcr.io/huffduff/c11n:1.2.3      ghcr.io/huffduff/c11n:sha-1a2b3c4
 #
 # The tag version is the git tag without its leading `v`. The chart defaults to
-# the same repositories with `appVersion` as the tag, so `helm install` needs no
+# the same repository with `appVersion` as the tag, so `helm install` needs no
 # image values for a release build.
 #
 # arm64 matters: the closedcloud test cluster is t4g.medium (arm64), and the
-# dogfood host may be either. Both images are natively multi-arch (the
-# pocketbase Dockerfile picks its release zip and checksum by TARGETARCH; the
-# caddy one builds the overlay on the build platform and the Go binary per
-# target), so this is a real two-arch build, not an amd64 image under an arm64
-# tag.
+# dogfood host may be either. The build is natively multi-arch: the Dockerfile
+# compiles the static Go binary per TARGETARCH from the build platform (CGO is
+# off) and builds the overlay bundle once on the builder.
 #
 # Least privilege: `contents: read` to check out, `packages: write` to push.
 # Nothing else is needed, and no long-lived registry secret: GITHUB_TOKEN is
@@ -74,7 +70,7 @@ jobs:
           fi
 
   images:
-    name: ${{ matrix.image }}
+    name: image
     # No image is pushed for a tag whose chart disagrees with it.
     needs: chart
     runs-on: ubuntu-24.04
@@ -82,18 +78,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      # One image failing must not cancel the other: knowing which half of the
-      # release broke is the point of the matrix.
-      fail-fast: false
-      matrix:
-        include:
-          - image: c11n-caddy
-            context: .
-            dockerfile: deploy/caddy/Dockerfile
-          - image: c11n-pocketbase
-            context: deploy/pocketbase
-            dockerfile: deploy/pocketbase/Dockerfile
     steps:
       - uses: actions/checkout@v7
 
@@ -120,18 +104,18 @@ jobs:
 
       - uses: docker/build-push-action@v7
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
+          context: .
+          file: deploy/c11n/Dockerfile
           platforms: linux/amd64,linux/arm64
           # Push only: no `load`, which a multi-arch build cannot do anyway.
           push: true
           tags: |
-            ghcr.io/huffduff/${{ matrix.image }}:${{ steps.version.outputs.version }}
-            ghcr.io/huffduff/${{ matrix.image }}:sha-${{ steps.version.outputs.short }}
-          # The Dockerfiles' ARG defaults are the pins (scripts/check-pins.mjs
+            ghcr.io/huffduff/c11n:${{ steps.version.outputs.version }}
+            ghcr.io/huffduff/c11n:sha-${{ steps.version.outputs.short }}
+          # The Dockerfile's ARG defaults are the pins (scripts/check-pins.mjs
           # enforces them), so no build args are passed here on purpose: a
           # release must not be able to drift from what CI tested.
           provenance: true
           sbom: true
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          cache-from: type=gha,scope=c11n
+          cache-to: type=gha,mode=max,scope=c11n

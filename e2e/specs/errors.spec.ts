@@ -95,14 +95,20 @@ test.describe('6.8 overlay error beacon', () => {
     await expect(page.locator('.c11n-composer-error'), `requests: ${createRequests.join(' | ')}`).toBeVisible()
 
     await expect
-      .poll(async () => (await listAsSuperuser(request)).length, {
-        message: 'the overlay failure was beaconed',
-        timeout: 15_000,
-      })
-      .toBeGreaterThan(0)
+      .poll(
+        async () =>
+          (await listAsSuperuser(request)).some(
+            (r) => r.message.includes('overlay api 500') && r.user === client.id,
+          ),
+        {
+          message: 'the overlay failure was beaconed',
+          timeout: 15_000,
+        },
+      )
+      .toBe(true)
 
     let rows = await listAsSuperuser(request)
-    const apiRow = rows.find((r) => r.message.includes('overlay api 500'))
+    const apiRow = rows.find((r) => r.message.includes('overlay api 500') && r.user === client.id)
     expect(apiRow, 'the overlay API-failure row is what this test is about').toBeDefined()
     expect(apiRow!.user, 'the row belongs to the signed-in reviewer').toBe(client.id)
     expect(apiRow!.url, 'the page key, not the full URL').toBe('/')
@@ -113,7 +119,7 @@ test.describe('6.8 overlay error beacon', () => {
     }
 
     // ---- 2. a host-app error is never reported --------------------------
-    const before = rows.length
+    const before = rows.filter((r) => r.user === client.id).length
     await page.evaluate(() => {
       setTimeout(() => {
         throw new Error('host app only, never reported')
@@ -122,7 +128,7 @@ test.describe('6.8 overlay error beacon', () => {
     await page.waitForTimeout(3000)
     const afterHost = await listAsSuperuser(request)
     expect(
-      afterHost.length,
+      afterHost.filter((r) => r.user === client.id).length,
       `the host error added no row (rows: ${afterHost.map((r) => r.message).join(' | ')})`,
     ).toBe(before)
     expect(afterHost.some((r) => r.message.includes('host app only'))).toBe(false)
@@ -132,19 +138,22 @@ test.describe('6.8 overlay error beacon', () => {
     // overlay failure at the same call site, so the client collapses the batch
     // and the server folds it into the row already there.
     rows = await listAsSuperuser(request)
-    const countBefore = rows.find((r) => r.message.includes('overlay api 500'))!.count
+    const countBefore = rows.find((r) => r.message.includes('overlay api 500') && r.user === client.id)!.count
     for (let i = 0; i < 4; i++) {
       await page.locator('.c11n-composer-save').click()
       await page.waitForTimeout(300)
     }
     await expect
       .poll(
-        async () => (await listAsSuperuser(request)).find((r) => r.message.includes('overlay api 500'))?.count ?? 0,
+        async () =>
+          (await listAsSuperuser(request)).find(
+            (r) => r.message.includes('overlay api 500') && r.user === client.id,
+          )?.count ?? 0,
         { message: 'repeats folded into the same row', timeout: 15_000 },
       )
       .toBeGreaterThanOrEqual(countBefore + 4)
     rows = await listAsSuperuser(request)
-    const spam = rows.filter((r) => r.message.includes('overlay api 500'))
+    const spam = rows.filter((r) => r.message.includes('overlay api 500') && r.user === client.id)
     expect(spam, 'still exactly one row').toHaveLength(1)
 
     // ---- owner/team can read it; a client cannot ------------------------
@@ -196,31 +205,35 @@ test.describe('6.8 overlay error beacon', () => {
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message }) })
     })
 
-    await page.keyboard.press('c')
-    await expect(page.locator('.c11n-capture-layer')).toBeVisible()
-    await clickAppPoint(page, '#hero-title')
-    await page.locator('.c11n-composer-text').fill('page identity probe')
+    const openComposer = async () => {
+      await page.keyboard.press('c')
+      await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+      await clickAppPoint(page, '#hero-title')
+      await expect(page.locator('.c11n-composer')).toBeVisible()
+      await page.locator('.c11n-composer-text').fill('page identity probe')
+    }
+    const urlOf = async (msg: string) =>
+      (await listAsSuperuser(request)).find((r) => r.message === msg && r.user === client.id)?.url
 
     // A review link / OAuth callback: the bearer lives in the fragment and the
-    // query, and neither may reach the beacon.
+    // query, and neither may reach the beacon. The path is set BEFORE the
+    // composer opens: a path change is a page change, and the overlay closes
+    // the composer on it (so each probe re-opens it).
     await page.evaluate(() => history.replaceState(null, '', '/pricing?token=SECRET#t=abcdef'))
+    await openComposer()
     await page.locator('.c11n-composer-save').click()
     await expect
-      .poll(
-        async () => (await listAsSuperuser(request)).find((r) => r.message === 'identity probe fragment')?.url,
-        { message: 'the fragment report landed', timeout: 15_000 },
-      )
+      .poll(() => urlOf('identity probe fragment'), { message: 'the fragment report landed', timeout: 15_000 })
       .toBe('/pricing')
 
     // A hash router: the route survives, the query inside it does not.
+    await page.locator('.c11n-composer-cancel').click()
     message = 'identity probe router'
     await page.evaluate(() => history.replaceState(null, '', '/#/reset?token=SECRET'))
+    await openComposer()
     await page.locator('.c11n-composer-save').click()
     await expect
-      .poll(
-        async () => (await listAsSuperuser(request)).find((r) => r.message === 'identity probe router')?.url,
-        { message: 'the router report landed', timeout: 15_000 },
-      )
+      .poll(() => urlOf('identity probe router'), { message: 'the router report landed', timeout: 15_000 })
       .toBe('/#/reset')
 
     const rows = await listAsSuperuser(request)
@@ -268,13 +281,16 @@ test.describe('6.8 overlay error beacon', () => {
 
     await expect
       .poll(
-        async () => (await listAsSuperuser(request)).some((r) => r.message.includes('app fetch refused')),
+        async () =>
+          (await listAsSuperuser(request)).some(
+            (r) => r.message.includes('app fetch refused') && r.user === client.id,
+          ),
         { message: 'the overlay catch reported the failure', timeout: 15_000 },
       )
       .toBe(true)
 
     let rows = await listAsSuperuser(request)
-    const row = rows.find((r) => r.message.includes('app fetch refused'))!
+    const row = rows.find((r) => r.message.includes('app fetch refused') && r.user === client.id)!
     expect(row.context).toBe('api.request')
     for (const line of row.stack.split('\n').filter(Boolean)) {
       expect(line, 'only overlay frames survive').toContain('/__c11n/overlay.js')
@@ -303,12 +319,15 @@ test.describe('6.8 overlay error beacon', () => {
     await page.locator('.c11n-composer-save').click()
     await expect
       .poll(
-        async () => (await listAsSuperuser(request)).filter((r) => r.message === 'beacon still alive').length,
+        async () =>
+          (await listAsSuperuser(request)).filter(
+            (r) => r.message === 'beacon still alive' && r.user === client.id,
+          ).length,
         { message: 'the control report landed', timeout: 15_000 },
       )
       .toBe(1)
     rows = await listAsSuperuser(request)
-    const control = rows.find((r) => r.message === 'beacon still alive')!
+    const control = rows.find((r) => r.message === 'beacon still alive' && r.user === client.id)!
     expect(control.url).toBe('/')
     expect(control.stack).toContain('/__c11n/overlay.js')
     expect(control.stack).not.toContain('app frame omitted')

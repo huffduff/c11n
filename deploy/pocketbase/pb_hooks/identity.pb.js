@@ -3,7 +3,7 @@
 // (ADR 0006, ADR 0008). Phase 3 task 3.1 starts here with the role default;
 // 3.3, 3.4 and 3.6 add the hook routes below it.
 //
-// JSVM facts this file is written around, all verified on 0.39.11 (see
+// JSVM facts this file is written around, all verified on 0.40.6 (see
 // .stack/pb_data/types.d.ts after a `scripts/stack.sh up`):
 //
 //  - A top-level `function` is NOT in scope inside a handler that runs later
@@ -509,7 +509,7 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
 // Every route resolves the user from the cookie the same way, and every route
 // rejects anything that is not a `users` record: findAuthRecordByToken(token,
 // "auth") happily accepts a `_superusers` token and returns the admin record
-// (verified on 0.39.11), so without the collection check an admin token in the
+// (verified on 0.40.6), so without the collection check an admin token in the
 // cookie would be a valid session for the proxy gate.
 routerAdd("GET", "/api/c11n/session", (e) => {
   // M-3: this route's answers (200, 401 and the 302 to the sign-in page) are

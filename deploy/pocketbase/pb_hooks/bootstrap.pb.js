@@ -9,7 +9,7 @@
 // operator can read it with `kubectl logs` (or .stack/pocketbase.log locally).
 //
 // Why this is a router middleware and not a boot hook (all three verified on
-// 0.39.11, two of them the hard way):
+// 0.40.6, two of them the hard way):
 //
 //  1. There is no JS `onServe`. plugins/jsvm/binds.go binds every app `On*`
 //     hook EXCEPT OnServe ("excludeHooks := []string{\"OnServe\"}"), so a

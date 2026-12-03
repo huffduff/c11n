@@ -61,7 +61,7 @@ const sessionCookieSecure = () => {
 }
 
 const setSessionCookie = (e, user, ttlDays) => {
-  // `newStaticAuthToken` takes NANOseconds (verified on 0.39.11).
+  // `newStaticAuthToken` takes NANOseconds (verified on 0.40.6).
   const token = user.newStaticAuthToken(ttlDays * 86400 * 1000000000)
   const secure = sessionCookieSecure()
   e.setCookie(

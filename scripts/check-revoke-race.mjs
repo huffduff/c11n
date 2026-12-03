@@ -15,7 +15,7 @@
 // answered 200 again. The fix is targeted SQL for the lifecycle columns; this
 // check fails if a full-record save comes back to the renew path.
 //
-// PocketBase 0.39 does NOT crash on concurrent hook handlers — the crash that
+// PocketBase 0.40 does NOT crash on concurrent hook handlers — the crash that
 // once looked like a JSVM limit was a JS function stored in `$app.store()`
 // (see scripts/check-pb-concurrency.mjs). So this is a real HTTP race: N
 // iterations, each firing a revoke by the owner, several renewals with the

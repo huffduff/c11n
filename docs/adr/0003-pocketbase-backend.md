@@ -18,12 +18,13 @@ a separate service.
 - **Single writer.** SQLite means one PocketBase replica per site. That fits
   ADR 0005.
 - **The default `users` collection allows public signup** (`createRule: ""`,
-  verified on 0.39.11). Our migrations must close it explicitly (plan
+  verified on 0.40.6). Our migrations must close it explicitly (plan
   Phase 2).
 - Hooks must not nest transactions on a different app handle. The shipped
   `seq` hook did, and it deadlocked (assessment B2). The rule: use
   `onRecordCreateExecute` and `e.app`. That pattern was verified on 0.39.11
-  with 13 creates, 10 of them concurrent: seqs 1..13, all unique.
+  and re-verified on 0.40.6 with 13 creates, 10 of them concurrent: seqs
+  1..13, all unique.
 - **Server and SDK are versioned together.** As of this ADR the pins are
   PocketBase server **0.40.6** (`scripts/tools.env`, the base image and the
   release zip) and the `pocketbase` JS SDK **0.28.2** (exact, no range, in

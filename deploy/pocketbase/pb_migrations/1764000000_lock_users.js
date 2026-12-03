@@ -3,7 +3,7 @@
 // S1 — close public signup on the users collection.
 //
 // PocketBase's built-in `users` collection ships with `createRule: ""`, and an
-// empty rule means "anyone, no auth required" (verified on 0.39.11, and on
+// empty rule means "anyone, no auth required" (verified on 0.40.6, and on
 // this repo by the signup spec: an anonymous POST to
 // /api/collections/users/records returned 200 before this migration).
 //

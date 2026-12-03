@@ -461,7 +461,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
 
       // Replies carry no project field — the project lives on the parent
       // comment — so the subscription is scoped through the relation:
-      // `comment.project = <id>`. PocketBase 0.39 applies realtime filters
+      // `comment.project = <id>`. PocketBase 0.40 applies realtime filters
       // server-side, including relation traversal (proved by
       // e2e/specs/realtime-scope.spec.ts: a reply in project Y never reaches
       // a project-X subscriber). Without it, every authenticated user would

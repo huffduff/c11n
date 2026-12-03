@@ -22,7 +22,7 @@
 // missing", not the primary guard — this file is.
 //
 // `e.record.original()` returns the DB state before the request was applied
-// (types.d.ts, 0.39.11), so a client that echoes unchanged fields back — a
+// (types.d.ts, 0.40.6), so a client that echoes unchanged fields back — a
 // full-record PUT, or a PATCH built from a form — is still accepted. Only a
 // real change is rejected.
 //
@@ -49,13 +49,13 @@
 //
 // The cap is measured in real UTF-8 BYTES. On create the JSVM hands a json
 // value back as its raw bytes — a plain Array of numbers, one per byte
-// (verified on 0.39.11: a 3072-byte ASCII payload arrives as an array of 3072
+// (verified on 0.40.6: a 3072-byte ASCII payload arrives as an array of 3072
 // numbers, and a 1500-emoji payload as 6000). `JSON.stringify` of that array
 // would count ~4 characters per byte and quietly turn the cap into ~1 KB.
 // TextEncoder does not exist in the goja JSVM (also verified), which is why
 // this does not try to re-encode the value.
 //
-// The array is the ONLY shape 0.39.11 produces here. A non-array is therefore
+// The array is the ONLY shape 0.40.6 produces here. A non-array is therefore
 // a broken assumption, not a case to guess at: the previous code had a
 // hand-rolled UTF-8 fallback for it that nothing could reach or test. It now
 // fails closed (400) instead, because a silent miscount is a storage cap that

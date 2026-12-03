@@ -64,7 +64,14 @@ ADR 0011 "One c11n binary" (amends 0002 mechanism, 0003 pins/hooks host, 0005 pa
 
 ## Baseline
 
-Full controller run of every leg on `main` (065918b) before T1: see "Results" below.
+Full controller run of every leg on `main` (065918b), 2026-12-03:
+- PASS: npm ci, check:pins, typecheck, build, unit, fetch-tools, go fixture tests, all eight
+  `check:*`, chart lint, check:chart, kubeconform, image-context.
+- e2e: vite 228 passed / 4 failed / 18 skipped; go 234 / 4 / 12; realworld 12 / 1.
+- **Every failure is a `*-webkit` project** (errors.spec.ts ×3, mobile.spec.ts ×1): this host is
+  missing WebKit's system libraries (libgtk-4, gstreamer, …; no sudo). Environment, not code. CI
+  installs them (`playwright install --with-deps`). WebKit legs must be verified elsewhere (CI, or a
+  Playwright container on the closedcloud cluster).
 
 ## Results
 

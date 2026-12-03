@@ -34,6 +34,33 @@ func TestStripSessionCookie(t *testing.T) {
 	}
 }
 
+func TestStripSessionCookieAcrossHeaderLines(t *testing.T) {
+	h := http.Header{"Cookie": {
+		"a=1",
+		"c11n_session=secret; b=2",
+		"c=3; c11n_session=also",
+	}}
+	stripSessionCookie(h)
+	got := h.Values("Cookie")
+	want := []string{"a=1", "b=2", "c=3"}
+	if len(got) != len(want) {
+		t.Fatalf("Cookie lines = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestStripSessionCookieDeletesOnlySessionLines(t *testing.T) {
+	h := http.Header{"Cookie": {"c11n_session=one", " c11n_session=two "}}
+	stripSessionCookie(h)
+	if lines := h.Values("Cookie"); len(lines) != 0 {
+		t.Fatalf("Cookie survived: %#v", lines)
+	}
+}
+
 func TestRenameSessionSetCookies(t *testing.T) {
 	h := http.Header{}
 	h.Add("Set-Cookie", "c11n_session=evil; Path=/; HttpOnly")

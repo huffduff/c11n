@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 )
 
 // Gate is D4: the JS session hook stays the single source of truth, and the Go
@@ -40,6 +39,9 @@ func (g *Gate) Check(w http.ResponseWriter, r *http.Request) bool {
 	req.TransferEncoding = nil
 	req.Header = r.Header.Clone()
 	req.Header.Del("Content-Length")
+	// The edge already sanitised these, but doing it again is idempotent and
+	// keeps a directly-invoked Gate from trusting a client value.
+	sanitizeForwarded(req)
 
 	originalURI := r.RequestURI
 	if originalURI == "" {
@@ -47,9 +49,6 @@ func (g *Gate) Check(w http.ResponseWriter, r *http.Request) bool {
 	}
 	req.Header.Set("X-Forwarded-Method", r.Method)
 	req.Header.Set("X-Forwarded-Uri", originalURI)
-	req.Header.Set("X-Forwarded-Host", r.Host)
-	req.Header.Set("X-Forwarded-Proto", requestScheme(r))
-	req.Header.Set("X-Forwarded-For", forwardedFor(r))
 
 	rec := httptest.NewRecorder()
 	g.pb.ServeHTTP(rec, req)
@@ -79,31 +78,31 @@ func (g *Gate) Check(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// requestScheme is Caddy's {http.request.scheme}: TLS or a trusted
-// X-Forwarded-Proto set by a TLS-terminating front end, else http.
-func requestScheme(r *http.Request) string {
-	if r.TLS != nil {
-		return "https"
-	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		return proto
-	}
-	return "http"
-}
+// sanitizeForwarded gives every in-process consumer a forwarding view that
+// cannot be influenced by the client. deploy/Caddyfile was the reference: with
+// no trusted_proxies, Caddy discarded the inbound X-Forwarded-* and Forwarded
+// and set its own. This listener is plain HTTP behind a TLS-terminating
+// ingress, so "its own" scheme is http even when the ingress says https — the
+// ingress's value is as client-controlled as the browser's, and C11N_PUBLIC_URL
+// (not this header) is the authoritative origin for the same-origin hooks.
+func sanitizeForwarded(r *http.Request) {
+	h := r.Header
+	h.Del("Forwarded")
+	h.Del("X-Forwarded-For")
+	h.Del("X-Forwarded-Proto")
+	h.Del("X-Forwarded-Host")
 
-// forwardedFor appends the direct peer to any existing X-Forwarded-For, the
-// way a reverse proxy does.
-func forwardedFor(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
 	}
-	prior := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-	if prior == "" {
-		return host
+	h.Set("X-Forwarded-Proto", proto)
+	h.Set("X-Forwarded-Host", r.Host)
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
 	}
-	if host == "" {
-		return prior
+	if host != "" {
+		h.Set("X-Forwarded-For", host)
 	}
-	return prior + ", " + host
 }

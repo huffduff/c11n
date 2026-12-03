@@ -119,6 +119,49 @@ func TestContentType(t *testing.T) {
 	}
 }
 
+func TestSymlinkEscapingRootIs404(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "passwd.txt")
+	if err := os.WriteFile(outside, []byte("root:x:0:0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "passwd.txt")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	// A symlinked directory escaping the root too.
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret"), []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(root, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/p/passwd.txt", "/p/dir/secret", "/p/dir/"} {
+		rec := serve(h, http.MethodGet, target)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s = %d %q, want 404", target, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "root:") || strings.Contains(rec.Body.String(), "nope") {
+			t.Errorf("%s leaked outside content: %q", target, rec.Body.String())
+		}
+	}
+}
+
+func TestSymlinkInsideRootIsServed(t *testing.T) {
+	h, root := newHandler(t)
+	if err := os.Symlink(filepath.Join(root, "app.js"), filepath.Join(root, "alias.js")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	rec := serve(h, http.MethodGet, "/p/alias.js")
+	if rec.Code != http.StatusOK || rec.Body.String() != "console.log(1)" {
+		t.Fatalf("inside-root symlink = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestOutsidePrefix(t *testing.T) {
 	h, _ := newHandler(t)
 	rec := serve(h, http.MethodGet, "/other/app.js")

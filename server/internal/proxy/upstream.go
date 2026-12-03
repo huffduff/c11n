@@ -78,6 +78,14 @@ func injectionApplies(res *http.Response) bool {
 	if res.StatusCode < 200 || res.StatusCode == http.StatusNoContent || res.StatusCode == http.StatusNotModified {
 		return false
 	}
+	// A partial response is a byte range of a representation: injecting into
+	// it would corrupt both the range (Content-Range's length no longer
+	// matches) and the document. Caddy's `replace` ran on every HTML body,
+	// but a Range request is the one case where the overlay must simply not
+	// load.
+	if res.StatusCode == http.StatusPartialContent || res.Header.Get("Content-Range") != "" {
+		return false
+	}
 	enc := strings.TrimSpace(res.Header.Get("Content-Encoding"))
 	return enc == "" || strings.EqualFold(enc, "identity")
 }
@@ -93,33 +101,40 @@ func isHTML(contentType string) bool {
 }
 
 // stripSessionCookie removes every c11n_session pair from the request Cookie
-// header, preserving the app's own cookies in their original order. If nothing
-// is left the header is deleted.
+// headers, preserving the app's own cookies in their original order and the
+// line structure (net/http allows several Cookie header lines). The header is
+// deleted only when nothing is left.
 func stripSessionCookie(h http.Header) {
-	raw := h.Get("Cookie")
-	if raw == "" {
+	raw := h["Cookie"]
+	if len(raw) == 0 {
 		return
 	}
-	kept := make([]string, 0, 4)
-	for _, part := range strings.Split(raw, ";") {
-		pair := strings.TrimSpace(part)
-		if pair == "" {
-			continue
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		kept := make([]string, 0, 4)
+		for _, part := range strings.Split(line, ";") {
+			pair := strings.TrimSpace(part)
+			if pair == "" {
+				continue
+			}
+			name := pair
+			if i := strings.IndexByte(pair, '='); i >= 0 {
+				name = pair[:i]
+			}
+			if name == "c11n_session" {
+				continue
+			}
+			kept = append(kept, pair)
 		}
-		name := pair
-		if i := strings.IndexByte(pair, '='); i >= 0 {
-			name = pair[:i]
+		if len(kept) > 0 {
+			out = append(out, strings.Join(kept, "; "))
 		}
-		if name == "c11n_session" {
-			continue
-		}
-		kept = append(kept, pair)
 	}
-	if len(kept) == 0 {
+	if len(out) == 0 {
 		h.Del("Cookie")
 		return
 	}
-	h.Set("Cookie", strings.Join(kept, "; "))
+	h["Cookie"] = out
 }
 
 // renameSessionSetCookies rewrites a c11n_session Set-Cookie (name matched

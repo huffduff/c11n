@@ -443,6 +443,81 @@ func TestWebsocketUpgradeTunnels(t *testing.T) {
 	}
 }
 
+func TestPartialContentNeverInjected(t *testing.T) {
+	const doc = "<html><head></head><body>0123456789</body></html>"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.Header.Get("Range") != "" {
+			w.Header().Set("Content-Range", "bytes 0-9/47")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, doc[:10])
+			return
+		}
+		// A 200 that still carries Content-Range (some servers do) is a
+		// partial representation too.
+		w.Header().Set("Content-Range", "bytes 0-9/47")
+		_, _ = io.WriteString(w, doc[:10])
+	}))
+	defer upstream.Close()
+	proxyServer := newProxyTo(t, upstream.URL)
+	defer proxyServer.Close()
+
+	for _, headers := range []map[string]string{{"Range": "bytes=0-9"}, nil} {
+		res := get(t, http.DefaultClient, proxyServer.URL+"/", headers)
+		body, _ := io.ReadAll(res.Body)
+		if strings.Contains(string(body), injectScript) {
+			t.Errorf("headers %v: partial body was injected: %q", headers, body)
+		}
+		if string(body) != doc[:10] {
+			t.Errorf("headers %v: body = %q", headers, body)
+		}
+		if got := res.Header.Get("Content-Range"); got == "" {
+			t.Errorf("headers %v: Content-Range was lost", headers)
+		}
+	}
+}
+
+func TestClientForwardedHeadersNeverReachUpstream(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		seen http.Header
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = r.Header.Clone()
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	proxyServer := newProxyTo(t, upstream.URL)
+	defer proxyServer.Close()
+
+	res := get(t, http.DefaultClient, proxyServer.URL+"/", map[string]string{
+		"X-Forwarded-Proto": "https",
+		"X-Forwarded-For":   "203.0.113.9",
+		"X-Forwarded-Host":  "evil.example",
+		"Forwarded":         "for=203.0.113.9;proto=https",
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := seen.Get("X-Forwarded-Proto"); got != "http" {
+		t.Errorf("X-Forwarded-Proto = %q, want this listener's http", got)
+	}
+	if got := seen.Get("X-Forwarded-For"); strings.Contains(got, "203.0.113.9") {
+		t.Errorf("X-Forwarded-For = %q, the client value must be dropped", got)
+	}
+	if got := seen.Get("X-Forwarded-Host"); got != "review.test" {
+		t.Errorf("X-Forwarded-Host = %q", got)
+	}
+	if got := seen.Get("Forwarded"); got != "" {
+		t.Errorf("Forwarded = %q, must be dropped", got)
+	}
+}
+
 func TestUpstreamTLSVerifyAndInsecure(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("tls ok"))

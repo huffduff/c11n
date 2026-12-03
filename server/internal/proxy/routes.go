@@ -61,13 +61,18 @@ func New(opts Options) (*Handler, error) {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 0. One place at the edge decides what any X-Forwarded-* means; the
+	// hooks and the in-process PocketBase routes then read a value no client
+	// can forge. See sanitizeForwarded for why the scheme is the listener's.
+	sanitizeForwarded(r)
+
 	p := r.URL.Path
 
 	// 1. PocketBase's admin UI: 404, never a redirect or a hint that a
 	// PocketBase lives here. No session needed, because this must answer 404
 	// as well to an anonymous visitor.
 	if p == pbPrefix+"/_" || strings.HasPrefix(p, pbPrefix+"/_/") {
-		http.NotFound(w, r)
+		emptyStatus(w, http.StatusNotFound)
 		return
 	}
 
@@ -139,12 +144,12 @@ func (h *Handler) servePocketBase(w http.ResponseWriter, r *http.Request) {
 
 	// I-1: token-minting routes answer 403 before PocketBase sees them.
 	if IsTokenMinting(stripped) {
-		http.Error(w, "forbidden", http.StatusForbidden)
+		emptyStatus(w, http.StatusForbidden)
 		return
 	}
 	// D6: everything else not on the overlay's allow-list is simply absent.
 	if !Allowed(r.Method, stripped) {
-		http.NotFound(w, r)
+		emptyStatus(w, http.StatusNotFound)
 		return
 	}
 
@@ -158,6 +163,13 @@ func (h *Handler) servePocketBase(w http.ResponseWriter, r *http.Request) {
 	h.withCacheControl(w, func(w http.ResponseWriter) {
 		http.StripPrefix(pbPrefix, h.pb).ServeHTTP(w, r)
 	})
+}
+
+// emptyStatus answers like Caddy's bare `respond 403` / `respond 404`: the
+// status line and nosniff, no body, no Content-Type.
+func emptyStatus(w http.ResponseWriter, status int) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
 }
 
 // forceCacheControl sets the header before the response starts and keeps any

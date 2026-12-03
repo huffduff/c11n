@@ -34,9 +34,6 @@ type Config struct {
 	OverlayDir string
 	// SigninDir is served at /__c11n/auth/ (C11N_SIGNIN_DIR). It is public.
 	SigninDir string
-	// PublicAddr is the public proxy listener (the serve command's --http
-	// flag), set only by LoadServe.
-	PublicAddr string
 }
 
 // Defaults mirror the Caddyfile's per-site options.
@@ -54,12 +51,14 @@ func Load(getenv func(string) string) (*Config, error) {
 	return load(getenv)
 }
 
-// LoadServe is Load plus the public listener address (the serve command's
-// --http flag). The public proxy and the raw PocketBase mux must not share an
-// address: both defaulted to 127.0.0.1:8090, and binding the admin listener
-// then failed with a bare "address already in use" only after PocketBase had
-// booted. A plain `c11n serve` with no C11N_ADMIN_ADDR is a configuration
-// mistake, so it fails here with a message that names both knobs.
+// LoadServe is Load plus validation of the public listener address (the serve
+// command's --http flag). The address itself is not stored: the caller already
+// has it (PocketBase binds se.Server.Addr). The public proxy and the raw
+// PocketBase mux must not share an address: both defaulted to 127.0.0.1:8090,
+// and binding the admin listener then failed with a bare "address already in
+// use" only after PocketBase had booted. A plain `c11n serve` with no
+// C11N_ADMIN_ADDR is a configuration mistake, so it fails here with a message
+// that names both knobs.
 func LoadServe(getenv func(string) string, publicAddr string) (*Config, error) {
 	cfg, err := load(getenv)
 	if err != nil {
@@ -74,7 +73,6 @@ func LoadServe(getenv func(string) string, publicAddr string) (*Config, error) {
 	if listenersOverlap(publicAddr, cfg.AdminAddr) {
 		return nil, fmt.Errorf("--http %q and C11N_ADMIN_ADDR %q are the same listener; the public proxy and the raw PocketBase mux need different addresses (e.g. --http 127.0.0.1:8080 with C11N_ADMIN_ADDR 127.0.0.1:8090)", publicAddr, cfg.AdminAddr)
 	}
-	cfg.PublicAddr = publicAddr
 	return cfg, nil
 }
 
@@ -93,7 +91,7 @@ func listenersOverlap(a, b string) bool {
 	}
 	fold := func(host string) string {
 		switch host {
-		case "", "0.0.0.0", "::", "[::]":
+		case "", "0.0.0.0", "::":
 			return "wildcard"
 		case "localhost":
 			return "127.0.0.1"

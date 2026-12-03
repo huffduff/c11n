@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,18 +22,36 @@ import (
 // hooks and migrations. That is the point: the gate, the token block and the
 // allow-list are exercised against the actual /api/c11n/session hook, not a
 // stub.
+// repoPath resolves a path relative to the repository root. It is derived from
+// this file's location (server/internal/proxy/integration_test.go), not from a
+// hard-coded ../../../deploy: the latter breaks in a worktree or when the test
+// is copied. Walking up to the directory that holds go.mod and taking its
+// parent keeps copies working too.
+func repoPath(parts ...string) string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return filepath.Join(parts...)
+	}
+	dir := filepath.Dir(file)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			// dir is the server module root; the repo root is its parent.
+			return filepath.Join(append([]string{filepath.Dir(dir)}, parts...)...)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return filepath.Join(parts...)
+		}
+		dir = parent
+	}
+}
+
 func startRepoPocketBase(t *testing.T) (*pocketbase.PocketBase, http.Handler) {
 	t.Helper()
 
 	dataDir := t.TempDir()
-	hooksDir, err := filepath.Abs("../../../deploy/pocketbase/pb_hooks")
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrationsDir, err := filepath.Abs("../../../deploy/pocketbase/pb_migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	hooksDir := repoPath("deploy", "pocketbase", "pb_hooks")
+	migrationsDir := repoPath("deploy", "pocketbase", "pb_migrations")
 	for _, dir := range []string{hooksDir, migrationsDir} {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			t.Fatalf("repo asset %s: %v", dir, err)

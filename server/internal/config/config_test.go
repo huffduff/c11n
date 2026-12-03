@@ -159,16 +159,13 @@ func TestLoadServeAcceptsDistinctListeners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PublicAddr != "127.0.0.1:18080" {
-		t.Errorf("public = %q", cfg.PublicAddr)
-	}
 	if cfg.AdminAddr != "127.0.0.1:18090" {
 		t.Errorf("admin = %q", cfg.AdminAddr)
 	}
 	// Load alone does not impose a public listener: administration commands
 	// (superuser, migrate) never bind one.
-	if cfg, err := Load(envMap(t, nil)); err != nil || cfg.PublicAddr != "" {
-		t.Fatalf("Load: cfg = %+v, err = %v", cfg, err)
+	if _, err := Load(envMap(t, nil)); err != nil {
+		t.Fatalf("Load: err = %v", err)
 	}
 }
 

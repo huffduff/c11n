@@ -29,6 +29,8 @@ func TestGateForwardsOriginalShape(t *testing.T) {
 	req.Header.Set("Cookie", "a=1; c11n_session=secret")
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Forwarded", "for=203.0.113.9")
 	req.RemoteAddr = "10.0.0.1:5555"
 	rec := httptest.NewRecorder()
 
@@ -55,10 +57,14 @@ func TestGateForwardsOriginalShape(t *testing.T) {
 		t.Errorf("X-Forwarded-Host = %q", got.req.Header.Get("X-Forwarded-Host"))
 	}
 	if got.req.Header.Get("X-Forwarded-Proto") != "http" {
-		t.Errorf("X-Forwarded-Proto = %q", got.req.Header.Get("X-Forwarded-Proto"))
+		t.Errorf("X-Forwarded-Proto = %q, want this listener's http (client said https)", got.req.Header.Get("X-Forwarded-Proto"))
 	}
-	if xff := got.req.Header.Get("X-Forwarded-For"); xff != "203.0.113.9, 10.0.0.1" {
-		t.Errorf("X-Forwarded-For = %q", xff)
+	// Trust nothing: the direct peer replaces, never extends, a client value.
+	if xff := got.req.Header.Get("X-Forwarded-For"); xff != "10.0.0.1" {
+		t.Errorf("X-Forwarded-For = %q, want the direct peer only", xff)
+	}
+	if got.req.Header.Get("Forwarded") != "" {
+		t.Errorf("Forwarded survived: %q", got.req.Header.Get("Forwarded"))
 	}
 	if got.req.Header.Get("Cookie") != "a=1; c11n_session=secret" {
 		t.Errorf("Cookie = %q", got.req.Header.Get("Cookie"))

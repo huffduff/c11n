@@ -13,21 +13,26 @@ import (
 
 // Handler serves files from Root. The prefix is stripped by ServeAt.
 type Handler struct {
-	root string
+	root string // symlink-resolved at New
 }
 
 // New returns a handler for root, which must be an existing directory; the
 // binary validates this at start-up, and a bad root here is a programming
-// error.
+// error. The root is resolved once, so a symlinked root still gives a stable
+// containment prefix.
 func New(root string) (*Handler, error) {
-	info, err := os.Stat(root)
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(resolved)
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() {
 		return nil, &os.PathError{Op: "open", Path: root, Err: os.ErrInvalid}
 	}
-	return &Handler{root: root}, nil
+	return &Handler{root: filepath.Clean(resolved)}, nil
 }
 
 // ServeAt serves r for the URL prefix `prefix`. /prefix and /prefix/ both map
@@ -77,7 +82,20 @@ func (h *Handler) ServeAt(w http.ResponseWriter, r *http.Request, prefix string)
 		}
 	}
 
-	f, err := os.Open(full)
+	// Resolve symlinks and require the target to stay inside the served root:
+	// /__c11n/passwd.txt -> /etc/passwd is not this server's to publish.
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil || !containedIn(h.root, real) {
+		http.NotFound(w, r)
+		return
+	}
+	info, err = os.Stat(real)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+
+	f, err := os.Open(real)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -85,4 +103,13 @@ func (h *Handler) ServeAt(w http.ResponseWriter, r *http.Request, prefix string)
 	defer f.Close()
 
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+// containedIn reports whether target is root or lives under it. Both paths are
+// already cleaned/resolved.
+func containedIn(root, target string) bool {
+	if target == root {
+		return true
+	}
+	return strings.HasPrefix(target, root+string(filepath.Separator))
 }

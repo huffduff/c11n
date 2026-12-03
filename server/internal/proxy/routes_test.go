@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // routesPB is a stand-in PocketBase handler: the session route can answer
@@ -24,6 +25,8 @@ type routesPB struct {
 	lastAuth   string
 	lastCookie string
 	lastMethod string
+	lastHeader http.Header
+	sessionHdr http.Header
 }
 
 func (p *routesPB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -32,8 +35,10 @@ func (p *routesPB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.lastAuth = r.Header.Get("Authorization")
 	p.lastCookie = r.Header.Get("Cookie")
 	p.lastMethod = r.Method
+	p.lastHeader = r.Header.Clone()
 
 	if r.URL.Path == "/api/c11n/session" {
+		p.sessionHdr = r.Header.Clone()
 		for k, v := range p.sessionHeaders {
 			w.Header().Set(k, v)
 		}
@@ -384,7 +389,7 @@ func TestPocketBaseMethodsAreEnforced(t *testing.T) {
 
 func TestPocketBaseSSEStreams(t *testing.T) {
 	release := make(chan struct{})
-	first := make(chan struct{})
+	flushed := make(chan struct{})
 	pb := handlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/c11n/session" {
 			w.Header().Set("X-C11n-User", "user_1")
@@ -395,7 +400,7 @@ func TestPocketBaseSSEStreams(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: one\n\n"))
 		w.(http.Flusher).Flush()
-		close(first)
+		close(flushed)
 		<-release
 		_, _ = w.Write([]byte("data: two\n\n"))
 	})
@@ -405,28 +410,51 @@ func TestPocketBaseSSEStreams(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/__c11n/pb/api/realtime", nil)
 	req.Header.Set("Cookie", "c11n_session=live")
-	res, err := http.DefaultClient.Do(req)
+	res, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
 	reader := bufio.NewReader(res.Body)
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
+
+	readLine := func(what string) string {
+		t.Helper()
+		done := make(chan struct{})
+		var line string
+		var readErr error
+		go func() {
+			line, readErr = reader.ReadString('\n')
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			// A buffering regression does not error: it simply never
+			// arrives. Fail instead of hanging until the test timeout.
+			t.Fatalf("%s: no SSE event within 5s (route or Cache-Control wrapper buffered)", what)
+		}
+		if readErr != nil {
+			t.Fatalf("%s: %v", what, readErr)
+		}
+		return line
 	}
-	if line != "data: one\n" {
+
+	if line := readLine("first event"); line != "data: one\n" {
 		t.Fatalf("first line = %q", line)
 	}
 	select {
-	case <-first:
-	default:
-		// The first event arrived while the handler is blocked on release:
-		// the route and its Cache-Control wrapper did not buffer.
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream handler never flushed its first event")
 	}
+	// Still blocked on release: the client got the event while the handler
+	// was open, so the route and its wrapper did not buffer.
 	close(release)
-	if _, err := reader.ReadString('\n'); err != nil {
-		t.Fatalf("second event: %v", err)
+	if line := readLine("event separator"); line != "\n" {
+		t.Fatalf("separator = %q", line)
+	}
+	if line := readLine("second event"); line != "data: two\n" {
+		t.Fatalf("second line = %q", line)
 	}
 }
 
@@ -438,5 +466,105 @@ func TestOverlayResponseBody(t *testing.T) {
 	}
 	if rec.Body.Len() != 0 {
 		t.Errorf("HEAD body = %q", rec.Body.String())
+	}
+}
+
+// TestEdgeSanitizesForwardedHeaders drops everything a client claims about its
+// transport: the hooks read X-Forwarded-Proto and must see this listener's own
+// view (plain http), exactly as Caddy overwrote it (trust nothing by default).
+// C11N_PUBLIC_URL stays the authoritative origin for the same-origin hooks.
+func TestEdgeSanitizesForwardedHeaders(t *testing.T) {
+	spoofed := map[string]string{
+		"X-Forwarded-Proto": "https",
+		"X-Forwarded-For":   "203.0.113.9",
+		"X-Forwarded-Host":  "evil.example",
+		"Forwarded":         "for=203.0.113.9;proto=https",
+	}
+	for _, target := range []string{"/__c11n/pb/api/c11n/me", "/__c11n/auth/claim", "/"} {
+		t.Run(target, func(t *testing.T) {
+			pb := &routesPB{}
+			h, _ := newRoutes(t, pb)
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Host = "review.test"
+			req.RemoteAddr = "192.0.2.1:1234"
+			for k, v := range spoofed {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			// The gate's own /api/c11n/session probe.
+			if pb.sessionHdr != nil {
+				assertForwarded(t, "gate", pb.sessionHdr)
+				if got := pb.sessionHdr.Get("X-Forwarded-Method"); got != http.MethodGet {
+					t.Errorf("gate X-Forwarded-Method = %q", got)
+				}
+				if got := pb.sessionHdr.Get("X-Forwarded-Uri"); got != target {
+					t.Errorf("gate X-Forwarded-Uri = %q, want %q", got, target)
+				}
+			}
+			// The in-process PocketBase route, when this target reached it.
+			if pb.lastHeader != nil && pb.lastPath != "/api/c11n/session" {
+				assertForwarded(t, "PocketBase", pb.lastHeader)
+			}
+		})
+	}
+}
+
+func assertForwarded(t *testing.T, who string, h http.Header) {
+	t.Helper()
+	if got := h.Get("X-Forwarded-Proto"); got != "http" {
+		t.Errorf("%s X-Forwarded-Proto = %q, want http (client value must not be trusted)", who, got)
+	}
+	if got := h.Get("X-Forwarded-For"); got != "192.0.2.1" {
+		t.Errorf("%s X-Forwarded-For = %q, want the direct peer", who, got)
+	}
+	if got := h.Get("X-Forwarded-Host"); got != "review.test" {
+		t.Errorf("%s X-Forwarded-Host = %q", who, got)
+	}
+	if got := h.Get("Forwarded"); got != "" {
+		t.Errorf("%s Forwarded = %q, want the client value dropped", who, got)
+	}
+}
+
+// TestPocketBaseAuthorizationAcrossCookieLines: net/http allows several Cookie
+// header lines; the first c11n_session across them (in wire order) is the one
+// Go's r.Cookie would pick.
+func TestPocketBaseAuthorizationAcrossCookieLines(t *testing.T) {
+	pb := &routesPB{}
+	h, _ := newRoutes(t, pb)
+	req := httptest.NewRequest(http.MethodGet, "/__c11n/pb/api/c11n/me", nil)
+	req.Host = "review.test"
+	req.Header["Cookie"] = []string{"a=1", "b=2; c11n_session=first-line", "c11n_session=second"}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if pb.lastAuth != "first-line" {
+		t.Errorf("Authorization = %q, want the first c11n_session across lines", pb.lastAuth)
+	}
+}
+
+func TestErrorBodiesAreEmptyLikeCaddyRespond(t *testing.T) {
+	pb := &routesPB{}
+	h, _ := newRoutes(t, pb)
+	for _, tc := range []struct {
+		name, target string
+		want         int
+	}{
+		{"token minting", "/__c11n/pb/api/collections/users/auth-refresh", http.StatusForbidden},
+		{"admin ui", "/__c11n/pb/_/", http.StatusNotFound},
+		{"unlisted", "/__c11n/pb/api/settings", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := do(h, http.MethodGet, tc.target, map[string]string{"Cookie": "c11n_session=x"})
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if rec.Body.Len() != 0 {
+				t.Errorf("body = %q, want empty (Caddy respond)", rec.Body.String())
+			}
+		})
 	}
 }

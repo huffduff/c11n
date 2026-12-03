@@ -1,17 +1,20 @@
 # c11n CI
 #
-# Three independent jobs:
+# Four independent jobs:
 #   - overlay: typecheck, build, and test the Vue overlay bundle; checks the
-#     S4 supply-chain pins (scripts/check-pins.mjs); uploads the built
-#     overlay.js as an artifact. Also lints the workflows.
+#     supply-chain pins (scripts/check-pins.mjs, including the one image's
+#     Dockerfile ARGs); uploads the built overlay.js as an artifact. Also lints
+#     the workflows.
+#   - server:  the Go half. gofmt, go vet and `go test -race` on server/, which
+#     is the binary the e2e job and the image run.
 #   - e2e:     the real verification. Runs the whole Playwright suite against
-#     the full stack (PocketBase + Caddy + an upstream) once per fixture:
+#     the full stack (one c11n binary + an upstream) once per fixture:
 #     `vite` (dev server) and `go` (the production topology) run the demo
 #     suite; `realworld` runs only the Phase 4 compatibility probe against
 #     mutoe/vue3-realworld-example-app at its pin (ADR 0009).
-#   - docker:  smoke-builds both deploy images (deploy/caddy, deploy/pocketbase).
-#     It only proves the Dockerfiles build — no container is run, so treat a
-#     green docker job as "the images compile", not "the deployment works".
+#   - docker:  proves the one image builds (deploy/c11n/Dockerfile, repo-root
+#     context). No container is run, so treat a green docker job as "the image
+#     compiles", not "the deployment works".
 
 name: ci
 
@@ -44,9 +47,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # S4 pins, checked without a browser or a stack: the Dockerfiles and
-      # scripts/tools.env must agree, and the pocketbase zip must be verified
-      # by checksum. (scripts/check-pins.mjs; no deps, milliseconds.)
+      # Supply-chain pins, checked without a browser or a stack: server/go.mod,
+      # the SDK pair, .tool-versions and the one image's Dockerfile ARGs must
+      # agree. (scripts/check-pins.mjs; no deps, milliseconds.)
       - name: Check supply-chain pins
         run: npm run check:pins
 
@@ -78,10 +81,50 @@ jobs:
           path: packages/overlay/dist/overlay.js
           if-no-files-found: error
 
+  # The Go half: the binary the e2e suite and the image run. Everything here
+  # gates on server/ alone, so a proxy/config change fails in ~a minute instead
+  # of after a browser install.
+  #
+  # `go test -race` matters more than it looks: the gate calls the session hook
+  # in-process while PocketBase serves, and D3 keeps the hooks in goja, so a
+  # data race is a realistic failure mode (the `$app.store()` crash class).
+  server:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-go reads `.tool-versions` (asdf format); module cache keyed on
+      # server/go.sum so a dependency bump re-downloads and nothing else does.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .tool-versions
+          cache-dependency-path: server/go.sum
+
+      # gofmt is a hard gate, not advice: an unformatted file in a repo that
+      # claims to be formatted is a review comment every time.
+      - name: gofmt
+        working-directory: server
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would change:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: server
+        run: go vet ./...
+
+      - name: go test -race
+        working-directory: server
+        run: go test -race ./...
+
   # The real verification: the whole suite against the whole stack, once per
   # topology. The actions are pinned to the same runner label as the other
-  # jobs; no Docker daemon is involved (scripts/fetch-tools.sh builds Caddy
-  # with xcaddy and downloads PocketBase).
+  # jobs; no Docker daemon is involved (scripts/fetch-tools.sh compiles the
+  # c11n binary from server/).
   #
   # `realworld` is a matrix leg rather than a separate job because every step
   # is the same one the demo fixtures run (`npm test -w e2e` selects the
@@ -121,35 +164,24 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
 
-      # xcaddy (for the Caddy build) and the go fixture's server both need go.
-      # setup-go reads `.tool-versions` (asdf format) — support landed in v6,
-      # so v5 and older misparse the whole file as a version string.
-      # Cache disabled on purpose: examples/demo-go-server is stdlib-only, so
-      # there is no go.sum for setup-go to key a module cache on.
+      # The c11n binary (server/) is compiled by scripts/fetch-tools.sh, so the
+      # module cache is keyed on server/go.sum. setup-go reads `.tool-versions`
+      # (asdf format; support landed in v6, so v5 and older misparse the file).
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
-          cache: false
+          cache-dependency-path: server/go.sum
 
-      # The pinned binaries (.tools/caddy, .tools/pocketbase) are expensive to
-      # build/download and depend only on scripts/tools.env — plus the Caddy
-      # build signature, which is named in the key on purpose: a cache entry
-      # that restored a Caddy without a required module (or built with another
-      # plugin ref) must MISS here instead of being reused. fetch-tools.sh also
-      # rebuilds a stale cached binary, so both layers heal.
-      - name: Tools cache signature
-        id: tools-signature
-        run: |
-          signature="$(sed -n 's/^CADDY_VERSION=//p;s/^REPLACE_RESPONSE_REF=//p;s/^CADDY_PLUGINS=//p' scripts/tools.env | tr -d '"' | tr '\n' '-')"
-          echo "caddy=$signature" >> "$GITHUB_OUTPUT"
-          echo "caddy build signature: $signature"
-
+      # .tools/c11n is a ~30 s build from server/. Cache it on the sources that
+      # change the binary (module graph + every .go file); fetch-tools.sh
+      # rebuilds from scratch otherwise, so the cache can only save time, never
+      # serve a stale binary for different sources.
       - uses: actions/cache@v6
         with:
           path: .tools
-          key: tools-${{ runner.os }}-${{ hashFiles('scripts/tools.env') }}-${{ steps.tools-signature.outputs.caddy }}
+          key: tools-${{ runner.os }}-${{ hashFiles('server/go.mod', 'server/go.sum', 'server/**/*.go') }}
 
-      - name: Fetch pinned native tools
+      - name: Build the c11n binary
         run: scripts/fetch-tools.sh
 
       # The realworld fixture's `corepack pnpm@<pin>` downloads that pnpm on
@@ -316,9 +348,9 @@ jobs:
               | kubeconform -strict -summary -kubernetes-version 1.34.0 -
           done
 
-  # The images compile from a repo-root context (the caddy image builds the
-  # overlay workspace). No container is run, so a green job still only means
-  # "the images build".
+  # The image compiles from a repo-root context (the overlay workspace and
+  # server/ are both needed). No container is run, so a green job still only
+  # means "the image builds".
   docker:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
@@ -330,23 +362,21 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
 
-      # scripts/check-image-context.sh builds the overlay AND the demo upstream's
-      # Go module (the same build examples/demo-go-server/Dockerfile runs), so it
-      # needs the pinned go. No module cache: the server is stdlib-only.
+      # scripts/check-image-context.sh builds the overlay AND compiles
+      # server/cmd/c11n (the same CGO_ENABLED=0 build the Dockerfile runs), so it
+      # needs the pinned go and the module cache.
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
-          cache: false
+          cache-dependency-path: server/go.sum
 
-      # No daemon on the dev boxes, so the caddy build stage's COPY set is
-      # proven natively: it copies exactly what the Dockerfile COPYs and runs
-      # the same npm ci + build, then the demo server's go build. Catches a
-      # missing COPY, a .dockerignore entry, or a WORKDIR outside the module.
+      # No daemon on the dev boxes, so the image's two build stages are proven
+      # natively: it copies exactly what the Dockerfile COPYs and runs the same
+      # npm ci + build and the same go build. Catches a missing COPY, a
+      # .dockerignore entry, or a WORKDIR outside the module, and asserts the
+      # ARG defaults equal .tool-versions.
       - name: Simulate the image build stages
         run: scripts/check-image-context.sh
 
-      - name: Smoke-build caddy image
-        run: docker build -f deploy/caddy/Dockerfile -t c11n-caddy:ci .
-
-      - name: Smoke-build pocketbase image
-        run: docker build -t c11n-pb:ci deploy/pocketbase
+      - name: Build the c11n image
+        run: docker build -f deploy/c11n/Dockerfile -t c11n:ci .

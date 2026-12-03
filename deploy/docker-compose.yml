@@ -1,33 +1,66 @@
+# c11n, dev environment only (ADR 0005: Kubernetes is the production path).
+#
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+#    http://localhost:8080  the review host (overlay + proxied upstream)
+#    http://localhost:8090  the raw PocketBase mux (admin UI at /_/) - DEV ONLY
+#
+# One container runs one static binary: PocketBase (with the JS hooks and
+# migrations) and the public proxy. The image already bakes in the overlay, the
+# sign-in page, the hooks and the migrations; the bind mounts below only keep
+# the dev loop from rebuilding the image for an overlay/sign-in/hook edit.
 services:
-  caddy:
-    # The build context is the repo root: the image compiles the overlay
-    # workspace and bakes the bundle, the sign-in page and the Caddyfile in.
+  c11n:
     build:
+      # The build context is the repo root: the image compiles the overlay
+      # workspace and the Go binary, and bakes the assets in.
       context: ..
-      dockerfile: deploy/caddy/Dockerfile
+      dockerfile: deploy/c11n/Dockerfile
     ports:
-      - "8080:8080"
+      - "8080:8080" # public: the review host
+      - "8090:8090" # admin UI / superuser API - never publish this in production
     volumes:
-      # Compose is DEV ONLY (ADR 0005). The image already carries all three;
-      # the bind mounts just keep a dev loop from rebuilding the image for
-      # every overlay or sign-in change.
+      # Compose is DEV ONLY. The image carries all of these; the bind mounts
+      # just keep a dev loop from rebuilding the image for an overlay,
+      # sign-in, hook or migration edit.
       - type: bind
-        source: ./Caddyfile
-        target: /etc/caddy/Caddyfile
+        source: ../packages/overlay/dist
+        target: /srv/overlay
         read_only: true
-      - ../packages/overlay/dist:/srv/overlay:ro
-      # The static sign-in page (task 3.7), served at /__c11n/auth/.
-      - ../packages/signin:/srv/signin:ro
+      # The static sign-in page, served at /__c11n/auth/.
+      - type: bind
+        source: ../packages/signin
+        target: /srv/signin
+        read_only: true
+      - type: bind
+        source: ./pocketbase/pb_hooks
+        target: /pb/pb_hooks
+        read_only: true
+      - type: bind
+        source: ./pocketbase/pb_migrations
+        target: /pb/pb_migrations
+        read_only: true
+      - pb_data:/pb/pb_data
     environment:
+      # The raw PocketBase listener must differ from --http's port. 0.0.0.0 so
+      # the dev publish above reaches it; in Kubernetes the chart sets it per
+      # pod and only the admin Service exposes it.
+      - C11N_ADMIN_ADDR=0.0.0.0:8090
       - C11N_UPSTREAM=${C11N_UPSTREAM:-http://demo:5173}
-      # Caddy reads {$C11N_UPSTREAM_TLS:verify}, and an EMPTY value counts as
-      # set (config load then fails: "File to import not found:
-      # upstream_tls_"). The default keeps it non-empty; leave the variable
-      # unset rather than empty.
+      # verify | insecure. Leave the variable UNSET rather than empty.
       - C11N_UPSTREAM_TLS=${C11N_UPSTREAM_TLS:-verify}
+      - C11N_OVERLAY_DIR=/srv/overlay
       - C11N_SIGNIN_DIR=/srv/signin
+      # ---- identity (ADR 0006) ----
+      # The first owner is created on a fresh database and its one-time sign-in
+      # link is printed to the container log; see docs/quickstart.md.
+      - C11N_OWNER_EMAIL=${C11N_OWNER_EMAIL:-owner@example.com}
+      # Invite links are built from this origin, and the session cookie is
+      # Secure exactly when it is https.
+      - C11N_PUBLIC_URL=${C11N_PUBLIC_URL:-http://localhost:8080}
+      - C11N_LINK_TTL_HOURS=${C11N_LINK_TTL_HOURS:-72}
+      - C11N_SESSION_TTL_DAYS=${C11N_SESSION_TTL_DAYS:-365}
     depends_on:
-      - pocketbase
       - demo
 
   # The site under review. Any HTML upstream works; this demo runs the
@@ -41,27 +74,6 @@ services:
     command: sh -c "npm install && npm run dev -- --host"
     expose:
       - "5173"
-
-  pocketbase:
-    build: ./pocketbase
-    volumes:
-      - pb_data:/pb/pb_data
-      - ./pocketbase/pb_migrations:/pb/pb_migrations:ro
-      - ./pocketbase/pb_hooks:/pb/pb_hooks:ro
-    ports:
-      # admin UI only; the API is same-origin via caddy at /__c11n/pb/
-      - "8090:8090"
-    environment:
-      # Identity (ADR 0006). The first owner is created on a fresh database and
-      # its one-time sign-in link is printed to the container log; see
-      # docs/quickstart.md. Everything else is invited from the overlay.
-      - C11N_OWNER_EMAIL=${C11N_OWNER_EMAIL:-owner@example.com}
-      # Absolute invites are built from this origin, and the session cookie is
-      # Secure exactly when it is https. The default matches the published caddy
-      # port (plain http on localhost, so not Secure).
-      - C11N_PUBLIC_URL=${C11N_PUBLIC_URL:-http://localhost:8080}
-      - C11N_LINK_TTL_HOURS=${C11N_LINK_TTL_HOURS:-72}
-      - C11N_SESSION_TTL_DAYS=${C11N_SESSION_TTL_DAYS:-365}
 
 volumes:
   pb_data:

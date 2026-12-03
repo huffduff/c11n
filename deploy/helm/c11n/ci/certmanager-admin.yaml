@@ -5,12 +5,11 @@
 #   * the admin Ingress gets its OWN TLS Secret. cert-manager writes one
 #     certificate per Secret, so a shared name means the two Ingresses overwrite
 #     each other's certificate. check-chart asserts the two names differ.
-#   * the admin Ingress points at the pocketbase Service, and the NetworkPolicy
+#   * the admin Ingress points at the admin Service, and the NetworkPolicy
 #     therefore has to allow the ingress controller to reach 8090 - the only
 #     case where it does.
-#   * caddy scaled to 2 with a PodDisruptionBudget: the one shape where the
-#     budget is not a drain-blocking mistake.
-# The image digests prove `digest` wins over `tag` and renders repo@digest.
+#   * a pinned image digest proves `image.digest` wins over `tag` and renders
+#     repo@digest.
 host: review.example.com
 
 upstream:
@@ -38,15 +37,8 @@ networkPolicy:
   additionalAllowedCidrs:
     - 10.0.0.0/8
 
-caddy:
-  replicas: 2
-  pdb:
-    enabled: true
-  image:
-    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
-pocketbase:
-  image:
-    digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+image:
+  digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
 
 persistence:
   storageClass: local-path

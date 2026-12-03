@@ -21,14 +21,15 @@ spec:
     - host: {{ .Values.host | quote }}
       http:
         paths:
-          # Everything goes to caddy. It gates, injects the overlay, proxies
-          # the reviewed upstream, and answers the PocketBase admin path with
-          # 404 - there is no host-level split between admin and review.
+          # Everything goes to the public listener (8080). It gates, injects the
+          # overlay, proxies the reviewed upstream, and answers the PocketBase
+          # admin path with 404 - there is no host-level split between admin and
+          # review.
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ include "c11n.fullname" . }}-caddy
+                name: {{ include "c11n.fullname" . }}
                 port:
                   name: http
   {{- if ne .Values.tls.mode "none" }}

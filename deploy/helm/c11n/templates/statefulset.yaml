@@ -1,38 +1,38 @@
 {{- include "c11n.validate" . }}
 {{- $name := include "c11n.fullname" . }}
 {{- /*
-The database, migrations, hooks and identity. A StatefulSet of exactly ONE pod,
-with its own volumeClaimTemplate: pb_data is SQLite and pocketbase is the only
-process that may open it.
+ONE workload: the c11n binary. It serves the public review host on 8080 (the
+ingress backend) and the raw PocketBase mux on 8090 (admin UI, superuser API).
+The two listeners are different addresses because the binary refuses to start
+when they collide (config.LoadServe), and 8090 is never published by the review
+Ingress.
 
-Not a Deployment with a PVC: a StatefulSet is the k8s object that owns "one
-pod, one claim, delete them together on purpose" - the claim name is derived
+A StatefulSet of exactly ONE pod with its own volumeClaimTemplate: pb_data is
+SQLite and one process has to own it. The claim name is derived
 (pb-data-<sts>-0) and persistentVolumeClaimRetentionPolicy says what happens to
-it. The single-replica PVC with helm.sh/resource-policy: keep this chart used to
-render is gone: a claim inside a StatefulSet is retained by that policy, not by
-a Helm annotation that only ever protected it from `helm uninstall`.
+it. Restarting the pod restarts the database - that is the accepted cost of one
+binary (plan D5), and readiness deliberately does not depend on the database, so
+the sign-in page keeps answering during the migration window.
 */}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ $name }}-pocketbase
+  name: {{ $name }}
   labels:
-    {{- include "c11n.componentLabels" (dict "root" . "component" "pocketbase") | nindent 4 }}
+    {{- include "c11n.labels" . | nindent 4 }}
 spec:
-  # HARDCODED, NOT A VALUE - do not expose this as one. PocketBase is SQLite:
-  # a single writer. Two pods on one volume corrupt it; two pods on two volumes
-  # are two different review sites. One reviewed site = one release = one
-  # pocketbase pod (ADR 0005). check-chart asserts that no values file can move
-  # this off 1.
+  # HARDCODED, NOT A VALUE - do not expose this as one. SQLite has a single
+  # writer: two pods on one volume corrupt it; two pods on two volumes are two
+  # different review sites. One reviewed site = one release = one pod (ADR
+  # 0005). check-chart asserts that no values file can move this off 1.
   replicas: 1
   # OrderedReady is the StatefulSet default and is spelled out because it is
-  # load-bearing: pod 0 is created, becomes Ready, and only then would pod 1 be
-  # (there is never a pod 1 - see replicas above).
+  # load-bearing: pod 0 is created and must become Ready before any other
+  # would be (there is never another - see replicas above).
   podManagementPolicy: OrderedReady
   # The headless Service that gives the pod its stable DNS name
-  # (<pod>.<service>.<ns>.svc). PocketBase does not need it to serve, but a
-  # StatefulSet requires a governing Service and caddy's Service is not it.
-  serviceName: {{ $name }}-pocketbase-headless
+  # (<pod>.<service>.<ns>.svc).
+  serviceName: {{ $name }}-headless
   # Retain / Retain: scaling this (which would be a mistake) and deleting the
   # StatefulSet (which `helm uninstall` does) both leave pb_data's claim and
   # volume behind. Deleting the data is then one explicit `kubectl delete pvc`,
@@ -42,44 +42,45 @@ spec:
     whenScaled: Retain
   selector:
     matchLabels:
-      {{- include "c11n.componentSelector" (dict "root" . "component" "pocketbase") | nindent 6 }}
+      {{- include "c11n.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "c11n.componentSelector" (dict "root" . "component" "pocketbase") | nindent 8 }}
+        {{- include "c11n.selectorLabels" . | nindent 8 }}
       annotations:
         {{- /*
-        podAnnotations FIRST, checksum/config LAST (set() overwrites, so a user
-        annotation of that name is replaced, not duplicated).
+        podAnnotations FIRST, checksum/config LAST: set() overwrites, so a user
+        annotation named checksum/config is replaced rather than emitted twice
+        (a duplicate key is rejected by the YAML parser before the object
+        exists).
 
-        This checksum covers the values PocketBase reads: identity, sessions,
-        invites, the cookie flag, the public origin, backups, SMTP and the
-        image. It deliberately does NOT include caddy's values or
-        persistence.size, so changing either does not restart the database.
+        The checksum covers what the process reads at start-up. persistence.*
+        is deliberately absent: a size change does not restart the database.
         */}}
         {{- $config := dict
               "host" .Values.host
               "publicUrl" .Values.publicUrl
+              "upstream" .Values.upstream
               "owner" .Values.owner
               "session" .Values.session
               "invite" .Values.invite
-              "cookie" .Values.cookie
               "backup" .Values.backup
               "smtp" .Values.smtp
-              "image" .Values.pocketbase.image }}
+              "image" .Values.image }}
         {{- $annotations := deepCopy (.Values.podAnnotations | default dict) }}
         {{- $_ := set $annotations "checksum/config" ($config | toJson | sha256sum) }}
         {{- toYaml $annotations | nindent 8 }}
     spec:
-      # Nothing in this pod talks to the Kubernetes API.
+      # Nothing in this pod talks to the Kubernetes API, so it has no token to
+      # misuse if the container is compromised.
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      # Both images run as 65532 (see their Dockerfiles). Numeric ids because
-      # runAsNonRoot cannot verify a named user; fsGroup makes the volume
-      # writable for pocketbase without a chown.
+      # The image runs as 65532 (see deploy/c11n/Dockerfile); the ids are
+      # numeric because runAsNonRoot cannot verify a named user. fsGroup makes
+      # the PVC writable without a chown.
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -88,21 +89,21 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
-      {{- with (.Values.pocketbase.nodeSelector | default .Values.nodeSelector) }}
+      {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with (.Values.pocketbase.affinity | default .Values.affinity) }}
+      {{- with .Values.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with (.Values.pocketbase.tolerations | default .Values.tolerations) }}
+      {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - name: pocketbase
-          image: {{ include "c11n.pocketbaseImage" . | quote }}
+        - name: c11n
+          image: {{ include "c11n.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -113,27 +114,43 @@ spec:
           # Explicit command AND args, never args alone: Kubernetes REPLACES
           # the image CMD with `args`, so args without a command leave the
           # kubelet exec'ing the first arg ("exec: \"serve\": executable file
-          # not found in $PATH", found on k3s). The absolute path also makes the
-          # pod independent of the image's ENTRYPOINT, PATH and WORKDIR, and the
-          # dirs are spelled out so a base image whose CMD drifts cannot move
-          # where the data lives.
+          # not found in $PATH", found on k3s before). The absolute path also
+          # makes the pod independent of the image's ENTRYPOINT, PATH and
+          # WORKDIR, and the dirs are spelled out so a drifting image CMD
+          # cannot move where the data lives.
           command:
-            - /pb/pocketbase
+            - /usr/local/bin/c11n
           args:
             - serve
-            - --http=0.0.0.0:8090
+            - --http=0.0.0.0:8080
             - --dir=/pb/pb_data
-            - --migrationsDir=/pb/pb_migrations
             - --hooksDir=/pb/pb_hooks
+            - --migrationsDir=/pb/pb_migrations
           ports:
-            - name: pb
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
               containerPort: 8090
               protocol: TCP
           env:
+            # ---- the proxy ----
+            - name: C11N_UPSTREAM
+              value: {{ .Values.upstream.url | quote }}
+            - name: C11N_UPSTREAM_TLS
+              value: {{ .Values.upstream.tls | quote }}
+            # The raw PocketBase listener. MUST differ from --http (8080): the
+            # binary fails start-up otherwise. 0.0.0.0 so the admin Service can
+            # reach it; the NetworkPolicy is what keeps it off the review host.
+            - name: C11N_ADMIN_ADDR
+              value: "0.0.0.0:8090"
+            # C11N_OVERLAY_DIR and C11N_SIGNIN_DIR are baked into the image
+            # (/srv/overlay, /srv/signin) because the assets ship with it.
             # ---- identity (ADR 0006) ----
             - name: C11N_OWNER_EMAIL
               value: {{ .Values.owner.email | quote }}
-            # Invite links are absolute: this is the origin they point at.
+            # Invite links are absolute: this is the origin they point at, and
+            # the session cookie's Secure flag follows its scheme.
             - name: C11N_PUBLIC_URL
               value: {{ include "c11n.publicUrl" . | quote }}
             - name: C11N_SESSION_TTL_DAYS
@@ -187,8 +204,8 @@ spec:
               value: {{ .Values.smtp.authEnabled | quote }}
             {{- /* Only when there is one: with authEnabled=false there is no
             password, and a secretKeyRef to a missing key is a pod that cannot
-            start. c11n.validate fails the render when authEnabled=true and it is
-            empty, so this branch is "no auth" or "password present". */}}
+            start. c11n.validate fails the render when authEnabled=true and it
+            is empty, so this branch is "no auth" or "password present". */}}
             {{- if .Values.smtp.password }}
             - name: C11N_SMTP_PASSWORD
               valueFrom:
@@ -199,36 +216,54 @@ spec:
             {{- end }}
             - name: TZ
               value: UTC
-          # /api/health answers as soon as the HTTP server is up. On a FRESH
-          # database the pending migrations run at boot first, so the startup
-          # probe is generous: it is the migration window, not a hang.
+          # Two probes, both gate-free, and they deliberately test DIFFERENT
+          # things:
           #
-          # These probes ARE the owner bootstrap: the first request creates the
-          # owner and prints its link (NOTES.txt, runbook section 2). Caddy's
-          # forward_auth also issues requests, so a restart with a probe that
-          # never fired still bootstraps on the first page view.
+          #   readiness /__c11n/auth/ on 8080 - the static sign-in page, the one
+          #     public route with no session gate in front of it. It answers as
+          #     soon as the public listener is bound, even while migrations run
+          #     or the database is briefly unavailable, so the ingress keeps
+          #     serving a real page instead of a 503 during a restart. Readiness
+          #     must NOT require PocketBase: that would make a rolling restart a
+          #     user-visible outage of a page that needs no database.
+          #
+          #   liveness /api/health on 8090 - the raw PocketBase mux, i.e. the
+          #     half that owns SQLite. A process whose database layer is wedged
+          #     cannot recover by itself, so that is exactly what should restart
+          #     it. `/api/health` is PocketBase's own health endpoint and is not
+          #     reachable through the public listener, so it cannot be confused
+          #     with a review-host route.
+          #
+          # The startupProbe gates the liveness probe while the first boot
+          # applies migrations (generous: this is the migration window, not a
+          # hang). Its first request is also what creates the first owner and
+          # prints the one-time link (NOTES.txt, runbook section 2).
           startupProbe:
             httpGet:
               path: /api/health
-              port: pb
+              port: admin
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 60
           readinessProbe:
             httpGet:
-              path: /api/health
-              port: pb
-            periodSeconds: 10
-            timeoutSeconds: 3
+              path: /__c11n/auth/
+              port: http
+            # Short period on purpose: with one pod, the only availability gap
+            # of an upgrade is the time from "new pod serving" to "Ready", so a
+            # 10 s probe period would add up to ten seconds of 503s to every
+            # roll. The probe is a static-file GET.
+            periodSeconds: 3
+            timeoutSeconds: 2
             failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /api/health
-              port: pb
+              port: admin
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3
-          {{- with (.Values.pocketbase.resources | default .Values.resources.pocketbase) }}
+          {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -243,16 +278,16 @@ spec:
         - name: tmp
           emptyDir: {}
   # The reviewed site's data. Named (not generated) so the claim is
-  # pb-data-<sts>-0, i.e. c11n-pocketbase-0 -> c11n-pb-data-c11n-pocketbase-0
-  # for a release called c11n. Size and class come from persistence.*, and a
-  # change to SIZE only affects a newly created claim (Kubernetes has no
-  # shrink and StatefulSets do not re-render existing claims): to grow it, edit
-  # the PVC or delete and re-create it from a backup. docs/runbook.md section 5.
+  # pb-data-<sts>-0, i.e. pb-data-c11n-0 for a release called c11n. Size and
+  # class come from persistence.*, and a change to SIZE only affects a newly
+  # created claim (Kubernetes has no shrink and StatefulSets do not re-render
+  # existing claims): to grow it, edit the PVC or delete and re-create it from a
+  # backup. docs/runbook.md section 5.
   volumeClaimTemplates:
     - metadata:
         name: pb-data
         labels:
-          {{- include "c11n.componentLabels" (dict "root" . "component" "pocketbase") | nindent 10 }}
+          {{- include "c11n.labels" . | nindent 10 }}
       spec:
         accessModes:
           - ReadWriteOnce

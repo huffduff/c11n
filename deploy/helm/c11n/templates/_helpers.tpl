@@ -1,4 +1,4 @@
-{{/* Common names and labels. */}}
+{{/* Common names, labels, the image reference and the render-time guards. */}}
 
 {{- define "c11n.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
@@ -30,37 +30,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
-Component-scoped selectors and labels. The two workloads are separate objects
-now, so each one selects its own pods on app.kubernetes.io/component: caddy |
-pocketbase. The NetworkPolicies select on the same label, which is why the
-component label is on the POD template and not only on the workload.
-
-Called with a dict: (dict "root" . "component" "caddy").
-*/}}
-{{- define "c11n.componentSelector" -}}
-{{ include "c11n.selectorLabels" .root }}
-app.kubernetes.io/component: {{ .component }}
-{{- end -}}
-
-{{- define "c11n.componentLabels" -}}
-{{ include "c11n.labels" .root }}
-app.kubernetes.io/component: {{ .component }}
-{{- end -}}
-
-{{/*
-Per-component placement and sizing overrides fall back to the top-level
-defaults with `default`, which treats {} and [] as empty: the templates do
-  {{- with (.Values.caddy.nodeSelector | default .Values.nodeSelector) }}
-so an unset (or empty) component block means "use the top-level value".
-*/}}
-
-{{/*
 The origin invite links are built from and the session cookie's Secure flag
 follows. Explicit publicUrl wins. Otherwise the scheme is https, except with
-tls.mode=none: there is no TLS block, so caddy itself speaks plain http and the
-admin ingress URL is http://<adminHost>. That fallback is NOT allowed to invent
-the PUBLIC origin — `c11n.validate` fails a tls.mode=none render that has no
-publicUrl, because the session cookie's Secure flag follows that origin's
+tls.mode=none: there is no TLS block, so the public listener speaks plain http
+behind the ingress (or whatever terminates TLS). That fallback is NOT allowed to
+invent the PUBLIC origin - `c11n.validate` fails a tls.mode=none render that has
+no publicUrl, because the session cookie's Secure flag follows that origin's
 scheme and guessing http would silently downgrade a production deployment.
 */}}
 {{- define "c11n.scheme" -}}
@@ -75,7 +50,7 @@ scheme and guessing http would silently downgrade a production deployment.
 {{- end -}}
 {{- end -}}
 
-{{/* Secret holding the host's certificate. certManager fills <host>-tls. */}}
+{{/* Secret holding the review host's certificate. certManager fills <host>-tls. */}}
 {{- define "c11n.tlsSecretName" -}}
 {{- if eq .Values.tls.mode "existingSecret" -}}
 {{- required "tls.secretName is required when tls.mode=existingSecret" .Values.tls.secretName -}}
@@ -87,34 +62,27 @@ scheme and guessing http would silently downgrade a production deployment.
 {{/*
 Secret holding the admin host's certificate. Deliberately NOT the review host's
 Secret: cert-manager writes one certificate per Secret, so two Ingresses sharing
-a name overwrite each other's certificate (and the admin host ends up presenting
-the review host's). Default <adminHost>-tls, overridable via adminIngress.tls.
+a name overwrite each other's certificate (and the admin host ends up
+presenting the review host's). Default <adminHost>-tls, overridable via
+adminIngress.tls.
 */}}
 {{- define "c11n.adminTlsSecretName" -}}
 {{- default (printf "%s-tls" .Values.adminIngress.host) .Values.adminIngress.tls.secretName -}}
 {{- end -}}
 
-{{- define "c11n.caddyImage" -}}
-{{- $repo := .Values.caddy.image.repository -}}
-{{- if .Values.caddy.image.digest -}}
-{{- printf "%s@%s" $repo .Values.caddy.image.digest -}}
+{{/* One image. A digest wins over a tag: `<repo>@sha256:…` or `<repo>:<tag>`. */}}
+{{- define "c11n.image" -}}
+{{- $repo := .Values.image.repository -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" $repo .Values.image.digest -}}
 {{- else -}}
-{{- printf "%s:%s" $repo (default .Chart.AppVersion .Values.caddy.image.tag) -}}
-{{- end -}}
-{{- end -}}
-
-{{- define "c11n.pocketbaseImage" -}}
-{{- $repo := .Values.pocketbase.image.repository -}}
-{{- if .Values.pocketbase.image.digest -}}
-{{- printf "%s@%s" $repo .Values.pocketbase.image.digest -}}
-{{- else -}}
-{{- printf "%s:%s" $repo (default .Chart.AppVersion .Values.pocketbase.image.tag) -}}
+{{- printf "%s:%s" $repo (default .Chart.AppVersion .Values.image.tag) -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
 The required inputs, in one place so every template fails the same way and
-with the same message. helm template/lint call these from deployment.yaml; the
+with the same message. helm template/lint call these from the StatefulSet; the
 Ingress templates call them too so a bad set never renders a half-chart.
 */}}
 {{- define "c11n.validate" -}}
@@ -151,7 +119,7 @@ Ingress templates call them too so a bad set never renders a half-chart.
 {{- end -}}
 {{- if eq .Values.upstream.tls "insecure" -}}
 {{- if not (hasPrefix "https://" .Values.upstream.url) -}}
-{{- fail "c11n: upstream.tls=insecure needs an https:// upstream.url (Caddy refuses to skip verification on plain http)" -}}
+{{- fail "c11n: upstream.tls=insecure needs an https:// upstream.url (the binary refuses to skip verification on plain http)" -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.adminIngress.enabled -}}
@@ -163,7 +131,7 @@ Ingress templates call them too so a bad set never renders a half-chart.
 {{- end -}}
 {{- end -}}
 {{/*
-Credentials. The Deployment emits a secretKeyRef for each of these, so a value
+Credentials. The StatefulSet emits a secretKeyRef for each of these, so a value
 that is missing here is a Pod that cannot start (CreateContainerConfigError:
 "secret not found"). Fail at render time instead, naming the value.
 */}}

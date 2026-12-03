@@ -5,7 +5,7 @@ import { createUser, fixtureName, readCreds, sessionCookie, signInAs } from '../
  * I-2 (security review): the reviewed upstream must never see or set the
  * session cookie.
  *
- * Caddy reads `c11n_session` from the browser and turns it into `Authorization`
+ * The proxy reads `c11n_session` from the browser and turns it into `Authorization`
  * for `__c11n/pb/*`, but the upstream (the site under review, and every script
  * it loads) used to receive the same cookie on every request. That made the
  * reviewed app — inside the trust boundary per ADR 0002, but still the place a
@@ -16,7 +16,7 @@ import { createUser, fixtureName, readCreds, sessionCookie, signInAs } from '../
  * `c11n_session` cookie from the request, and rename it on the way back out.
  * `GET /__echo` (a test-only route in the go fixture) reports the headers the
  * upstream actually received and can emit two Set-Cookie headers, so both
- * directions and Caddy's per-value behaviour are observable.
+ * directions and the proxy's per-value behaviour are observable.
  *
  * Go fixture only: /__echo exists only in examples/demo-go-server.
  */

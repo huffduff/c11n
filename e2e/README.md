@@ -1,14 +1,15 @@
 # End-to-end suite
 
-The specs drive the real stack: PocketBase, Caddy and a demo upstream, started
-from `scripts/stack.sh` (native binaries, no Docker). `global-setup.ts` wipes
-`.stack/pb_data`, brings the stack up and reads `.stack/creds.json`;
-`global-teardown.ts` runs `scripts/stack.sh down`.
+The specs drive the real stack: the `c11n` binary (PocketBase embedded, the
+public proxy, the overlay) and a demo upstream, started from `scripts/stack.sh`
+(native binaries, no Docker). `global-setup.ts` wipes `.stack/pb_data`, brings
+the stack up and reads `.stack/creds.json`; `global-teardown.ts` runs
+`scripts/stack.sh down`.
 
 ## Run it
 
 ```bash
-# 1. once per checkout: pinned tools (PocketBase download + Caddy build)
+# 1. once per checkout: build .tools/c11n from server/ (go, pinned in .tool-versions)
 scripts/fetch-tools.sh
 
 # 2. the demo suite against both topologies (builds the overlay first)
@@ -34,7 +35,7 @@ target (ADR 0009) and runs only the compatibility probe:
 | `realworld` | `mutoe/vue3-realworld-example-app` @ the pin, its own vite dev | 15175 | `upstream-compat.spec.ts` only |
 
 `stack.sh` builds the SPA and the Go binary into `.stack/` for the `go`
-fixture. Upstreams are otherwise interchangeable: Caddy's config is identical,
+fixture. Upstreams are otherwise interchangeable: the c11n config is identical,
 and `specs/topology.spec.ts` holds the specs that only make sense for one side
 (each skips on the other).
 
@@ -79,13 +80,13 @@ own `.env` resolves, which is what the probe's mocks target. All three fixture
 ports are preflighted like the others, and the upstream is plain http (as the
 app's dev server is), so `C11N_UPSTREAM_TLS` stays `verify`.
 
-`fetch-tools.sh` builds Caddy with xcaddy (needs `go`, pinned in
-`.tool-versions`; `asdf install` if the shim says no version is set) and the
-Caddy/PocketBase/xcaddy versions are pinned in `scripts/tools.env`. To skip the
-build, point `CADDY_BIN` / `POCKETBASE_BIN` at prebuilt binaries —
-`scripts/tools-lib.sh` resolves them the same way for every script. Re-running
-`fetch-tools.sh` is idempotent: an existing `.tools/caddy` of the pinned version
-(and `.tools/pocketbase` reporting the pinned version) is left alone.
+`fetch-tools.sh` builds the binary with `go build -trimpath -o .tools/c11n
+./cmd/c11n` in `server/` (needs `go`, pinned in `.tool-versions`; `asdf install`
+if the shim says no version is set). PocketBase's version lives only in
+`server/go.mod`; there is no release download and no Caddy build. To skip the
+build, point `C11N_BIN` at a prebuilt binary — `scripts/tools-lib.sh` resolves it
+the same way for every script. Re-running `fetch-tools.sh` is idempotent: Go's
+build cache makes a no-op rebuild cheap.
 
 `stack.sh up` refuses to start when 18090, 15173, 15174, 15175 or 18080 is already
 listening — every fixture port, so a stack left behind by another fixture is
@@ -139,9 +140,11 @@ Where those routes are reachable from has changed with the gate (3.8):
   **public**; the dogfood specs use the invite links as returned, through the
   proxy. `/__c11n/auth/magic` is the legacy GET path and is inert.
 - `/api/c11n/session`, `/api/c11n/me`, `/api/c11n/invite` and the collections
-  are **pod-internal** now. Fixtures and API-level specs call PocketBase on its
-  own port (`pbUrl` in `.stack/creds.json`): a bearer sent through the proxy is
-  overwritten by the session cookie, and with no cookie the gate answers 401.
+  are **admin-listener-only** now. Fixtures and API-level specs call PocketBase
+  on its own port (`pbUrl` in `.stack/creds.json`, the raw mux at
+  `C11N_ADMIN_ADDR`): a bearer sent through the proxy is overwritten by the
+  session cookie, and with no cookie the gate answers 401. `/__c11n/pb/*` is an
+  allow-list (only what the overlay calls), so anything else there is 404.
 
 `specs/identity-gate.spec.ts` is the gate and the overlay half: 302 vs 401, the
 `next` parameter, the admin-UI 404, a forged bearer losing to the cookie, no
@@ -162,7 +165,7 @@ Sign-in helpers, all in `fixtures.ts`:
 - `userToken(email)` — a bearer via the superuser impersonate endpoint.
 - `bootstrapInviteLink()` — the owner's one-time link from the log.
 
-The bootstrap link is read from `.stack/pocketbase.log` (it is the only copy of
+The bootstrap link is read from `.stack/c11n.log` (it is the only copy of
 the token; `pb_hooks/bootstrap.pb.js` logs it so an operator can find it with
 `kubectl logs`). Env knobs the specs rely on, all with production defaults and
 overridden by `scripts/stack.sh` for the local stack:

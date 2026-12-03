@@ -26,7 +26,10 @@ var allowList = []allowRule{
 	{[]string{"GET"}, mustRe(`^/api/health/?$`), "e2e/specs/smoke.spec.ts:48 (proxy health check)"},
 
 	// Overlay: packages/overlay/src/lib/api.ts.
-	{[]string{"GET"}, mustRe(`^/api/realtime/?$`), "packages/overlay/src/lib/api.ts:494 subscribe() — SSE via the JS SDK"},
+	// GET is the SSE stream; the SDK then POSTs the subscription list for the
+	// connection's clientId (RealtimeService.sendSubscriptions). Without the
+	// POST the stream connects (PB_CONNECT) but no collection ever fires.
+	{[]string{"GET", "POST"}, mustRe(`^/api/realtime/?$`), "packages/overlay/src/lib/api.ts:494 subscribe() — SSE + subscription POST via the JS SDK"},
 	{[]string{"GET"}, mustRe(`^/api/c11n/me/?$`), "packages/overlay/src/lib/api.ts:253 me()"},
 	{[]string{"POST"}, mustRe(`^/api/c11n/invite/?$`), "packages/overlay/src/lib/api.ts:287 invite()"},
 	{[]string{"GET"}, mustRe(`^/api/c11n/members/?$`), "packages/overlay/src/lib/api.ts:319 listMembers()"},

@@ -646,7 +646,7 @@ test.describe('realworld upstream compatibility', () => {
       .toBeGreaterThan(0)
 
     console.log(`\n[compat hmr] websockets opened on the review host: ${JSON.stringify(sockets)}`)
-    // The socket must be to the review host (Caddy), not the upstream port:
+    // The socket must be to the review host (the proxy), not the upstream port:
     // that is what proves the proxy upgrades the connection.
     expect(sockets.some((u) => u.startsWith(`ws://127.0.0.1:${new URL(REVIEW_ORIGIN).port}`))).toBe(true)
     expect(consoleText.filter((m) => m.includes('failed to connect to websocket'))).toEqual([])

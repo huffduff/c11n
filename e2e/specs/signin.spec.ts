@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 /**
  * 3.7 — the sign-in page.
  *
- * It is served by Caddy at /__c11n/auth/ from packages/signin, and it is one of
+ * It is served by the proxy at /__c11n/auth/ from packages/signin, and it is one of
  * the few routes with no gate in front of it (3.8): a signed-out user has to be
  * able to reach the page that tells them they are signed out. That is the
  * whole point of these specs — they run with no cookie at all.

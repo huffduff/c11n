@@ -19,8 +19,8 @@
 //      on the plain-http e2e stack, which sets that http URL explicitly).
 //
 // Usage: node scripts/check-env-validation.mjs [--keep] [--port 28196]
-//   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
-//   `pocketbase` from PATH.
+//   C11N_BIN overrides the binary; otherwise .tools/c11n, built by
+//   scripts/fetch-tools.sh.
 //
 // State lives in .stack/env-check/ (gitignored) and is removed on success.
 
@@ -28,6 +28,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { c11nBin, c11nServeArgs, c11nServeEnv } from './c11n-bin.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -51,10 +52,7 @@ function check(ok, what) {
 }
 
 function resolvePocketbase() {
-  if (process.env.POCKETBASE_BIN) return process.env.POCKETBASE_BIN
-  const local = path.join(repoRoot, '.tools', 'pocketbase')
-  if (fs.existsSync(local)) return local
-  return 'pocketbase'
+  return c11nBin(repoRoot)
 }
 
 function run(cmd, args, env) {
@@ -145,9 +143,9 @@ async function bootAndMeasure(label, env, dirs, origin) {
 
   const logPath = path.join(SCRATCH, 'pb.log')
   fs.writeFileSync(logPath, '')
-  server = spawn(resolvePocketbase(), ['serve', `--http=127.0.0.1:${PORT}`, ...dirs], {
+  server = spawn(resolvePocketbase(), c11nServeArgs(dirs), {
     stdio: ['ignore', fs.openSync(logPath, 'a'), fs.openSync(logPath, 'a')],
-    env: serverEnv(env),
+    env: c11nServeEnv(repoRoot, PORT, serverEnv(env)),
   })
   await waitHealthy(30_000)
 

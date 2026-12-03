@@ -26,8 +26,9 @@ a separate service.
   and re-verified on 0.40.6 with 13 creates, 10 of them concurrent: seqs
   1..13, all unique.
 - **Server and SDK are versioned together.** As of this ADR the pins are
-  PocketBase server **0.40.6** (`scripts/tools.env`, the base image and the
-  release zip) and the `pocketbase` JS SDK **0.28.2** (exact, no range, in
+  PocketBase server **0.40.6** (`server/go.mod`, the single-binary Go module —
+  the only place the server version is stated) and the `pocketbase` JS SDK
+  **0.28.2** (exact, no range, in
   `packages/overlay/package.json`). The mapping comes from the SDK's
   CHANGELOG: 0.28.x is the client for the 0.40 server API (`pb.logs.truncate`
   arrived in 0.28.0 "for the new endpoint in the upcoming PocketBase

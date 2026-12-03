@@ -15,7 +15,7 @@ import {
  * The ADR 0006 model in one sentence: every route except /__c11n/auth/* asks
  * PocketBase's session route first, and /__c11n/pb/* replaces whatever
  * Authorization the client sent with the session cookie. Everything here runs
- * against the real stack, because the invariant lives in the Caddyfile and in
+ * against the real stack, because the invariant lives in the proxy and in
  * the order of directives, not in application code.
  */
 
@@ -90,7 +90,7 @@ test.describe('3.8 the session gate', () => {
 
   test('a client-sent Authorization is overwritten by the session cookie', async ({ request }) => {
     // A low-privilege user in the cookie jar, and a superuser bearer in the
-    // header. If Caddy forwarded the bearer, this endpoint would answer 200.
+    // header. If the proxy forwarded the bearer, this endpoint would answer 200.
     const client = await createUser(undefined, 'Cookie Client')
     const cookie = await sessionCookie(client.email)
     const superuser = await superuserTokenFor()

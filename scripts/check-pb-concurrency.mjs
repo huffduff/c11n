@@ -31,11 +31,12 @@
 // A library file that no image contains would only fail at runtime.
 //
 // Usage: node scripts/check-pb-concurrency.mjs [--port N] [--n 100] [--rounds 5]
-// Env:   POCKETBASE_BIN  (defaults to <repo>/.tools/pocketbase)
+// Env:   C11N_BIN  (defaults to <repo>/.tools/c11n, built by scripts/fetch-tools.sh)
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { c11nBin, c11nServeArgs, c11nServeEnv } from './c11n-bin.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
@@ -48,7 +49,7 @@ const MIGRATIONS = path.join(repoRoot, 'deploy/pocketbase/pb_migrations')
 const PORT = Number(arg('port', process.env.C11N_PB_CONCURRENCY_PORT || 28190))
 const N = Number(arg('n', '100'))
 const ROUNDS = Number(arg('rounds', '5'))
-const PB = process.env.POCKETBASE_BIN || path.join(repoRoot, '.tools', 'pocketbase')
+const PB = c11nBin(repoRoot)
 const BASE = `http://127.0.0.1:${PORT}`
 const SCRATCH = path.join(repoRoot, '.stack', 'pb-concurrency')
 const ADMIN = { email: 'pb-concurrency-admin@c11n.test', password: 'pb-concurrency-password' }
@@ -262,7 +263,7 @@ async function stop() {
 async function runtime() {
   console.log(`runtime: 10 endpoints x ${ROUNDS} rounds x ${N} concurrent on 127.0.0.1:${PORT}`)
   if (!fs.existsSync(PB)) {
-    ok(false, `pocketbase binary exists at ${PB} (run scripts/fetch-tools.sh or set POCKETBASE_BIN)`)
+    ok(false, `c11n binary exists at ${PB} (run scripts/fetch-tools.sh or set C11N_BIN)`)
     return
   }
   fs.rmSync(SCRATCH, { recursive: true, force: true })
@@ -270,8 +271,9 @@ async function runtime() {
   const dirs = ['--dir', path.join(SCRATCH, 'pb_data'), '--migrationsDir', MIGRATIONS, '--hooksDir', HOOKS]
   await run(PB, ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs])
   fs.writeFileSync(logPath, '')
-  server = spawn(PB, ['serve', `--http=127.0.0.1:${PORT}`, ...dirs], {
+  server = spawn(PB, c11nServeArgs(dirs), {
     stdio: ['ignore', fs.openSync(logPath, 'a'), fs.openSync(logPath, 'a')],
+    env: c11nServeEnv(repoRoot, PORT),
   })
   let up = false
   for (let i = 0; i < 150; i++) {

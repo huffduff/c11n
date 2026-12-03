@@ -5,7 +5,7 @@ import { createUser, readCreds, sessionCookie } from '../fixtures'
  * I-1 (security review): PocketBase's token-minting auth endpoints must not be
  * reachable through the review host.
  *
- * Caddy injects `Authorization` from the httpOnly `c11n_session` cookie on
+ * c11n injects `Authorization` from the httpOnly `c11n_session` cookie on
  * `/__c11n/pb/*`. That is invisible to page JS — but every PocketBase
  * collection also exposes routes that MINT a bearer token and return it in a
  * JSON body (`auth-refresh` is the obvious one). Any script on the reviewed

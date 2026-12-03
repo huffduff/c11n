@@ -1,13 +1,12 @@
 # shellcheck shell=bash
 # Binary resolution for the native c11n stack.
 #
-# This is the single place that decides which caddy/pocketbase binaries the
-# scripts use. Order for each tool:
-#   1. $CADDY_BIN / $POCKETBASE_BIN, when set (must be executable: CI cache,
-#      a prebuilt binary, or a system install)
-#   2. otherwise <repo>/.tools/<tool>, installed by scripts/fetch-tools.sh
+# This is the single place that decides which c11n binary the scripts use:
+#   1. $C11N_BIN, when set (must be executable: a CI cache, a prebuilt binary,
+#      or a system install)
+#   2. otherwise <repo>/.tools/c11n, built by scripts/fetch-tools.sh
 #
-# Usage: . "$(dirname "$0")/tools-lib.sh"; caddy_bin; pocketbase_bin
+# Usage: . "$(dirname "$0")/tools-lib.sh"; c11n_bin
 # Requires bash. c11n_repo_root is computed once, at source time.
 
 C11N_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,10 +36,6 @@ c11n_resolve_bin() {
 	printf '%s\n' "$local_bin"
 }
 
-caddy_bin() {
-	c11n_resolve_bin CADDY_BIN caddy
-}
-
-pocketbase_bin() {
-	c11n_resolve_bin POCKETBASE_BIN pocketbase
+c11n_bin() {
+	c11n_resolve_bin C11N_BIN c11n
 }

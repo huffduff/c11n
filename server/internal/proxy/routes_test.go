@@ -280,6 +280,9 @@ func TestAllowList(t *testing.T) {
 	allowed := []struct{ method, path string }{
 		{"GET", "/api/health"},
 		{"GET", "/api/realtime"},
+		// The SDK POSTs the subscription list after PB_CONNECT; without it
+		// the stream connects but no collection event is ever delivered.
+		{"POST", "/api/realtime"},
 		{"GET", "/api/c11n/me"},
 		{"POST", "/api/c11n/invite"},
 		{"GET", "/api/c11n/members"},

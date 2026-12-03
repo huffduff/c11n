@@ -22,6 +22,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { c11nBin, c11nServeArgs, c11nServeEnv } from './c11n-bin.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
@@ -41,10 +42,7 @@ function check(ok, what) {
 }
 
 function resolvePocketbase() {
-  if (process.env.POCKETBASE_BIN) return process.env.POCKETBASE_BIN
-  const local = path.join(repoRoot, '.tools', 'pocketbase')
-  if (fs.existsSync(local)) return local
-  return 'pocketbase'
+  return c11nBin(repoRoot)
 }
 
 function run(cmd, args) {
@@ -131,8 +129,9 @@ async function main() {
   ]
   await run(pb, ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs])
   const logPath = path.join(SCRATCH, 'pb.log')
-  server = spawn(pb, ['serve', `--http=127.0.0.1:${PORT}`, ...dirs], {
+  server = spawn(pb, c11nServeArgs(dirs), {
     stdio: ['ignore', fs.openSync(logPath, 'w'), fs.openSync(logPath, 'a')],
+    env: c11nServeEnv(repoRoot, PORT),
   })
   await waitHealthy(30_000)
 

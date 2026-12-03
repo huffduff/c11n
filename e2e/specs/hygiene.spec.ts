@@ -16,7 +16,7 @@ import {
  *
  *   M-1  the sign-in page drops `#t=` from the URL immediately, and every
  *        /__c11n/auth/* response is uncacheable
- *   M-2  the hooks read the FIRST c11n_session cookie, like Caddy does
+ *   M-2  the hooks read the FIRST c11n_session cookie, like the proxy does
  *   M-3  API, gate-302 and gate-401 responses carry Cache-Control: no-store
  *   M-4  any 401 from any backend call sends the overlay to the sign-in page
  *   M-5  the claim route compares the exact media type (json-patch is 415)
@@ -71,7 +71,7 @@ test.describe('M-1 the sign-in page forgets the token fragment', () => {
 })
 
 test.describe('M-2 the hooks read the first c11n_session cookie', () => {
-  test('first wins, exactly like Caddy {http.request.cookie.*}', async ({ request }) => {
+  test('first wins, exactly like the proxy {http.request.cookie.*}', async ({ request }) => {
     const user = await createUser(undefined, 'M2 User', 'client')
     const good = await sessionCookie(user.email)
 
@@ -200,7 +200,7 @@ test.describe('M-6 the legacy magic route never reaches PocketBase', () => {
     // _logs. Nothing may.
     expect(await allLogs(request)).not.toContain(token)
 
-    // And the hook route itself is gone, not merely unreachable through Caddy.
+    // And the hook route itself is gone, not merely unreachable through the proxy.
     const direct = await request.get(`${PB}/api/c11n/auth/magic`, { maxRedirects: 0 })
     expect(direct.status()).toBe(404)
   })

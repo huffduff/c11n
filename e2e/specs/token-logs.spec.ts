@@ -14,7 +14,7 @@ import { EXTERNAL, inviteAs, invitesFor, readCreds, stackLog, superuserTokenFor 
  *
  * These specs read `_logs` as superuser and assert that no raw token value
  * appears anywhere in it, and that the operator can still find the bootstrap
- * link in stdout (`.stack/pocketbase.log`).
+ * link in stdout (`.stack/c11n.log`).
  */
 
 /**
@@ -50,11 +50,11 @@ test.describe('I3 raw tokens never reach the log tables', () => {
   test('the bootstrap link is printed to stdout and its token is in no log row', async ({
     request,
   }) => {
-    const stdout = stackLog('pocketbase')
+    const stdout = stackLog('c11n')
     // Links are minted as .../__c11n/auth/#t=<token>: the fragment is never
     // sent to a server, so neither the request log nor the referer can see it.
     const match = stdout.match(/__c11n\/auth\/#t=([A-Za-z0-9_-]{43})/)
-    expect(match, 'the bootstrap link must be in .stack/pocketbase.log in fragment form').not.toBeNull()
+    expect(match, 'the bootstrap link must be in .stack/c11n.log in fragment form').not.toBeNull()
     const token = match![1]
     expect(await allLogs(request)).not.toContain(token)
   })
@@ -74,7 +74,7 @@ test.describe('I3 raw tokens never reach the log tables', () => {
     expect(await allLogs(request)).not.toContain(token)
   })
 
-  test('a legacy GET link with ?t= is answered by Caddy, never PocketBase', async ({ request }) => {
+  test('a legacy GET link with ?t= is answered by the proxy, never PocketBase', async ({ request }) => {
     const creds = readCreds()
     const email = `i3-legacy-${Date.now()}@example.test`
     const invite = await inviteAs(request, null, email, 'client')

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/cluster/port-forward.sh - a kubectl port-forward that survives a roll.
 #
-# `kubectl port-forward deploy/c11n-caddy 18080:8080` resolves the workload to
-# ONE pod and holds a connection to it. The moment that pod is replaced - a
+# `kubectl port-forward svc/c11n 28080:8080` resolves the Service to ONE pod
+# and holds a connection to it. The moment that pod is replaced - a
 # `helm upgrade` that changes the pod template, a rollout, a node drain - the
 # forward dies with "failed to find sandbox" / "lost connection to pod", and
 # every spec in an e2e run fails until somebody notices. This wrapper restarts
@@ -11,16 +11,20 @@
 # It is deliberately not a supervisor: no pidfiles, no daemons, no polling
 # loops beyond the restart. Ctrl-C stops the child and exits 0.
 #
+# The local ports are whatever you pass: 28080 (public) and 28090 (admin) are
+# the cluster install's defaults, chosen so they do not collide with the local
+# e2e stack, which owns 18080/18090.
+#
 # USAGE
 #   scripts/cluster/port-forward.sh <target> <local:remote> [kubectl args...]
 #
-#   scripts/cluster/port-forward.sh deploy/c11n-caddy 18080:8080
-#   scripts/cluster/port-forward.sh svc/c11n-pocketbase 18090:8090
-#   NAMESPACE=c11n scripts/cluster/port-forward.sh statefulset/c11n-pocketbase 18090:8090
+#   scripts/cluster/port-forward.sh svc/c11n 28080:8080
+#   scripts/cluster/port-forward.sh svc/c11n-admin 28090:8090
+#   NAMESPACE=c11n scripts/cluster/port-forward.sh svc/c11n-admin 28090:8090
 #
 # ENV
-#   NAMESPACE   namespace for the target (default: default, matching the
-#               install script)
+#   NAMESPACE   namespace for the target (default: c11n, matching the install
+#               script)
 #   LOG         file the kubectl output is appended to
 #               (default: ${TMPDIR:-/tmp}/c11n-port-forward-<local port>.log)
 #   BACKOFF     seconds between attempts (default: 1)
@@ -32,7 +36,7 @@ set -uo pipefail
 usage() {
 	printf 'usage: %s <target> <local:remote> [kubectl port-forward args...]\n' "$(basename "$0")" >&2
 	printf '  target: deploy/<name>, svc/<name>, statefulset/<name> or pod/<name>\n' >&2
-	printf '  e.g.   %s deploy/c11n-caddy 18080:8080\n' "$(basename "$0")" >&2
+	printf '  e.g.   %s svc/c11n 28080:8080\n' "$(basename "$0")" >&2
 	exit 2
 }
 
@@ -42,7 +46,7 @@ PORTS="$2"
 shift 2
 EXTRA_ARGS=("$@")
 
-NAMESPACE="${NAMESPACE:-default}"
+NAMESPACE="${NAMESPACE:-c11n}"
 BACKOFF="${BACKOFF:-1}"
 LOCAL_PORT="${PORTS%%:*}"
 LOG="${LOG:-${TMPDIR:-/tmp}/c11n-port-forward-$LOCAL_PORT.log}"

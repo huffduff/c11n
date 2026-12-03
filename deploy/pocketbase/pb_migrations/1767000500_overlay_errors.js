@@ -15,8 +15,9 @@
 //   see that it exists.
 // - create: null. Rows are written by the `POST /api/c11n/errors` hook route,
 //   which enforces same-origin JSON, the authenticated caller, the 20-new-
-//   signatures/minute rate limit and the 5-minute dedupe. A direct collection
-//   POST is superuser-only.
+//   signatures and 60-writes per minute budgets, and the signature dedupe
+//   (migration 1767000600 makes `(user, signature)` unique). A direct
+//   collection POST is superuser-only.
 // - update/delete: null. A report is append-only from the app's point of view;
 //   dedupe updates happen inside the hook (which bypasses rules). Only a
 //   superuser can prune.
@@ -59,7 +60,8 @@ migrate(
         { type: "autodate", name: "updated", onCreate: true, onUpdate: true },
       ],
       indexes: [
-        // The dedupe lookup: same user + message + stack inside 5 minutes.
+        // The old lookup index: replaced by the unique (user, signature) index
+        // in migration 1767000600, which is the dedupe's backstop.
         'CREATE INDEX idx_overlay_errors_dedupe ON overlay_errors (user, message, stack)',
         // The rate-limit count: rows created in the last minute by a user.
         'CREATE INDEX idx_overlay_errors_user_created ON overlay_errors (user, created)',

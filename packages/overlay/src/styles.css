@@ -68,6 +68,20 @@
   letter-spacing: 0.02em;
 }
 
+/* 6.7: measured, never guessed. Zero-width and fixed so it never paints or
+   affects layout; the mobile media query gives it the real toolbar band
+   (64px + env(safe-area-inset-bottom)) and lib/chrome.ts reads the resolved
+   height from the shadow root. */
+.c11n-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .c11n-user {
   opacity: 0.9;
 }
@@ -783,6 +797,17 @@
    anchor positioning and feed the pin clamp the same geometry. */
 
 @media (max-width: 599.98px) {
+  /* One source of truth for the band the toolbar + home indicator occupy.
+     The probe's resolved height is what lib/chrome.ts measures, and the sheet
+     and panels are positioned from the same custom property. */
+  :host {
+    --c11n-toolbar-offset: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  .c11n-probe {
+    height: var(--c11n-toolbar-offset);
+  }
+
   /* Full-width pill, clear of the home indicator, every control a >=44px
      touch target. The user name shrinks, never the buttons. */
   .c11n-toolbar {
@@ -840,9 +865,13 @@
     top: auto;
     left: 0;
     right: 0;
-    bottom: calc(64px + env(safe-area-inset-bottom));
+    bottom: var(--c11n-toolbar-offset);
     width: auto;
+    /* `dvh` tracks the collapsing browser UI on a phone; `vh` is the fallback
+       for engines without it. The JS side measures the rendered box (a short
+       list makes the sheet shorter than this cap), so the two agree. */
     max-height: min(62vh, calc(100% - 80px));
+    max-height: min(62dvh, calc(100% - 80px));
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.25);
     animation: c11n-sheet-in 0.2s ease-out;
@@ -896,11 +925,14 @@
   }
 
   .c11n-composer.c11n-mobile-panel {
-    bottom: calc(var(--c11n-kb-inset, 0px) + 64px + env(safe-area-inset-bottom));
+    bottom: calc(var(--c11n-kb-inset, 0px) + var(--c11n-toolbar-offset));
   }
 
+  /* The thread popover sits in the same band as the composer: above the
+     toolbar (and the home indicator), never on top of it, so the toolbar's
+     buttons stay visible and tappable while a thread is open. */
   .c11n-popover.c11n-mobile-panel {
-    bottom: calc(var(--c11n-kb-inset, 0px) + 16px + env(safe-area-inset-bottom));
+    bottom: calc(var(--c11n-kb-inset, 0px) + var(--c11n-toolbar-offset));
   }
 
   .c11n-mobile-panel .c11n-composer-text,

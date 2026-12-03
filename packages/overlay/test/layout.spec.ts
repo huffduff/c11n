@@ -7,9 +7,9 @@ import {
   clampPanelPosition,
   isMobileLayout,
   keyboardInset,
-  mobileSheetHeight,
   pinSizeFor,
 } from '../src/lib/layout'
+import { measureChrome } from '../src/lib/chrome'
 import { PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
 
 describe('small-screen layout math (6.7)', () => {
@@ -28,36 +28,53 @@ describe('small-screen layout math (6.7)', () => {
     expect(pinSizeFor(1280)).toBe(PIN_SIZE)
   })
 
-  it('sizes the sheet as a fraction of the viewport height', () => {
-    expect(mobileSheetHeight(812)).toBe(Math.round(812 * 0.62))
-    expect(mobileSheetHeight(0)).toBe(0)
-  })
-
-  it('reserves the toolbar only, on either layout, when the sidebar is closed', () => {
-    expect(chromeInsets({ viewportWidth: 375, viewportHeight: 812, sidebarOpen: false })).toEqual({
-      rightInset: 0,
-      bottomInset: MOBILE_TOOLBAR_OFFSET,
-    })
-    expect(chromeInsets({ viewportWidth: 1280, viewportHeight: 720, sidebarOpen: false })).toEqual({
-      rightInset: 0,
-      bottomInset: TOOLBAR_RESERVE,
-    })
+  it('reserves the MEASURED toolbar band (safe-area inset included)', () => {
+    expect(
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 78 } }),
+    ).toEqual({ rightInset: 0, bottomInset: 78 })
+    // A notch adds to the band; the CSS probe is the only place that knows.
+    expect(
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 98 } })
+        .bottomInset,
+    ).toBe(98)
+    // Not measured yet (first frame, jsdom) -> the CSS fallback constant.
+    expect(
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 } })
+        .bottomInset,
+    ).toBe(MOBILE_TOOLBAR_OFFSET)
+    expect(
+      chromeInsets({ viewportWidth: 1280, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 } }),
+    ).toEqual({ rightInset: 0, bottomInset: TOOLBAR_RESERVE })
   })
 
   it('moves the sidebar reservation to the BOTTOM on mobile (sheet, not a 320px right panel)', () => {
-    const insets = chromeInsets({ viewportWidth: 375, viewportHeight: 812, sidebarOpen: true })
+    // The sheet is shorter than its CSS cap here (few comments): the clamp must
+    // reserve what is actually painted, not 62% of the viewport.
+    const insets = chromeInsets({ viewportWidth: 375, sidebarOpen: true, measurement: { sheetHeight: 340, toolbarOffset: 72 } })
     // MUTATION GUARD: swapping this back to the desktop 320px right inset
-    // (or a desktop-only bottom reserve) fails here.
+    // (or a viewport-fraction formula) fails here.
     expect(insets.rightInset).toBe(0)
-    expect(insets.bottomInset).toBe(MOBILE_TOOLBAR_OFFSET + mobileSheetHeight(812))
-    expect(insets.bottomInset).toBeGreaterThan(400)
+    expect(insets.bottomInset).toBe(72 + 340)
+    expect(insets.bottomInset).toBeLessThan(72 + 0.62 * 812)
   })
 
   it('keeps the desktop right-hand sidebar reservation at 1280', () => {
-    expect(chromeInsets({ viewportWidth: 1280, viewportHeight: 720, sidebarOpen: true })).toEqual({
-      rightInset: SIDEBAR_WIDTH,
-      bottomInset: TOOLBAR_RESERVE,
-    })
+    expect(
+      chromeInsets({ viewportWidth: 1280, sidebarOpen: true, measurement: { sheetHeight: 0, toolbarOffset: 0 } }),
+    ).toEqual({ rightInset: SIDEBAR_WIDTH, bottomInset: TOOLBAR_RESERVE })
+  })
+
+  it('measures the probe height and the rendered sheet box', () => {
+    const root = {
+      querySelector(selector: string) {
+        if (selector === '[data-c11n-probe]') return { getBoundingClientRect: () => ({ height: 84.4 }) }
+        if (selector === '.c11n-sidebar') return { getBoundingClientRect: () => ({ height: 431.6 }) }
+        return null
+      },
+    } as unknown as ParentNode
+    expect(measureChrome(root)).toEqual({ toolbarOffset: 84, sheetHeight: 432 })
+    // No DOM: fall back to the constant and treat the sheet as closed.
+    expect(measureChrome(null)).toEqual({ toolbarOffset: MOBILE_TOOLBAR_OFFSET, sheetHeight: 0 })
   })
 
   it('clamps a panel fully inside the viewport', () => {

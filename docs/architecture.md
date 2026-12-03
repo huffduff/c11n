@@ -152,12 +152,16 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   the Helm chart passes `c11n.publicUrl` (explicit `publicUrl`, else
   `<scheme>://<host>`) into the PocketBase pod, docker-compose defaults it to
   `http://localhost:8080`, and `scripts/stack.sh` to
-  `http://127.0.0.1:$CADDY_PORT`. This is required, not cosmetic:
-  `sameOriginJson()` compares the request `Origin` to it, and the PocketBase
-  JSVM request header map has no `Host`, so the `scheme://host` fallback
-  cannot reconstruct the public origin behind the proxy. Leaving it unset
-  would make renewal and revoke 403 (or, worse, compare against an empty
-  string) on every same-origin POST.
+  `http://127.0.0.1:$CADDY_PORT`. Same-origin JSON does not depend on it for
+  browsers: `sameOriginJson()` accepts a request whose `Origin` equals the
+  public origin **or** whose `Sec-Fetch-Site` is `same-origin`, and browsers
+  send that header on every same-origin POST (including the ones that omit
+  `Origin`). A wrong value therefore breaks only clients that omit
+  `Sec-Fetch-Site` — curl scripts, some native/proxy clients — by comparing
+  their `Origin` against the wrong origin; a correct value keeps those working
+  too. The PocketBase JSVM request header map has no `Host`, so the
+  `scheme://host` fallback cannot reconstruct the public origin behind the
+  proxy; setting it explicitly is what makes the non-browser path work.
 - **Cacheability.** `/__c11n/auth/*`, `/__c11n/pb/*` and the gate's answers
   are `Cache-Control: private, no-store`.
 - **Sign-out** posts `/__c11n/auth/logout`, which clears the cookie *and*
@@ -233,12 +237,17 @@ Key mechanics:
   composer/popover placement; pins reposition on scroll/resize/mutation via a
   rAF-throttled observer.
 - **Error beacon (6.8):** the overlay reports only ITS OWN failures. Window
-  `error`/`unhandledrejection` handlers keep a report only when the filename or
-  stack contains `/__c11n/overlay.js`, and the API guard reports 5xx/network
-  failures explicitly; the reviewed app's errors are never read or sent.
+  `error`/`unhandledrejection` handlers keep a report only when the TOP frame
+  (throwing script) is `/__c11n/overlay.js`; an app frame at the top is never
+  reported, even when overlay code was on the way out, and the API guard
+  reports 5xx/network failures explicitly. The payload is sanitized client-side:
+  the page key is `pathname` + a router fragment only (never a query or a
+  `#t=`/`#access_token=` fragment), only overlay stack frames are kept (one
+  `<app frame omitted>` marker replaces the rest), and URLs lose their query.
   Reports are batched client-side (identical message+stack counted), POSTed to
-  `/api/c11n/errors` (same-origin JSON), deduped server-side for 5 minutes by
-  incrementing `count`, and capped at 20 new signatures per user per minute.
+  `/api/c11n/errors` (same-origin JSON), deduped server-side by a unique
+  `(user, signature)` row with an atomic `count` increment (clamped at 1e9),
+  capped at 20 new signatures and 60 writes per user per minute.
   Rows live in `overlay_errors`, readable by owner/team only (ADR 0008).
 
 ## Decisions log

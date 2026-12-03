@@ -15,6 +15,7 @@ import { useCommentsStore } from '../stores/comments'
 import { trackElements } from '../lib/tracker'
 import { clampPin, paintableViewport } from '../lib/pins'
 import { chromeInsets, pinSizeFor } from '../lib/layout'
+import { measureChrome, overlayRoot } from '../lib/chrome'
 import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
 
@@ -116,8 +117,11 @@ function pinStyle(id: string): Record<string, string> {
   // the touch-sized edge the CSS paints.
   const insets = chromeInsets({
     viewportWidth: vp.width,
-    viewportHeight: vp.height,
     sidebarOpen: store.sidebarOpen,
+    // 6.7: the sheet height and the toolbar band (incl. the safe-area inset)
+    // are measured from the overlay's own shadow root, not derived from a
+    // viewport fraction that CSS could disagree with.
+    measurement: measureChrome(overlayRoot()),
   })
   const placement = clampPin(r, {
     viewportWidth: vp.width,

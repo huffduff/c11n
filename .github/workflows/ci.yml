@@ -178,6 +178,13 @@ jobs:
       - name: PocketBase concurrency and $app.store() hygiene
         run: node scripts/check-pb-concurrency.mjs
 
+      # 6.8: the beacon's dedupe is a unique (user, signature) index, not a
+      # SELECT window — five simultaneous identical reports must be one row —
+      # and dedupe updates count against the 60-writes/minute budget (port
+      # 28096). The count is clamped at 1e9.
+      - name: Overlay error beacon dedupe and write budget
+        run: node scripts/check-error-beacon.mjs
+
       # Applies the Phase 3 identity migration to a scratch DB that already has
       # users/comments in it, reverts it, and re-applies it (port 28197). e2e
       # always starts from an empty pb_data, so it cannot cover this.

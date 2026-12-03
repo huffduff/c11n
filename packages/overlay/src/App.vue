@@ -121,6 +121,10 @@ onBeforeUnmount(() => {
 
 <template>
   <template v-if="session.isAuthed">
+    <!-- Zero-width probe whose CSS height is the mobile toolbar band
+         (64px + env(safe-area-inset-bottom)); lib/chrome.ts measures it so the
+         pin clamp and the toolbar CSS cannot drift apart. -->
+    <div class="c11n-probe" data-c11n-probe aria-hidden="true"></div>
     <!-- Pins live in the shadow root, so the picker's #c11n-root filter
          already keeps pick-mode clicks and pin clicks from fighting. -->
     <PinLayer />

@@ -39,31 +39,63 @@ async function viewport(page: Page): Promise<{ width: number; height: number }> 
   }))
 }
 
+interface Box {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Poll until the element's box is identical across two consecutive reads.
+ * The overlay re-renders pins on realtime echoes and re-clamps them from
+ * tracker frames, and the sheet slides in with a transform, so a single
+ * `boundingBox()` can catch an element mid-update. No fixed sleeps and no
+ * `getAnimations()`: "settled" is measured, not assumed.
+ */
+async function stableBox(locator: Locator, what: string): Promise<Box> {
+  let previous: Box | null = null
+  let current: Box | null = null
+  await expect
+    .poll(
+      async () => {
+        current = await locator.boundingBox()
+        if (!current) {
+          previous = null
+          return false
+        }
+        const same =
+          previous !== null &&
+          Math.abs(current.x - previous.x) < 0.5 &&
+          Math.abs(current.y - previous.y) < 0.5 &&
+          Math.abs(current.width - previous.width) < 0.5 &&
+          Math.abs(current.height - previous.height) < 0.5
+        previous = current
+        return same
+      },
+      { message: `${what} box is stable`, timeout: 10_000 },
+    )
+    .toBe(true)
+  return current!
+}
+
 /** Whole box inside the paintable viewport, allowing a 1px rounding slack. */
-async function expectInside(page: Page, locator: Locator, what: string): Promise<void> {
+async function expectInside(page: Page, locator: Locator, what: string): Promise<Box> {
   await expect(locator, `${what} is visible`).toBeVisible()
-  // The overlay re-renders pins on realtime echoes and re-clamps them from
-  // tracker frames; between two protocol calls the element can momentarily be
-  // display:none, so poll for a stable box instead of reading one once.
-  let box = await locator.boundingBox()
-  for (let i = 0; i < 20 && !box; i++) {
-    await page.waitForTimeout(50)
-    box = await locator.boundingBox()
-  }
-  expect(box, `${what} has a box`).not.toBeNull()
+  const box = await stableBox(locator, what)
   const vp = await viewport(page)
-  expect(box!.x, `${what} left edge`).toBeGreaterThanOrEqual(-1)
-  expect(box!.y, `${what} top edge`).toBeGreaterThanOrEqual(-1)
-  expect(box!.x + box!.width, `${what} right edge`).toBeLessThanOrEqual(vp.width + 1)
-  expect(box!.y + box!.height, `${what} bottom edge`).toBeLessThanOrEqual(vp.height + 1)
+  expect(box.x, `${what} left edge`).toBeGreaterThanOrEqual(-1)
+  expect(box.y, `${what} top edge`).toBeGreaterThanOrEqual(-1)
+  expect(box.x + box.width, `${what} right edge`).toBeLessThanOrEqual(vp.width + 1)
+  expect(box.y + box.height, `${what} bottom edge`).toBeLessThanOrEqual(vp.height + 1)
+  return box
 }
 
 /** Every tappable control is a real touch target. */
 async function expectTouchTarget(locator: Locator, what: string): Promise<void> {
-  const box = await locator.boundingBox()
-  expect(box, `${what} has a box`).not.toBeNull()
-  expect(box!.width, `${what} width >= 44px`).toBeGreaterThanOrEqual(44)
-  expect(box!.height, `${what} height >= 44px`).toBeGreaterThanOrEqual(44)
+  const box = await stableBox(locator, what)
+  expect(box.width, `${what} width >= 44px`).toBeGreaterThanOrEqual(44)
+  expect(box.height, `${what} height >= 44px`).toBeGreaterThanOrEqual(44)
 }
 
 /** Tap a stable app link (nav/header) — present on both fixtures, unlike a
@@ -104,38 +136,57 @@ test.describe('6.7 mobile overlay', () => {
 
     const composer = page.locator('.c11n-composer')
     await expect(composer).toBeVisible()
-    await expectInside(page, composer, 'composer')
+    const composerBox = await expectInside(page, composer, 'composer')
     // The keyboard-aware offset must not push it off the bottom.
-    const box = (await composer.boundingBox())!
-    expect(box.y + box.height).toBeLessThanOrEqual(vp.height)
+    expect(composerBox.y + composerBox.height).toBeLessThanOrEqual(vp.height)
 
     await page.locator('.c11n-composer-text').fill('Mobile review comment')
     await page.locator('.c11n-composer-save').tap()
     await expect(page.locator('.c11n-pin')).toHaveCount(1)
     await expectInside(page, page.locator('.c11n-pin'), 'pin')
 
-    // The sheet: full-width, above the toolbar, scrollable and closeable.
+    // The sheet: full-width, above the toolbar, scrollable and closeable. The
+    // slide-in is a transform animation; stableBox polls until the box stops
+    // moving, so no getAnimations() and no fixed sleep.
     await page.locator('.c11n-sidebar-toggle').tap()
     const sheet = page.locator('.c11n-sidebar')
     await expect(sheet).toBeVisible()
-    // Slide-in is a transform animation; measure after it settles or the box
-    // is still partially below the viewport.
-    await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
-    await expectInside(page, sheet, 'sidebar sheet')
-    const sheetBox = (await sheet.boundingBox())!
+    const sheetBox = await expectInside(page, sheet, 'sidebar sheet')
     expect(sheetBox.width, 'the sheet spans the viewport width').toBeGreaterThanOrEqual(vp.width - 16)
     expect(sheetBox.y, 'a bottom sheet, not a full-height right panel').toBeGreaterThan(vp.height * 0.25)
     // The toolbar's own toggle stays on screen (and tappable) while the sheet
     // is open — the sheet must not cover it.
-    await expectInside(page, page.locator('.c11n-sidebar-toggle'), 'toolbar toggle with the sheet open')
+    const toolbarToggle = await expectInside(page, page.locator('.c11n-sidebar-toggle'), 'toolbar toggle with the sheet open')
+    expect(sheetBox.y + sheetBox.height, 'the sheet ends above the toolbar band').toBeLessThanOrEqual(
+      toolbarToggle.y + 1,
+    )
     await page.locator('.c11n-sidebar-close').tap()
     await expect(sheet).toHaveCount(0)
 
-    // Thread popover from the pin: still fully on screen.
+    // Thread popover from the pin: inside the viewport AND above the toolbar
+    // band, so the toolbar stays visible and tappable while a thread is open.
     const pin = page.locator('.c11n-pin')
     await expect(pin, `pin style: ${await pin.getAttribute('style')}`).toBeVisible()
     await pin.tap()
-    await expectInside(page, page.locator('.c11n-popover'), 'thread popover')
+    const popover = page.locator('.c11n-popover')
+    const popoverBox = await expectInside(page, popover, 'thread popover')
+    const popoverToolbar = await expectInside(page, page.locator('.c11n-sidebar-toggle'), 'toolbar toggle with a thread open')
+    expect(popoverBox.y + popoverBox.height, 'the popover sits above the toolbar band').toBeLessThanOrEqual(
+      popoverToolbar.y + 1,
+    )
+    // "Tappable" means the point at the button's centre hits the button, not
+    // the popover layered above it (the overlay lives in a shadow root, so the
+    // hit test is taken there).
+    const hitsToolbar = await page.evaluate(() => {
+      const host = document.getElementById('c11n-root')
+      const root = host?.shadowRoot
+      const button = root?.querySelector('.c11n-sidebar-toggle')
+      if (!root || !button) return false
+      const r = button.getBoundingClientRect()
+      const top = root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return top === button || button.contains(top)
+    })
+    expect(hitsToolbar, 'the toolbar toggle is the topmost element at its centre').toBe(true)
     await page.locator('.c11n-popover-close').tap()
     await expect(page.locator('.c11n-popover')).toHaveCount(0)
 

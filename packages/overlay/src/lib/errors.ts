@@ -5,19 +5,29 @@
  * API call there is invisible to the team. This module reports ONLY failures
  * that belong to the overlay bundle:
  *
- * - `window.onerror` / `unhandledrejection` are filtered on the filename or
- *   stack containing `/__c11n/overlay.js`. An error thrown by the reviewed app
- *   is never sent — its message could contain anything the client typed, and
- *   watching another app's errors is not this product's business.
+ * - The TOP frame of the stack (or the throwing script the browser reports)
+ *   must be the overlay bundle. An error thrown by the reviewed app is never
+ *   sent — its message could contain anything the client typed, and watching
+ *   another app's errors is not this product's business. That includes a
+ *   mixed stack where overlay code calls an app-patched `fetch`: the throw
+ *   site is app code, so it is dropped (privacy first), even though overlay
+ *   code was on the way out.
  * - Explicit reports come from the overlay's own catch paths (the API guard),
- *   which are by construction overlay code.
+ *   which are by construction overlay code; they get the same top-frame check
+ *   when the stack names an http(s) script, so an app exception that merely
+ *   passed through an overlay `catch` still stays local.
+ * - Nothing app-side is forwarded verbatim: only frames that reference the
+ *   overlay bundle are kept (one `<app frame omitted>` marker replaces all
+ *   others), URLs in frames lose their query/fragment, and the message has
+ *   query strings replaced with `?…`. Script URLs can carry tokens.
  *
  * Transport is a small client-side batch: identical message+stack pairs are
  * counted locally, flushed once after a short delay, and sent as one POST.
- * The server dedupes again (5-minute window) so two tabs or two flushes still
- * collapse. Nothing here ever throws into the page: a failed report is
- * dropped, because the beacon must not become the error.
+ * The server dedupes again (unique signature per user) so two tabs or two
+ * flushes still collapse. Nothing here ever throws into the page: a failed
+ * report is dropped, because the beacon must not become the error.
  */
+import { beaconPageKey } from './url'
 import { OVERLAY_VERSION } from './version'
 
 /** The bundle Caddy serves and injects (deploy/Caddyfile). */
@@ -30,6 +40,17 @@ const FLUSH_DELAY_MS = 2000
 const MAX_UNIQUE = 20
 /** Matches the route's per-request cap. */
 const MAX_COUNT = 1000
+/** Stands in for every stack frame outside the overlay bundle. */
+const APP_FRAME = '    at <app frame omitted>'
+
+/** V8 `    at fn (url:line:col)` / Firefox `fn@url:line:col`. */
+const FRAME_LINE = /^\s*(?:at\s|@)/
+
+/**
+ * A URL followed by a query or fragment. Matched only when it looks like a
+ * URL (scheme:// or a leading `/`), so prose like "why? because" survives.
+ */
+const URL_WITH_QUERY = /((?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?#)"]*)([?#])[^\s)"]+/gi
 
 interface Pending {
   message: string
@@ -47,18 +68,109 @@ function truncate(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value
 }
 
-/** The page PATH and hash, never the query string (it can carry a token). */
-function pageKey(): string {
-  try {
-    return location.pathname + location.hash
-  } catch {
-    return ''
+/** Replace the query/fragment of any URL in free text with `?…` / `#…`. */
+function scrubText(text: string): string {
+  return text.replace(URL_WITH_QUERY, (_all, base: string, sep: string) => `${base}${sep}…`)
+}
+
+/** The URL part of one stack frame (drops the `at fn (` wrapper and `:l:c`). */
+function frameLocation(frame: string): string {
+  const paren = /\(([^()]*)\)\s*$/.exec(frame)
+  let raw = paren ? paren[1] : frame.replace(/^\s*at\s+/, '').trim()
+  if (!paren && raw.includes('@')) raw = raw.slice(raw.lastIndexOf('@') + 1)
+  return raw.replace(/:\d+:\d+$/, '')
+}
+
+function isFrame(line: string): boolean {
+  return FRAME_LINE.test(line)
+}
+
+function isOverlayFrame(frame: string): boolean {
+  return frameLocation(frame).indexOf(OVERLAY_MARKER) !== -1
+}
+
+/** Top-most stack frame, or `''` when the stack carries none. */
+function topFrame(stack: string): string {
+  for (const line of stack.split('\n')) {
+    if (isFrame(line)) return line
   }
+  return ''
+}
+
+/** The script a report is attributed to: the browser's filename, else the
+ *  stack's top frame. Falls back to `''` (unknown). */
+function reportSource(source: { filename?: string; stack?: string }): string {
+  const filename = (source.filename ?? '').trim()
+  if (filename) return filename
+  const top = topFrame(source.stack ?? '')
+  return top ? frameLocation(top) : ''
+}
+
+/** A window error/rejection: only a positive overlay match is reported. A
+ *  throwing eval/inline script has no useful URL, and that is app code. */
+function eventFromOverlay(source: { filename?: string; stack?: string }): boolean {
+  const where = reportSource(source)
+  return where !== '' && where.indexOf(OVERLAY_MARKER) !== -1
+}
+
+/**
+ * An explicit report comes from an overlay `catch`, so the caller is trusted
+ * when it cannot be judged: no stack at all, or a stack from a local file (the
+ * unit tests, `file://`). An http(s) script other than the bundle — including
+ * `eval`/`<anonymous>` frames, whose stack has no URL at all — means the throw
+ * happened in the app, and the report is dropped even though overlay code was
+ * on the way out (privacy first).
+ */
+function explicitFromOverlay(stack: string | undefined): boolean {
+  const top = topFrame(stack ?? '')
+  if (!top) return true
+  const where = frameLocation(top)
+  if (!where) return true
+  if (where.indexOf(OVERLAY_MARKER) !== -1) return true
+  return /^(?:file:\/\/|\/)/i.test(where)
+}
+
+/** Keep the overlay's own frames; drop every app frame behind one marker. */
+function sanitizeStack(stack: string): string {
+  if (!stack) return ''
+  const lines = stack.split('\n')
+  const out: string[] = []
+  let dropped = false
+  let sawFrame = false
+  for (const line of lines) {
+    if (!isFrame(line)) {
+      // The header (message continuation lines) is kept until the first frame;
+      // anything after that is not ours.
+      if (!sawFrame) out.push(scrubText(line))
+      continue
+    }
+    sawFrame = true
+    if (isOverlayFrame(line)) {
+      // A retained URL can still carry a cache-buster or a token: strip it.
+      out.push(scrubFrameUrl(line))
+    } else {
+      dropped = true
+    }
+  }
+  if (dropped) out.push(APP_FRAME)
+  return out.join('\n')
+}
+
+/** Remove `?…`/`#…` from a retained frame, keeping its `:line:col` if any. */
+function scrubFrameUrl(frame: string): string {
+  const at = frame.search(/[?#]/)
+  if (at === -1) return frame
+  const head = frame.slice(0, at)
+  const tail = frame.slice(at)
+  const position = /:\d+:\d+(?=\)|$)/.exec(tail)
+  return position ? head + position[0] : head
 }
 
 function queue(message: string, stack: string): void {
-  if (!message) return
-  const key = message + '\n' + stack
+  const cleanMessage = scrubText(message)
+  if (!cleanMessage) return
+  const cleanStack = sanitizeStack(stack)
+  const key = cleanMessage + '\n' + cleanStack
   const existing = pending.get(key)
   if (existing) {
     existing.count = Math.min(existing.count + 1, MAX_COUNT)
@@ -66,9 +178,9 @@ function queue(message: string, stack: string): void {
   }
   if (pending.size >= MAX_UNIQUE) return
   pending.set(key, {
-    message: truncate(message, 1024),
-    stack: truncate(stack, 4096),
-    url: truncate(pageKey(), 1024),
+    message: truncate(cleanMessage, 1024),
+    stack: truncate(cleanStack, 4096),
+    url: truncate(beaconPageKey(), 1024),
     count: 1,
   })
   schedule()
@@ -89,24 +201,30 @@ async function flush(): Promise<void> {
   pending.clear()
   try {
     await Promise.all(
-      batch.map((entry) =>
-        fetch(ENDPOINT, {
-          method: 'POST',
-          credentials: 'same-origin',
-          keepalive: true,
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            message: entry.message,
-            stack: entry.stack,
-            url: entry.url,
-            ua: navigator.userAgent,
-            version: OVERLAY_VERSION,
-            count: entry.count,
-          }),
-        }).catch(() => {
-          // Offline, a dead session, rate-limited: the report is dropped.
-        }),
-      ),
+      batch.map((entry) => {
+        // An app can patch `window.fetch` to throw synchronously. That is the
+        // page's bug, not the beacon's: never let it escape the flush.
+        try {
+          return fetch(ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              message: entry.message,
+              stack: entry.stack,
+              url: entry.url,
+              ua: navigator.userAgent,
+              version: OVERLAY_VERSION,
+              count: entry.count,
+            }),
+          }).catch(() => {
+            // Offline, a dead session, rate-limited: the report is dropped.
+          })
+        } catch {
+          return Promise.resolve()
+        }
+      }),
     )
   } finally {
     flushing = false
@@ -122,6 +240,7 @@ async function flush(): Promise<void> {
 export function reportOverlayError(error: unknown): void {
   try {
     if (error instanceof Error) {
+      if (!explicitFromOverlay(error.stack)) return
       queue(error.message || String(error), error.stack || '')
       return
     }
@@ -133,18 +252,12 @@ export function reportOverlayError(error: unknown): void {
       const value = error as { message?: unknown; stack?: unknown }
       const message = typeof value.message === 'string' ? value.message : String(error)
       const stack = typeof value.stack === 'string' ? value.stack : ''
+      if (!explicitFromOverlay(stack)) return
       queue(message, stack)
     }
   } catch {
     // The beacon must never break the page it reports from.
   }
-}
-
-function fromBundle(source: { filename?: string; stack?: string }): boolean {
-  return (
-    (source.filename ?? '').indexOf(OVERLAY_MARKER) !== -1 ||
-    (source.stack ?? '').indexOf(OVERLAY_MARKER) !== -1
-  )
 }
 
 /** Install the window listeners once, at overlay module init. */
@@ -155,7 +268,7 @@ export function installErrorBeacon(): void {
     window.addEventListener('error', (event) => {
       try {
         const err = event.error instanceof Error ? event.error : null
-        if (!fromBundle({ filename: event.filename, stack: err?.stack })) return
+        if (!eventFromOverlay({ filename: event.filename, stack: err?.stack })) return
         queue(event.message || err?.message || 'overlay error', err?.stack || '')
       } catch {
         // ignore
@@ -165,7 +278,7 @@ export function installErrorBeacon(): void {
       try {
         const reason = event.reason
         const err = reason instanceof Error ? reason : null
-        if (!err || !fromBundle({ stack: err.stack })) return
+        if (!err || !eventFromOverlay({ stack: err.stack })) return
         queue(err.message || 'unhandled rejection', err.stack || '')
       } catch {
         // ignore

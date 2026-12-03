@@ -22,6 +22,7 @@
     "check:revoke-race": "node scripts/check-revoke-race.mjs",
     "check:chart": "node scripts/check-chart.mjs",
     "check:backups": "node scripts/check-backups.mjs",
-    "check:pb-concurrency": "node scripts/check-pb-concurrency.mjs"
+    "check:pb-concurrency": "node scripts/check-pb-concurrency.mjs",
+    "check:error-beacon": "node scripts/check-error-beacon.mjs"
   }
 }

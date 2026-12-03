@@ -54,6 +54,8 @@ const EDITED_AT_RULE_MIGRATION = '1767000200_comments_edited_at_rule.js'
 const SESSION_MIGRATION = '1767000300_users_session_lifecycle.js'
 const DISABLED_GATE_MIGRATION = '1767000400_disabled_read_gate.js'
 const ERRORS_MIGRATION = '1767000500_overlay_errors.js'
+// Review round 1: the signature dedupe + write counter (needs 0500's table).
+const ERROR_SIGNATURE_MIGRATION = '1767000600_overlay_errors_signature.js'
 const IDENTITY_MIGRATIONS = [MIGRATION, FLOOR_MIGRATION]
 // 6.6's pair rides the same batch: the editedAt column and its update-rule
 // clause must also revert and re-apply on a DB that already has rows.
@@ -67,6 +69,7 @@ const UNDER_TEST = [
   SESSION_MIGRATION,
   DISABLED_GATE_MIGRATION,
   ERRORS_MIGRATION,
+  ERROR_SIGNATURE_MIGRATION,
 ]
 const ROLES = ['owner', 'team', 'client', 'agent']
 
@@ -362,6 +365,23 @@ async function main() {
   for (const name of ['message', 'stack', 'url', 'ua', 'version', 'count', 'firstSeen', 'lastSeen', 'user']) {
     check(errorFields.includes(name), `overlay_errors.${name} exists after up`)
   }
+  // 6.8 review round 1: the dedupe is a unique signature, and the write
+  // counter is its own table (both needed by the hook's atomic upserts).
+  check(errorFields.includes('signature'), 'overlay_errors.signature exists after up')
+  check(
+    (errorsCol.json?.indexes ?? []).some((i) =>
+      /UNIQUE INDEX idx_overlay_errors_signature ON overlay_errors \(user, signature\)/i.test(String(i)),
+    ),
+    'overlay_errors has a UNIQUE (user, signature) index after up',
+  )
+  const writesCol = await api('GET', '/api/collections/overlay_error_writes', { token: su })
+  check(writesCol.status === 200, `overlay_error_writes exists after up (got ${writesCol.status})`)
+  check(
+    (writesCol.json?.indexes ?? []).some((i) =>
+      /UNIQUE INDEX idx_overlay_error_writes_bucket/i.test(String(i)),
+    ),
+    'overlay_error_writes has a unique (user, minute) bucket after up',
+  )
   const errorsList = String(errorsCol.json?.listRule ?? '')
   check(errorsList.includes('@request.auth.role = "owner"'), 'overlay_errors.listRule allows the owner')
   check(errorsList.includes('@request.auth.role = "team"'), 'overlay_errors.listRule allows team')
@@ -532,6 +552,12 @@ async function main() {
   )
   const reErrors = await api('GET', '/api/collections/overlay_errors', { token: su })
   check(reErrors.status === 200, `overlay_errors is back after re-up (got ${reErrors.status})`)
+  check(
+    (reErrors.json?.fields ?? []).some((f) => f.name === 'signature'),
+    'overlay_errors.signature is back after re-up',
+  )
+  const reWrites = await api('GET', '/api/collections/overlay_error_writes', { token: su })
+  check(reWrites.status === 200, `overlay_error_writes is back after re-up (got ${reWrites.status})`)
   const reProjects = await api('GET', '/api/collections/projects', { token: su })
   check(reProjects.json?.listRule === '', `the public rule is still empty after re-up (got ${JSON.stringify(reProjects.json?.listRule)})`)
   for (const [name, col] of [

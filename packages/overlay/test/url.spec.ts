@@ -1,5 +1,32 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { normalizePath, onNavigate } from '../src/lib/url'
+import { beaconPageKey, normalizePath, onNavigate } from '../src/lib/url'
+
+describe('beaconPageKey', () => {
+  it('never includes the real query string', () => {
+    expect(beaconPageKey('/checkout?token=x')).toBe('/checkout')
+    expect(beaconPageKey('/?token=x')).toBe('/')
+    expect(beaconPageKey('https://app.example/a?utm_source=x&email=a%40b.c')).toBe('/a')
+  })
+
+  it('drops fragments that are not router paths (they can carry bearers)', () => {
+    // c11n's own magic link and OAuth implicit flow both put tokens here.
+    expect(beaconPageKey('/#t=abc')).toBe('/')
+    expect(beaconPageKey('/#access_token=x&y')).toBe('/')
+    expect(beaconPageKey('/#section')).toBe('/')
+    expect(beaconPageKey('/')).toBe('/')
+  })
+
+  it('keeps a router fragment but removes a query inside it', () => {
+    expect(beaconPageKey('/#/reset?token=x')).toBe('/#/reset')
+    expect(beaconPageKey('/#!/invoices/7?access_token=x')).toBe('/#/invoices/7')
+    expect(beaconPageKey('/app#/users/42')).toBe('/app#/users/42')
+    expect(beaconPageKey('/#/')).toBe('/#/')
+  })
+
+  it('degrades to empty identity for unparseable input, never the raw href', () => {
+    expect(beaconPageKey('http://[bad')).toBe('')
+  })
+})
 
 describe('normalizePath', () => {
   it('strips the hash', () => {

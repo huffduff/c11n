@@ -44,4 +44,17 @@ those would split one page's comments across its anchors.
   it is visible in the project sidebar's page list. Same class of exposure
   as the existing `?token=`-in-path case; nothing new, but the hash form is
   now stored where it used to be dropped.
+- **Accepted residual: tokens in route PATHS (Tom, 2026-12-03).** The page
+  key keeps hash-route path segments verbatim (`#/reset/SECRET` stays
+  `#/reset/SECRET`), and the error beacon's page key and stored report do the
+  same. So a token that lives in a route path rather than a query is stored
+  and is visible to owner/team (comments: in the project sidebar's page
+  list; beacon reports: in `overlay_errors.url`). The overlay cannot tell a
+  token from an id, and guessing with a built-in list would either miss the
+  next scheme or mangle legitimate paths. This is accepted for the MVP.
+  - *Planned (not built):* a per-site configuration of regex patterns to
+    redact from page keys and from error reports, applied in
+    `normalizePath`/`beaconPageKey` and again server-side before a report row
+    is written. That is the escape hatch if a client site puts bearers in
+    route paths.
 - No migration: no real comments are stored yet.

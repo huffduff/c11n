@@ -1,4 +1,4 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices } from '@playwright/test'
 import { fixtureName } from './fixtures'
 
 /**
@@ -66,15 +66,39 @@ export default defineConfig({
   // scrollbar there is no gutter, and documentElement.clientWidth equals
   // window.innerWidth — so the very bug 6.2 fixed (a pin clamped to innerWidth
   // is painted under the scrollbar) would be invisible in the test.
+  //
+  // Every fixture also gets a `-webkit` project: WebKit is the engine the
+  // client's phones actually run (6.7) and the one whose stack syntax the
+  // beacon had to learn (6.8, `fn@url:line:col`). It runs ONLY the mobile and
+  // error-beacon specs — the two that assert on engine behaviour rather than
+  // on demo-vue's DOM — with the `devices['iPhone 13']` descriptor. Chromium
+  // keeps running both specs as well: Safari-only coverage would leave the
+  // Chromium path untested, and vice versa.
+  //
+  // `browserName` is spelled out instead of trusting the descriptor: only the
+  // device's `defaultBrowserType` says WebKit, and a project `use` does not
+  // select the browser from it in every Playwright version.
   projects:
     fixture === 'realworld'
-      ? [{ name: fixture }]
+      ? [
+          { name: fixture },
+          {
+            name: `${fixture}-webkit`,
+            testMatch: ['mobile.spec.ts'],
+            use: { ...devices['iPhone 13'], browserName: 'webkit' },
+          },
+        ]
       : [
           { name: fixture, testIgnore: ['**/pin-placement.spec.ts'] },
           {
             name: `${fixture}-scrollbars`,
             testMatch: ['**/pin-placement.spec.ts'],
             use: { launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } },
+          },
+          {
+            name: `${fixture}-webkit`,
+            testMatch: ['**/mobile.spec.ts', '**/errors.spec.ts'],
+            use: { ...devices['iPhone 13'], browserName: 'webkit' },
           },
         ],
   reporter: [['list'], ['html', { open: 'never' }]],

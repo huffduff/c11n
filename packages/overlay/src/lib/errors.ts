@@ -19,7 +19,15 @@
  * - Nothing app-side is forwarded verbatim: only frames that reference the
  *   overlay bundle are kept (one `<app frame omitted>` marker replaces all
  *   others), URLs in frames lose their query/fragment, and the message has
- *   query strings replaced with `?…`. Script URLs can carry tokens.
+ *   query strings replaced with `?…`. Only the query/fragment is scrubbed:
+ *   path segments (including hash-route paths such as `#/reset/:token`) are
+ *   kept as identity, an accepted residual documented in ADR 0010. Script
+ *   URLs can carry tokens.
+ *
+ * Frames are recognised in V8, JavaScriptCore and SpiderMonkey syntax. A
+ * stack whose format we do not recognise at all is treated as private
+ * (fail-safe): the beacon reports an error only when it can positively see
+ * the overlay in it.
  *
  * Transport is a small client-side batch: identical message+stack pairs are
  * counted locally, flushed once after a short delay, and sent as one POST.
@@ -43,12 +51,33 @@ const MAX_COUNT = 1000
 /** Stands in for every stack frame outside the overlay bundle. */
 const APP_FRAME = '    at <app frame omitted>'
 
-/** V8 `    at fn (url:line:col)` / Firefox `fn@url:line:col`. */
-const FRAME_LINE = /^\s*(?:at\s|@)/
+/**
+ * One stack frame line, in any of the three engines' formats:
+ *
+ * - V8 (Chromium, Node): `    at fn (url:line:col)`, `    at url:line:col`,
+ *   `    at async fn (url:line:col)`, `    at <anonymous>:1:1`.
+ * - JavaScriptCore / SpiderMonkey (Safari, Firefox): `fn@url:line:col`,
+ *   `global code@url:1:1`, `eval code@url:1:1`, `module code@url:1:2`, and
+ *   the anonymous `@url:1:2` (function name absent).
+ *
+ * A bare `@` prefix is not enough: a message line may contain an `@`
+ * (`bob@customer.example`), and treating that as a frame is what made the
+ * old detector keep app frames verbatim on Firefox/Safari. The named form
+ * therefore requires `url:line(:col)` after the `@`, and the `global/eval/
+ * module code` forms are matched explicitly (`[^\s()]*` cannot span the space
+ * in `global code`, so they need their own alternative).
+ */
+const FRAME_LINE = /^\s*(?:at\s|[^\s()]*@\S+:\d+(?::\d+)?\s*$|(?:global|eval|module) code@\S+)/
 
 /**
  * A URL followed by a query or fragment. Matched only when it looks like a
  * URL (scheme:// or a leading `/`), so prose like "why? because" survives.
+ *
+ * This is the ONLY scrubbing applied to free text: the query/fragment of a
+ * URL-shaped token is replaced with `?…`/`#…`. Path segments are never
+ * rewritten (that needs site knowledge — see ADR 0010's residual), so a
+ * token that lives in a route path or a hash route (`/#/reset/SECRET`) is
+ * stored as-is in a message, a page key or a comment's page key.
  */
 const URL_WITH_QUERY = /((?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?#)"]*)([?#])[^\s)"]+/gi
 
@@ -120,17 +149,34 @@ function eventFromOverlay(source: { filename?: string; stack?: string }): boolea
  * `eval`/`<anonymous>` frames, whose stack has no URL at all — means the throw
  * happened in the app, and the report is dropped even though overlay code was
  * on the way out (privacy first).
+ *
+ * Fail-safe on an unrecognised format: when the stack is non-empty but NOT ONE
+ * line is a frame we understand, we cannot say where the throw happened, so it
+ * is treated as private unless the raw stack carries a positive overlay
+ * marker. That is what keeps a future engine's new frame syntax from turning
+ * into "report everything".
  */
 function explicitFromOverlay(stack: string | undefined): boolean {
-  const top = topFrame(stack ?? '')
-  if (!top) return true
+  const raw = stack ?? ''
+  if (!raw.trim()) return true
+  const top = topFrame(raw)
+  if (!top) return raw.indexOf(OVERLAY_MARKER) !== -1
   const where = frameLocation(top)
-  if (!where) return true
   if (where.indexOf(OVERLAY_MARKER) !== -1) return true
+  // A frame whose location is empty (`eval code@`, `@`) names no script; it
+  // is not evidence of the overlay, so it is evidence of the app.
+  if (!where) return raw.indexOf(OVERLAY_MARKER) !== -1
   return /^(?:file:\/\/|\/)/i.test(where)
 }
 
-/** Keep the overlay's own frames; drop every app frame behind one marker. */
+/**
+ * Keep the overlay's own frames; drop every app frame behind one marker.
+ *
+ * The message is never parsed out of the stack — `queue` takes
+ * `error.message` — so a multi-line message (whose continuation may itself
+ * start with `at `) cannot be truncated here. Pre-frame lines of the stack are
+ * carried along only until the first recognised frame.
+ */
 function sanitizeStack(stack: string): string {
   if (!stack) return ''
   const lines = stack.split('\n')

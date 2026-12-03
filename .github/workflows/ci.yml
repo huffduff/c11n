@@ -220,8 +220,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chromium
-        run: npx -w e2e playwright install --with-deps chromium
+      # Chromium runs every spec; WebKit runs the mobile (6.7) and error-beacon
+      # (6.8) projects, which is the engine the client's phones actually use
+      # and the one whose stack syntax the beacon parses. `--with-deps` needs
+      # root and a working EGL display: the CI runner has both, a WSL dev box
+      # without root has neither, so WebKit specs are CI-verified.
+      - name: Install Chromium and WebKit
+        run: npx -w e2e playwright install --with-deps chromium webkit
 
       - name: Build overlay bundle
         run: npm run build

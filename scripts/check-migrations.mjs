@@ -18,10 +18,14 @@
 //      `editedAt` date while the comments rule refuses it on the non-author
 //      branch, the disabled gate leaves a PUBLIC ("") rule public, and
 //      `overlay_errors` exists with owner/team read rules;
-//   3. `down N` removes `invites`, the `role` field, the rule floor, both
-//      `editedAt` pieces and `overlay_errors` — with rows in `invites` — and
-//      LEAVES THE DATA ALONE (user, comment and reply rows survive; every
-//      gated rule is byte-identical to its pre-up string);
+//   3. `down 1` reverts only the newest 6.8 migration (0600): `overlay_errors`
+//      is back to 0500's exact shape, including the recreated
+//      `idx_overlay_errors_dedupe` SQL string, with no `signature` field and no
+//      write-counter table. Then `down N-1` removes `invites`, the `role`
+//      field, the rule floor, both `editedAt` pieces and `overlay_errors` —
+//      with rows in `invites` — and LEAVES THE DATA ALONE (user, comment and
+//      reply rows survive; every gated rule is byte-identical to its pre-up
+//      string);
 //   4. `up` again reapplies cleanly (the backfill is idempotent) and every
 //      piece is back.
 //
@@ -205,6 +209,14 @@ async function main() {
   for (const file of all) {
     if (UNDER_TEST.includes(file)) continue
     fs.copyFileSync(path.join(sourceDir, file), path.join(preDir, file))
+  }
+  // "mid" is everything except the newest 6.8 migration: reverting ONLY that
+  // one has to leave `overlay_errors` exactly as 1767000500 created it.
+  const midDir = path.join(SCRATCH, 'migrations-mid')
+  fs.mkdirSync(midDir, { recursive: true })
+  for (const file of all) {
+    if (file === ERROR_SIGNATURE_MIGRATION) continue
+    fs.copyFileSync(path.join(sourceDir, file), path.join(midDir, file))
   }
   fs.cpSync(sourceDir, fullDir, { recursive: true })
 
@@ -419,12 +431,49 @@ async function main() {
 
   await stop()
 
-  // ---- 3. down: gone, and the data is not --------------------------------
-  // Four migrations: the identity pair (role + invites, users rule floor) and
-  // 6.6's editedAt pair (column + comments rule clause). `down N` reverts the
-  // last N applied, newest first, which is exactly this batch.
-  console.log(`\nmigrate down ${UNDER_TEST.length}`)
-  await run(pb, ['migrate', 'down', String(UNDER_TEST.length), ...fullDirs], { input: 'y\n' })
+  // ---- 3a. down ONE: 0600 reverts to 0500's exact shape -----------------
+  // Reverting only the signature migration must recreate the old lookup index
+  // byte-for-byte (the up side dropped it) and remove the field/table. Doing
+  // this before the rest of the batch is the only point where `overlay_errors`
+  // still exists to be inspected.
+  console.log(`\nmigrate down 1 (revert only ${ERROR_SIGNATURE_MIGRATION})`)
+  await run(pb, ['migrate', 'down', '1', ...fullDirs], { input: 'y\n' })
+  const midDirs = ['--dir', dataDir, '--migrationsDir', midDir, '--hooksDir', hooksDir]
+  await start(pb, midDirs)
+  su = await superuserToken()
+
+  const midErrors = await api('GET', '/api/collections/overlay_errors', { token: su })
+  check(midErrors.status === 200, `overlay_errors survives the 0600 down (got ${midErrors.status})`)
+  check(
+    !(midErrors.json?.fields ?? []).some((f) => f.name === 'signature'),
+    'overlay_errors.signature is gone after the 0600 down',
+  )
+  const midIndexes = (midErrors.json?.indexes ?? []).map(String)
+  const dedupeIndex = midIndexes.find((i) => i.indexOf('idx_overlay_errors_dedupe') !== -1)
+  check(
+    dedupeIndex === 'CREATE INDEX idx_overlay_errors_dedupe ON overlay_errors (user, message, stack)',
+    `0600 down recreates 0500's dedupe index byte-identically (got ${JSON.stringify(dedupeIndex)})`,
+  )
+  check(
+    midIndexes.some((i) => i.indexOf('idx_overlay_errors_signature') !== -1) === false,
+    'the unique signature index is gone after the 0600 down',
+  )
+  check(
+    midIndexes.some((i) => i.indexOf('idx_overlay_errors_user_created') !== -1),
+    'the rate-limit index from 0500 is untouched by the 0600 down',
+  )
+  const midWrites = await api('GET', '/api/collections/overlay_error_writes', { token: su })
+  check(midWrites.status === 404, `overlay_error_writes is gone after the 0600 down (got ${midWrites.status})`)
+
+  await stop()
+
+  // ---- 3b. down the rest: gone, and the data is not ----------------------
+  // The remaining migrations: the identity pair (role + invites, users rule
+  // floor), 6.6's editedAt pair (column + comments rule clause) and 6.8's
+  // collection. `down N` reverts the last N applied, newest first, which is
+  // exactly this batch now that 0600 is already reverted.
+  console.log(`\nmigrate down ${UNDER_TEST.length - 1}`)
+  await run(pb, ['migrate', 'down', String(UNDER_TEST.length - 1), ...midDirs], { input: 'y\n' })
   // Serve against the PRE-identity migrations dir. `pocketbase serve` applies
   // every pending migration at startup regardless of --automigrate (that flag
   // only controls admin-UI schema snapshotting), so pointing it at fullDir here
@@ -555,6 +604,10 @@ async function main() {
   check(
     (reErrors.json?.fields ?? []).some((f) => f.name === 'signature'),
     'overlay_errors.signature is back after re-up',
+  )
+  check(
+    (reErrors.json?.indexes ?? []).map(String).some((i) => i.indexOf('idx_overlay_errors_dedupe') !== -1) === false,
+    'the 0500 dedupe index is dropped again by 0600 after re-up',
   )
   const reWrites = await api('GET', '/api/collections/overlay_error_writes', { token: su })
   check(reWrites.status === 200, `overlay_error_writes is back after re-up (got ${reWrites.status})`)

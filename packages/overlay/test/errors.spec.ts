@@ -177,4 +177,106 @@ describe('overlay error beacon', () => {
     window.dispatchEvent(overlayErrorEvent('flush survives'))
     await expect(flush()).resolves.toBeUndefined()
   })
+
+  // ---------------------------------------------------------------------
+  // Round 3: Firefox (SpiderMonkey) and Safari (JavaScriptCore) stacks are
+  // `fn@url:line:col`, not V8's `    at fn (url:line:col)`. The old detector
+  // matched only a leading `@`, so a named frame was invisible to it and the
+  // whole stack — app URLs and all — was carried through as "header".
+  // ---------------------------------------------------------------------
+
+  it('reports an overlay-top Firefox/WebKit stack and drops the app frames behind it', async () => {
+    const stack = [
+      'Error: save failed',
+      `renderComment@${OVERLAY}:3:1`,
+      `save@${APP}:4:36`,
+      'global code@https://app.example/checkout:1:1',
+    ].join('\n')
+    reportOverlayError(Object.assign(new Error('save failed'), { stack }))
+    await flush()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = sentBody()
+    const payload = JSON.stringify(body)
+    expect(body.stack).toContain(`${OVERLAY}:3:1`)
+    expect(body.stack).toContain('<app frame omitted>')
+    expect(body.stack.match(/<app frame omitted>/g)).toHaveLength(1)
+    expect(payload).not.toContain('app.example')
+    expect(payload).not.toContain('SUPERSECRET')
+    expect(payload).not.toContain('email=')
+  })
+
+  it('does not report an app-top Firefox/WebKit stack (explicit or window event)', async () => {
+    const stack = [
+      'Error: declined',
+      `patchedFetch@${APP}:4:36`,
+      `writeComment@${OVERLAY}:82:9`,
+      'global code@https://app.example/checkout:1:1',
+    ].join('\n')
+    reportOverlayError(Object.assign(new Error('declined'), { stack }))
+    // Same stack reported through window.onerror, with the browser attributing
+    // it to the app script.
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'declined',
+        filename: 'https://app.example/checkout',
+        error: Object.assign(new Error('declined'), { stack }),
+      }),
+    )
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not report a stack in a format it cannot recognise (fail-safe)', async () => {
+    // No line is a frame in any engine's syntax: unknown format is private.
+    const unknown = ['Error: future engine', 'some new frame syntax here', 'and another line'].join('\n')
+    reportOverlayError(Object.assign(new Error('future engine'), { stack: unknown }))
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'future engine',
+        filename: '',
+        error: Object.assign(new Error('future engine'), { stack: unknown }),
+      }),
+    )
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // But a positive overlay marker in that same stack is enough to report it.
+    const withMarker = ['Error: future engine', `see ${OVERLAY} for details`, 'and another line'].join('\n')
+    reportOverlayError(Object.assign(new Error('future engine'), { stack: withMarker }))
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sentBody().message).toBe('future engine')
+  })
+
+  it('recognises global code, eval code and anonymous @ frames', async () => {
+    const cases: Array<[string, string, boolean]> = [
+      ['global code', `global code@${OVERLAY}:1:1`, true],
+      ['eval code', `eval code@${OVERLAY}:1:2`, true],
+      ['module code', `module code@${OVERLAY}:1:2`, true],
+      ['anonymous', `@${OVERLAY}:1:2`, true],
+      // `eval code@` names no script: not evidence of the overlay.
+      ['eval without url', 'eval code@', false],
+    ]
+    for (const [label, frame, expected] of cases) {
+      const stack = `Error: ${label}\n${frame}`
+      reportOverlayError(Object.assign(new Error(label), { stack }))
+      await flush()
+      const messages = fetchMock.mock.calls.map((c) => JSON.parse(String((c as [string, RequestInit])[1].body)).message)
+      expect(messages.includes(label), `${label} frame recognised`).toBe(expected)
+    }
+  })
+
+  it('does not truncate a multi-line message whose continuation starts with "at "', async () => {
+    const message = `card 4111111111111111 declined for bob@customer.example\n    at ${APP} (retry 2)`
+    reportOverlayError(Object.assign(new Error(message), { stack: `Error: declined\nrenderComment@${OVERLAY}:1:1` }))
+    await flush()
+
+    const body = sentBody()
+    expect(body.message).toContain('card 4111111111111111 declined')
+    expect(body.message).toContain('(retry 2)')
+    // The URL's query in the continuation is still scrubbed; the text is not.
+    expect(body.message).toContain('checkout?…')
+    expect(body.message).not.toContain('SUPERSECRET')
+  })
 })

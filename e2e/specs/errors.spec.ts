@@ -226,6 +226,69 @@ test.describe('6.8 overlay error beacon', () => {
     expect(JSON.stringify(rows), 'no report anywhere carries the token').not.toContain('SECRET')
   })
 
+  test('sanitizes a real engine stack: overlay top kept, app frames hidden', async ({ page, request, browserName }) => {
+    const client = await createUser(undefined, 'Beacon Engine')
+    await signInAs(page, client.email)
+    await page.locator('.c11n-toolbar').waitFor()
+
+    const origin = await page.evaluate(() => location.origin)
+
+    // Two REAL scripts, each with its own sourceURL: the app's carries a
+    // token in its query, the overlay's is the bundle path. The app calls into
+    // the overlay and the overlay throws, so every engine produces a stack
+    // whose TOP frame is the overlay and whose next frame is the app — in its
+    // own syntax (V8 `    at fn (url:l:c)`, WebKit/Firefox `fn@url:l:c`).
+    await page.addScriptTag({
+      content: `window.__c11nAppFrame = function () { window.__c11nOverlayThrow() }
+//# sourceURL=https://app.example/checkout?token=SUPERSECRET&email=a@b.c`,
+    })
+    await page.addScriptTag({
+      content: `window.__c11nOverlayThrow = function () { throw new Error('engine stack probe') }
+//# sourceURL=${origin}/__c11n/overlay.js`,
+    })
+
+    const raw = await page.evaluate(() => {
+      const w = window as unknown as { __c11nAppFrame: () => void }
+      try {
+        w.__c11nAppFrame()
+      } catch (thrown) {
+        const error = thrown as Error
+        window.dispatchEvent(
+          new ErrorEvent('error', {
+            message: error.message,
+            filename: `${location.origin}/__c11n/overlay.js`,
+            error,
+          }),
+        )
+        return error.stack ?? ''
+      }
+      return ''
+    })
+
+    // The engine really did produce its own syntax: an `@` frame outside
+    // Chromium, V8's `    at ` inside it. A V8-only regex would see nothing in
+    // the first case and keep the app frame verbatim.
+    const engineFrame = browserName === 'chromium' ? /^\s+at\s/m : /^[^@\n]*@\S+:\d+:\d+\s*$/m
+    expect(raw, `a real ${browserName} stack: ${raw}`).toMatch(engineFrame)
+    expect(raw, 'the probe stack names the app script').toContain('app.example')
+
+    await expect
+      .poll(
+        async () => (await listAsSuperuser(request)).find((r) => r.message === 'engine stack probe')?.stack,
+        { message: 'the engine-stack report landed', timeout: 15_000 },
+      )
+      .toBeTruthy()
+
+    const rows = await listAsSuperuser(request)
+    const row = rows.find((r) => r.message === 'engine stack probe')!
+    expect(row.stack, 'the overlay frame survives').toContain('/__c11n/overlay.js')
+    expect(row.stack, 'the app frames collapse to one marker').toContain('<app frame omitted>')
+    const payload = JSON.stringify(row)
+    expect(payload, 'no app URL, token or email in the stored report').not.toContain('SUPERSECRET')
+    expect(payload).not.toContain('app.example')
+    expect(payload).not.toContain('email=')
+  })
+
   test('never forwards app script URLs from a mixed stack (app-patched fetch)', async ({ page, request }) => {
     const client = await createUser(undefined, 'Beacon Privacy')
     await signInAs(page, client.email)

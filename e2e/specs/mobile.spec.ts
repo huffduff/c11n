@@ -4,15 +4,19 @@ import { createUser, resetData, signInAs } from '../fixtures'
 /**
  * 6.7 — the overlay on a phone.
  *
- * Runs at 375×812 with mobile Chromium emulation (viewport, hasTouch, isMobile,
- * DPR 3) for BOTH fixtures: the demo app and the realworld target. It never
- * asserts on the reviewed app's own DOM — only on the overlay chrome — so the
- * same script is meaningful on either upstream.
+ * Runs at 375×812 with mobile emulation (viewport, hasTouch, isMobile, DPR 3)
+ * for BOTH fixtures: the demo app and the realworld target. It runs twice per
+ * fixture: once in the fixture's Chromium project and once in the
+ * `<fixture>-webkit` project, which is `devices['iPhone 13']` with WebKit as
+ * the engine (playwright.config.ts). The `test.use` below keeps the 375×812
+ * box in both — the iPhone 13 descriptor's 390×664 viewport is overridden —
+ * so the same geometry is asserted on both engines. It never asserts on the
+ * reviewed app's own DOM — only on the overlay chrome — so the same script is
+ * meaningful on either upstream.
  *
- * Chromium, not `devices['iPhone 13']`: that descriptor defaults the runner to
- * WebKit, which this stack's browser set does not install, and the keyboard
- * behaviour we can emulate (visualViewport shrink) is driven explicitly here.
- * Real iOS Safari keyboard behaviour is not covered by this spec.
+ * Real iOS Safari keyboard behaviour is still not covered: the keyboard
+ * offset this spec sees is the visualViewport resize driven here, not a real
+ * keyboard.
  *
  * The flow is the client's: sign in, open the toolbar, enter comment mode by
  * TAP (not `c`), tap something, write, save, open the sheet, open the thread.

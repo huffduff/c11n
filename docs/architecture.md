@@ -240,14 +240,24 @@ Key mechanics:
   `error`/`unhandledrejection` handlers keep a report only when the TOP frame
   (throwing script) is `/__c11n/overlay.js`; an app frame at the top is never
   reported, even when overlay code was on the way out, and the API guard
-  reports 5xx/network failures explicitly. The payload is sanitized client-side:
-  the page key is `pathname` + a router fragment only (never a query or a
-  `#t=`/`#access_token=` fragment), only overlay stack frames are kept (one
-  `<app frame omitted>` marker replaces the rest), and URLs lose their query.
+  reports 5xx/network failures explicitly. Frames are recognised in all three
+  engines' syntax (V8 `at fn (url:l:c)`, WebKit/Firefox `fn@url:l:c`,
+  `global/eval code@…`); a stack in no recognised format is treated as
+  private, so a future engine cannot turn into "report everything". The
+  payload is sanitized client-side: the page key is `pathname` + a router
+  fragment only (never a query or a `#t=`/`#access_token=` fragment), only
+  overlay stack frames are kept (one `<app frame omitted>` marker replaces the
+  rest), and URLs lose their query. Only query strings and fragments are
+  scrubbed, never path segments: a token in a hash-route path
+  (`#/reset/:token`) is stored as the page key and in `overlay_errors.url`,
+  visible to owner/team — an accepted residual (ADR 0010), with per-site
+  redaction regexes as planned future work.
   Reports are batched client-side (identical message+stack counted), POSTed to
   `/api/c11n/errors` (same-origin JSON), deduped server-side by a unique
   `(user, signature)` row with an atomic `count` increment (clamped at 1e9),
-  capped at 20 new signatures and 60 writes per user per minute.
+  capped at 20 new signatures and 60 writes per user per minute. WebKit is
+  exercised by the `<fixture>-webkit` Playwright project, which runs the
+  mobile and error-beacon specs under `devices['iPhone 13']`.
   Rows live in `overlay_errors`, readable by owner/team only (ADR 0008).
 
 ## Decisions log

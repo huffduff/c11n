@@ -71,5 +71,15 @@ migrate(
     errors.fields.removeByName("signature");
     app.save(errors);
     app.delete(app.findCollectionByNameOrId("overlay_error_writes"));
+
+    // Recreate the lookup index EXACTLY as 1767000500 created it, so `down`
+    // leaves the collection byte-identical to its pre-0600 shape (the up side
+    // dropped it with its own filter). scripts/check-migrations.mjs asserts
+    // the recreated SQL string after reverting only this migration.
+    const restored = app.findCollectionByNameOrId("overlay_errors");
+    restored.indexes.push(
+      "CREATE INDEX idx_overlay_errors_dedupe ON overlay_errors (user, message, stack)"
+    );
+    app.save(restored);
   }
 );

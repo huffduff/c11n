@@ -8,6 +8,7 @@ import {
   readCreds,
   renewSession,
   revokeAs,
+  seedComment,
   sessionToken,
   signInAs,
   superuserTokenFor,
@@ -37,6 +38,36 @@ async function cookieValue(context: import('@playwright/test').BrowserContext): 
 }
 
 test.describe('6.9 revoke', () => {
+  test('a revoked session stops receiving new pins live', async ({ page, request }) => {
+    // The realtime half of revoke: tokenKey rotation ends the next HTTP
+    // request, but an open SSE stream was authenticated once. The revoke route
+    // unregisters the target's clients, so the still-open overlay must not
+    // paint a pin for a comment created after the revoke.
+    const owner = await createUserWithRole('owner')
+    const user = await createUser(undefined, 'Live Revoke Client', 'client')
+    await signInAs(page, user.email, 'client')
+    await page.goto(creds.baseUrl + '/')
+    await expect(page.locator('.c11n-toolbar')).toBeVisible()
+    // Earlier specs seed comments on '/', so the page can already carry pins.
+    // Compare against that count rather than assuming an empty page.
+    const pins = page.locator('.c11n-pin')
+    const initial = await pins.count()
+
+    // Control: realtime works before the revoke — the comment lands as a pin
+    // on the open page with no reload, so the "nothing after" assertion below
+    // is about the closed stream, not a subscription that never existed.
+    const live = await seedComment({ author: owner.id, selector: '#hero-title', body: 'live pin' })
+    expect(live.id).toBeTruthy()
+    await expect(pins).toHaveCount(initial + 1)
+
+    const revoked = await revokeAs(request, owner.token, user.id)
+    expect(revoked.status, revoked.text).toBe(200)
+
+    await seedComment({ author: owner.id, selector: '#hero-title', body: 'after the revoke' })
+    await page.waitForTimeout(1500)
+    await expect(pins).toHaveCount(initial + 1)
+  })
+
   test('an owner revokes a client in the Members panel; the client is bounced to sign-in', async ({
     browser,
   }) => {

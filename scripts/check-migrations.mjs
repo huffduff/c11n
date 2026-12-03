@@ -51,12 +51,14 @@ const FLOOR_MIGRATION = '1764001100_users_update_rule_floor.js'
 const EDITED_AT_MIGRATION = '1767000000_edited_at.js'
 const EDITED_AT_RULE_MIGRATION = '1767000200_comments_edited_at_rule.js'
 const SESSION_MIGRATION = '1767000300_users_session_lifecycle.js'
+const DISABLED_GATE_MIGRATION = '1767000400_disabled_read_gate.js'
 const IDENTITY_MIGRATIONS = [MIGRATION, FLOOR_MIGRATION]
 // 6.6's pair rides the same batch: the editedAt column and its update-rule
 // clause must also revert and re-apply on a DB that already has rows.
 const EDIT_MIGRATIONS = [EDITED_AT_MIGRATION, EDITED_AT_RULE_MIGRATION]
-// 6.9's session-lifecycle columns ride it too (disabled + sessionIssuedAt).
-const UNDER_TEST = [...IDENTITY_MIGRATIONS, ...EDIT_MIGRATIONS, SESSION_MIGRATION]
+// 6.9's session-lifecycle columns ride it too (disabled + sessionIssuedAt), and
+// round-3's rule gate that puts `disabled` into comments/replies/projects.
+const UNDER_TEST = [...IDENTITY_MIGRATIONS, ...EDIT_MIGRATIONS, SESSION_MIGRATION, DISABLED_GATE_MIGRATION]
 const ROLES = ['owner', 'team', 'client', 'agent']
 
 const ADMIN = { email: 'migrations-admin@c11n.test', password: 'migrations-password' }
@@ -302,6 +304,24 @@ async function main() {
   check(disabledField?.type === 'bool', `users.disabled is a bool (got ${disabledField?.type})`)
   check(backfilled.json?.disabled === false, `the pre-existing user is backfilled to enabled (got ${JSON.stringify(backfilled.json?.disabled)})`)
 
+  // 6.9 round-3: `disabled` is a rule clause on the record collections, so a
+  // hooks-less deploy refuses a revoked token too.
+  const projectsCol = await api('GET', '/api/collections/projects', { token: su })
+  for (const [name, col] of [
+    ['comments', commentsCol.json],
+    ['replies', repliesCol.json],
+    ['projects', projectsCol.json],
+  ]) {
+    for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
+      const value = col?.[ruleName]
+      if (value === null || value === undefined) continue
+      check(
+        String(value).includes('@request.auth.disabled != true'),
+        `${name}.${ruleName} refuses a disabled account after up`,
+      )
+    }
+  }
+
   // A row in `invites` before the down: reverting a migration has to work on a
   // populated table, not just on an empty one.
   const inviteRow = await api('POST', '/api/collections/invites/records', {
@@ -371,6 +391,20 @@ async function main() {
   )
   const commentsRuleAfter = String(commentsAfter.json?.updateRule ?? '')
   check(!commentsRuleAfter.includes('editedAt'), 'the comments rule no longer mentions editedAt after down')
+  // ...and the disabled gate is gone from every rule it touched.
+  for (const [name, col] of [
+    ['comments', commentsAfter.json],
+    ['replies', repliesAfter.json],
+  ]) {
+    for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
+      const value = col?.[ruleName]
+      if (value === null || value === undefined) continue
+      check(
+        !String(value).includes('@request.auth.disabled != true'),
+        `${name}.${ruleName} lost the disabled clause after down`,
+      )
+    }
+  }
   check(
     commentsRuleAfter.includes('@request.body.seq:isset = false') &&
       commentsRuleAfter.includes('@request.body.anchorMeta:isset = false'),
@@ -431,6 +465,21 @@ async function main() {
     String(reComments.json?.updateRule ?? '').includes('@request.body.editedAt:isset = false'),
     'the comments editedAt clause is back after re-up',
   )
+  const reProjects = await api('GET', '/api/collections/projects', { token: su })
+  for (const [name, col] of [
+    ['comments', reComments.json],
+    ['replies', reReplies.json],
+    ['projects', reProjects.json],
+  ]) {
+    for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
+      const value = col?.[ruleName]
+      if (value === null || value === undefined) continue
+      check(
+        String(value).includes('@request.auth.disabled != true'),
+        `${name}.${ruleName} refuses a disabled account after re-up`,
+      )
+    }
+  }
 }
 
 try {

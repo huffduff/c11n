@@ -24,7 +24,11 @@
 //        - an agent cannot create a top-level comment (400 — PocketBase
 //          answers a create-rule denial with 400, not 403);
 //        - a non-owner cannot delete someone else's comment (404), while an
-//          owner can (204).
+//          owner can (204);
+//   5. 6.9 round-3: `disabled` is a rule clause on comments/replies/projects,
+//      so an account a superuser disabled WITHOUT rotating its tokenKey reads
+//      nothing and writes nothing here — the deployment that ships migrations
+//      but forgets pb_hooks still enforces a revoke.
 //
 // Usage: node scripts/check-rule-floor.mjs [--keep] [--port 28095]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -201,6 +205,26 @@ async function main() {
     'replies.deleteRule stays author-scoped',
   )
 
+  // 6.9 round-3: `disabled` in the data plane, as a rule. This script's hooks
+  // dir is empty on purpose: the point is that a deploy which ships migrations
+  // but forgets pb_hooks still refuses a revoked token. Every non-null rule of
+  // the three record collections carries the clause.
+  const projectsCollection = await api('GET', '/api/collections/projects', { token: su })
+  for (const [name, col] of [
+    ['comments', collection.json],
+    ['replies', repliesCollection.json],
+    ['projects', projectsCollection.json],
+  ]) {
+    for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
+      const value = col?.[ruleName]
+      if (value === null || value === undefined) continue
+      check(
+        String(value).includes('@request.auth.disabled != true'),
+        `${name}.${ruleName} refuses a disabled account`,
+      )
+    }
+  }
+
   const commentsCreateRule = String(collection.json?.createRule ?? '')
   console.log('applied createRule:', commentsCreateRule)
   check(commentsCreateRule.includes('@request.auth.role != "agent"'), 'comments.createRule refuses the agent')
@@ -343,6 +367,47 @@ async function main() {
   const bobAfter = await api('GET', userUrl, { token: su })
   check(bobAfter.json?.role === 'client', `role is unchanged after the rejected PATCH (got ${bobAfter.json?.role})`)
   check(bobAfter.json?.verified === false, 'verified is unchanged after the rejected PATCH')
+
+  // 6.9 round-3, functional: a superuser flips `disabled` WITHOUT rotating
+  // tokenKey, so the bearer still verifies at PocketBase. With no hooks, only
+  // the rules stand between this token and every record.
+  const disable = await api('PATCH', userUrl, { token: su, data: { disabled: true } })
+  check(disable.status === 200, `a superuser sets disabled without rotating the tokenKey (got ${disable.status})`)
+  const bobComments = await api('GET', '/api/collections/comments/records', { token: bobToken })
+  const bobItems = (bobComments.json?.items ?? []).length
+  check(
+    bobComments.status === 401 ||
+      bobComments.status === 404 ||
+      (bobComments.status === 200 && bobItems === 0),
+    `a disabled token lists no comments (got ${bobComments.status}, ${bobItems} item(s))`,
+  )
+  const bobReplies = await api('GET', '/api/collections/replies/records', { token: bobToken })
+  check(
+    bobReplies.status === 401 || bobReplies.status === 404 || (bobReplies.json?.items ?? []).length === 0,
+    `a disabled token lists no replies (got ${bobReplies.status})`,
+  )
+  const bobProjects = await api('GET', '/api/collections/projects/records', { token: bobToken })
+  check(
+    bobProjects.status === 401 ||
+      bobProjects.status === 404 ||
+      (bobProjects.json?.items ?? []).length === 0,
+    `a disabled token lists no projects (got ${bobProjects.status})`,
+  )
+  const bobWrite = await api('POST', '/api/collections/comments/records', {
+    token: bobToken,
+    data: { project, path: '/', selector: '#target', body: 'disabled write', author: bob.id, seq: 9 },
+  })
+  check(
+    [400, 401, 403, 404].includes(bobWrite.status),
+    `a disabled token cannot create a comment (got ${bobWrite.status})`,
+  )
+  // Control: the same request with a live owner still works, so "denied" above
+  // is the flag, not a broken collection.
+  const carolComments = await api('GET', '/api/collections/comments/records', { token: carolToken })
+  check(
+    carolComments.status === 200 && (carolComments.json?.items ?? []).length > 0,
+    `an enabled token still lists comments (got ${carolComments.status})`,
+  )
 }
 
 try {

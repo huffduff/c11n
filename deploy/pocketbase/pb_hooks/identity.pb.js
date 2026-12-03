@@ -159,6 +159,14 @@ routerAdd("POST", "/api/c11n/invite", (e) => {
   if (!isSuperuser && !caller) {
     return e.json(401, { message: "sign in to invite" })
   }
+  // 6.9 round-3: `disabled` is enforced here too, not just in claim/renew/me/
+  // session. A revoked account whose token predates the tokenKey rotation (a
+  // superuser flipped the flag by hand) must not use a live token to invite —
+  // least of all itself: the targeted UPDATE below clears `disabled`, so a
+  // disabled caller inviting its own address would un-revoke itself.
+  if (caller && caller.get("disabled")) {
+    return e.json(403, { message: "this account is disabled" })
+  }
 
   const body = e.requestInfo().body || {}
   const email = String(body["email"] || "").trim().toLowerCase()
@@ -682,6 +690,18 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
               .bind({ tk: freshKey, id: record.id })
               .execute()
           }
+          // 6.9 round-3: an open realtime stream is already authenticated and
+          // is never re-checked, so rotating the key does not end it. Close
+          // this caller's streams the same way revoke closes the target's.
+          try {
+            const drop = require(`${__hooks}/lib/c11n.js`).dropRealtimeClients
+            if (typeof drop === "function") {
+              const dropped = drop(e.app, record.id)
+              if (dropped) console.log("c11n: logout closed " + dropped + " realtime client(s)")
+            }
+          } catch (err) {
+            // Logout must still succeed: the cookie is cleared below.
+          }
         }
       } catch (err) {
         // Not a live token: nothing to revoke.
@@ -774,7 +794,8 @@ routerAdd("POST", "/api/c11n/auth/renew", (e) => {
   } catch (err) {
     ttlDays = 365
   }
-  // 24 h: renew at most once a day per session. The decision is derived from
+  // Renew at most once a day per session (or at half a shorter TTL — see
+  // renewalAfterSeconds in lib/c11n.js). The decision is derived from
   // the token's own exp, so each device has its own clock (round-1 review).
   let needsRenewal = false
   try {
@@ -836,6 +857,11 @@ routerAdd("GET", "/api/c11n/members", (e) => {
   if (!isSuperuser && !caller) {
     return e.json(401, { message: "sign in to list members" })
   }
+  // 6.9 round-3: `disabled` is enforced on every identity route. A revoked
+  // account holding a still-valid token must not be able to read the roster.
+  if (caller && caller.get("disabled")) {
+    return e.json(403, { message: "this account is disabled" })
+  }
   if (caller) {
     const callerRole = String(caller.get("role") || "")
     if (callerRole !== "owner" && callerRole !== "team") {
@@ -888,6 +914,11 @@ routerAdd("POST", "/api/c11n/members/{id}/revoke", (e) => {
   const caller = isSuperuser ? null : e.auth && e.auth.collection().name === "users" ? e.auth : null
   if (!isSuperuser && !caller) {
     return e.json(401, { message: "sign in to revoke" })
+  }
+  // 6.9 round-3: `disabled` is enforced on every identity route, revoke
+  // included — a revoked account must not be able to act on the roster.
+  if (caller && caller.get("disabled")) {
+    return e.json(403, { message: "this account is disabled" })
   }
 
   let targetId = ""
@@ -987,6 +1018,20 @@ routerAdd("POST", "/api/c11n/members/{id}/revoke", (e) => {
     return e.json(500, { message: "could not verify the revoke" })
   }
 
+  // 6.9 round-3: kill the target's OPEN realtime streams. The tokenKey rotation
+  // above ends the next HTTP request, but an SSE connection authenticated
+  // before it is never re-checked — without this, a revoked client keeps
+  // receiving new comments live until it reconnects. Best effort: a broker
+  // failure must not turn a verified revoke into a 500.
+  let realtimeClosed = 0
+  try {
+    const drop = require(`${__hooks}/lib/c11n.js`).dropRealtimeClients
+    if (typeof drop === "function") realtimeClosed = drop(e.app, targetId)
+  } catch (err) {
+    realtimeClosed = 0
+  }
+  if (realtimeClosed) console.log("c11n: revoke closed " + realtimeClosed + " realtime client(s)")
+
   // Same rule as the invite route's M7: every unused link is a credential, so
   // a revoke spends them all. The target's used links stay for the audit trail.
   try {
@@ -1000,5 +1045,5 @@ routerAdd("POST", "/api/c11n/members/{id}/revoke", (e) => {
     // claim refuses a disabled account.
   }
 
-  return e.json(200, { disabled: true, user: target.id })
+  return e.json(200, { disabled: true, user: target.id, realtimeClosed: realtimeClosed })
 })

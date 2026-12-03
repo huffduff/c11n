@@ -70,10 +70,25 @@ const setSessionCookie = (e, user, ttlDays) => {
 // account carry their own issue times, so renewing one must not reset the
 // other's clock (round-1 review of 6.9). PocketBase static tokens carry `exp`
 // and were minted with the configured TTL, so `exp - TTL` is this token's
-// issue time; that avoids decoding `iat` and means a TTL change only affects
-// tokens minted after it. A malformed token is PocketBase's problem (the
-// route validates first); this returns false so the caller never renews what
-// it could not read.
+// issue time; that avoids decoding `iat`.
+//
+// A TTL change only affects the estimate, not validity: RAISING the TTL makes
+// tokens minted under the old one look older than they are, so they renew on
+// their next request and settle onto the new lifetime. That is harmless (the
+// old token stays valid until its own exp) and is why no clock is stored.
+//
+// The window itself is `min(24h, TTL/2)`: a day is the sensible cadence for
+// the year-long default, but a TTL of one day would otherwise renew only in
+// its last second or never — at half the lifetime, a short deployment still
+// rolls. `min` also keeps the threshold below the TTL for every legal value
+// (C11N_SESSION_TTL_DAYS >= 1), so a fresh token is never immediately stale.
+const renewalAfterSeconds = (ttlDays) => {
+  const ttl = Number(ttlDays)
+  if (!isFinite(ttl) || ttl <= 0) return 86400
+  const half = (ttl * 86400) / 2
+  return half < 86400 ? half : 86400
+}
+
 const sessionNeedsRenewal = (token, ttlDays) => {
   let payload = null
   try {
@@ -83,8 +98,8 @@ const sessionNeedsRenewal = (token, ttlDays) => {
   }
   const exp = Number(payload && payload.exp)
   if (!isFinite(exp) || exp <= 0) return false
-  const issuedAtSeconds = exp - ttlDays * 86400
-  return Date.now() / 1000 - issuedAtSeconds >= 86400
+  const issuedAtSeconds = exp - Number(ttlDays) * 86400
+  return Date.now() / 1000 - issuedAtSeconds >= renewalAfterSeconds(ttlDays)
 }
 
 // ---- 6.9: same-origin JSON for the state-changing POSTs --------------------
@@ -115,4 +130,42 @@ const sameOriginJson = (e) => {
   return null
 }
 
-module.exports = { safeNext, setSessionCookie, sessionNeedsRenewal, sameOriginJson }
+// ---- 6.9: close a user's open realtime (SSE) streams -----------------------
+// Rotating `tokenKey` kills the next HTTP request, but an SSE connection is
+// already authenticated and never re-checked: without this, a revoked account
+// keeps receiving new comments live until it reconnects. Iterate the broker's
+// clients and unregister every one whose auth context is this user; unregister
+// discards the client, which closes its channel and ends the stream server-side
+// (verified: no further events, stream closed).
+//
+// Best effort by design: a failure here must never turn a successful revoke or
+// logout into an error. The caller logs the count.
+const dropRealtimeClients = (app, userId) => {
+  const target = String(userId || "")
+  if (!target) return 0
+  let dropped = 0
+  try {
+    const broker = app.subscriptionsBroker()
+    const clients = broker.clients()
+    // `clients()` is a map keyed by connection id; `for..in` works for both a
+    // plain object and the JSVM's dict wrapper, unlike Object.keys on some
+    // binding versions.
+    for (const clientId in clients) {
+      try {
+        const client = clients[clientId]
+        const auth = client.get("auth")
+        if (auth && String(auth.id || "") === target) {
+          broker.unregister(clientId)
+          dropped++
+        }
+      } catch (err) {
+        // A client that disappeared mid-iteration is not an error.
+      }
+    }
+  } catch (err) {
+    return dropped
+  }
+  return dropped
+}
+
+module.exports = { safeNext, setSessionCookie, sessionNeedsRenewal, renewalAfterSeconds, sameOriginJson, dropRealtimeClients }

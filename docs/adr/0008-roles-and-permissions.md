@@ -95,3 +95,11 @@ There is one `role` field on `users`, with these values:
   themselves (Logout is the self-service answer). Enforced in
   `POST /api/c11n/members/{id}/revoke`; the overlay's Members panel hides the
   same cells.
+- A team member MAY re-invite a client an owner revoked, which clears
+  `disabled` and effectively undoes the revoke — accepted (Tom, 2026-12-02).
+  The alternative, an owner-only re-invite, would leave a client stranded on a
+  mistyped address until an owner is available, and team already manages
+  clients day to day. The audit trail keeps both rows (the revoke's `disabled`
+  write, the re-invite's `invites` row naming the team inviter), so the
+  sequence stays visible. This is a deliberate decision, not an oversight:
+  do not "fix" it with a role check in the invite route.

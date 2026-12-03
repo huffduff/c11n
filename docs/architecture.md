@@ -158,7 +158,9 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   (`C11N_SESSION_TTL_DAYS`, 1..400) and renew while in use. The decision is per
   presented token — `exp - TTL` is its issue time — so two devices on one
   account renew independently; `GET /api/c11n/me` says whether this session is
-  older than 24 h, and the overlay POSTs `/api/c11n/auth/renew` once per page
+  older than `min(24 h, TTL/2)` (a day for the year-long default, half the
+  lifetime for a short deployment), and the overlay POSTs
+  `/api/c11n/auth/renew` once per page
   load when it is. Renewal is a separate route because Caddy's `forward_auth`
   does not forward the auth subrequest's `Set-Cookie` to the browser. Renewal
   validates the token first, so a revoked session is never extended; the old
@@ -167,11 +169,28 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   revoke a member (`POST /api/c11n/members/{id}/revoke`, same-origin JSON):
   one targeted UPDATE rotates the target's `tokenKey` (every session dies at
   once) and sets `disabled`, then the route re-reads the row and refuses to
-  report 200 unless both took. Its unused invite links are spent, and
+  report 200 unless both took. It also **closes the target's open realtime
+  streams** (`subscriptionsBroker().unregister` for every SSE client authed as
+  that user) — the tokenKey rotation alone cannot, because an SSE connection is
+  authenticated once and never re-checked; logout does the same for the
+  caller's own streams. Its unused invite links are spent, and
   claim/renewal refuse it until a re-invite clears the flag with another
-  targeted update. Owner manages team/client/agent, team manages clients,
-  owners are not revocable (nor demotable through the invite route) and nobody
-  revokes themselves (ADR 0008).
+  targeted update. `disabled` is also in the rules of `comments`, `replies` and
+  `projects` (migration `1767000400`), so a deploy without `pb_hooks` still
+  refuses a revoked token, and the invite/members/revoke routes refuse a
+  disabled caller themselves. Owner manages team/client/agent, team manages
+  clients, owners are not revocable (nor demotable through the invite route)
+  and nobody revokes themselves (ADR 0008).
+- **Targeted updates and `users.updated`.** The identity lifecycle writes
+  (`disabled`, `tokenKey`, and the invite's re-enable) are raw `UPDATE`s, which
+  bypass PocketBase's autodate fields: `users.updated` is NOT bumped by a
+  revoke, a logout or a re-invite. Treat it as the time of the last full-record
+  save, never as a "last changed" clock for identity state. This is deliberate
+  — a full-record save is the lost-update race the targeted UPDATE avoids.
+- **`/api/c11n/members` has no pagination.** It returns the first 500 members
+  (role/email order) plus `hasMore`; a bigger deployment has a flag but no way
+  to page past the cap. Known limit, accepted under ADR 0005's one-deployment-
+  per-site model.
 
 ### 3. Overlay (Vue 3, shadow DOM)
 

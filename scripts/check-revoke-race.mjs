@@ -154,6 +154,105 @@ function tokenOf(cookie) {
   return cookie ? cookie.slice('c11n_session='.length) : ''
 }
 
+/** Drop whole-line `//` comments so source guards match code, not prose. */
+function stripLineComments(source) {
+  return source
+    .split('\n')
+    .filter((line) => !/^\s*\/\//.test(line))
+    .join('\n')
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Open PocketBase's realtime SSE stream and subscribe to `comments`.
+ *
+ * The protocol is two calls: `GET /api/realtime` streams a `PB_CONNECT` event
+ * carrying the clientId, then `POST /api/realtime {clientId, subscriptions}`
+ * registers the topics. The reader is pumped in the background so the caller
+ * can inspect what arrived (and whether the server closed the stream) without
+ * blocking on it.
+ */
+async function openRealtime(token, subscriptions = ['comments']) {
+  const abort = new AbortController()
+  const res = await fetch(`${BASE}/api/realtime`, {
+    headers: { authorization: token, accept: 'text/event-stream' },
+    signal: abort.signal,
+  })
+  if (res.status !== 200) throw new Error(`realtime connect -> ${res.status} ${await res.text()}`)
+  const reader = res.body.getReader()
+  const state = { events: [], closed: false, clientId: '', error: null }
+  const decoder = new TextDecoder()
+
+  ;(async () => {
+    let buffer = ''
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) {
+          state.closed = true
+          return
+        }
+        buffer += decoder.decode(value, { stream: true })
+        let cut
+        while ((cut = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, cut)
+          buffer = buffer.slice(cut + 2)
+          let event = 'message'
+          const data = []
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim()
+            else if (line.startsWith('data:')) data.push(line.slice(5).trim())
+          }
+          const payload = data.join('\n')
+          if (event === 'PB_CONNECT') {
+            try {
+              state.clientId = String(JSON.parse(payload).clientId || '')
+            } catch {
+              state.clientId = ''
+            }
+          }
+          state.events.push({ event, data: payload })
+        }
+      }
+    } catch (err) {
+      if (!state.closed) state.error = err
+      state.closed = true
+    }
+  })()
+
+  const waitFor = async (predicate, timeoutMs, what) => {
+    const until = Date.now() + timeoutMs
+    while (Date.now() < until) {
+      if (predicate()) return true
+      await sleep(50)
+    }
+    throw new Error(`timed out after ${timeoutMs}ms waiting for ${what}`)
+  }
+
+  await waitFor(() => state.clientId !== '' || state.closed, 5000, 'PB_CONNECT')
+  if (!state.clientId) throw new Error(`realtime stream closed before PB_CONNECT (${state.error?.message ?? 'no clientId'})`)
+
+  const sub = await api('POST', '/api/realtime', {
+    token,
+    data: { clientId: state.clientId, subscriptions },
+  })
+  if (sub.status !== 204) throw new Error(`realtime subscribe -> ${sub.status} ${sub.text}`)
+
+  return {
+    state,
+    waitFor,
+    close() {
+      abort.abort()
+    },
+  }
+}
+
+/** Has this comment id arrived on the stream yet? */
+function sawComment(state, commentId) {
+  return state.events.some((ev) => ev.event === 'comments' && ev.data.includes(commentId))
+}
+
 async function main() {
   fs.rmSync(SCRATCH, { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
@@ -222,8 +321,14 @@ async function main() {
   }
   for (const [name, body] of Object.entries(lifecycle)) {
     check(body.length > 0, `${name}: handler body found`)
-    const save = /e\.app\.save\s*\(/.exec(body)
-    check(save === null, `${name}: no full-record e.app.save() (found ${save ? save[0] : 'none'})`)
+    // Comments are stripped first so prose like "never a save() of the record"
+    // cannot trip the guard — only real statements count. `$app.save(` is
+    // matched too: `.save(` covers e.app.save, $app.save and a helper alias,
+    // i.e. any full-record write on a users row.
+    const code = stripLineComments(body)
+    const save = /\.save\s*\(/.exec(code)
+    check(save === null, `${name}: no full-record .save() (found ${save ? save[0] : 'none'})`)
+    check(!/\$app\.save\s*\(/.test(code), `${name}: no $app.save() either`)
   }
   const inviteBody = routeBody('routerAdd("POST", "/api/c11n/invite"')
   const inviteUserSaves = (inviteBody.match(/e\.app\.save\s*\(\s*target\s*\)/g) || []).length
@@ -290,6 +395,13 @@ async function main() {
       if (problem === null && claim.status !== 200 && claim.status !== 410) {
         problem = `claim -> ${claim.status} ${claim.text}`
       }
+      // A 200 claim that carries no session cookie is a broken success: the
+      // page would follow it into a signed-out loop, and the "every token is
+      // dead" check below would have had nothing to test. Fail, do not skip.
+      const claimCookie = sessionCookieOf(claim)
+      if (problem === null && claim.status === 200 && !claimCookie) {
+        problem = 'claim answered 200 without a Set-Cookie session'
+      }
       for (const r of renews) {
         if (problem === null && r.status !== 200 && r.status !== 401) problem = `renew -> ${r.status} ${r.text}`
       }
@@ -303,7 +415,7 @@ async function main() {
       }
       // Every token that existed at revoke time, plus any minted by a renew or
       // claim that won its microsecond, must be rejected now.
-      const cookies = [preCookie, sessionCookieOf(claim)]
+      const cookies = [preCookie, claimCookie]
       for (const r of renews) if (r.status === 200) cookies.push(sessionCookieOf(r))
       if (problem === null) {
         for (const cookie of cookies) {
@@ -322,6 +434,169 @@ async function main() {
       failedIterations.push(i)
       if (notes.length < 10) notes.push(`#${i}: ${problem}`)
     }
+  }
+
+  // ---- 3. disabled is enforced on the identity routes, not just the session -
+  // A superuser flips `disabled` WITHOUT rotating tokenKey, so the token stays
+  // cryptographically valid: only the route's own check can refuse it. This is
+  // the belt for a row a superuser repaired by hand, and the case the round-3
+  // review named. A team account, so every route below would pass on role.
+  {
+    const lame = await createUser('team', 'Disabled Team')
+    const lameToken = await impersonate(lame.id, 900)
+    const membersBefore = await api('GET', '/api/c11n/members', { token: lameToken, headers: { accept: 'application/json' } })
+    check(membersBefore.status === 200, `an enabled team account lists members (got ${membersBefore.status})`)
+
+    const patch = await api('PATCH', `/api/collections/users/records/${lame.id}`, {
+      token: su,
+      data: { disabled: true },
+    })
+    check(patch.status === 200, `a superuser can set disabled without rotating tokenKey (got ${patch.status})`)
+
+    const members = await api('GET', '/api/c11n/members', { token: lameToken, headers: { accept: 'application/json' } })
+    check(
+      members.status === 403 && /disabled/.test(members.text),
+      `disabled token on /members -> ${members.status} ${members.text} (expected 403 disabled)`,
+    )
+
+    // A team caller inviting a client is the cell that is normally ALLOWED, so
+    // a 403 here cannot come from the role table.
+    const invite = await api('POST', '/api/c11n/invite', {
+      token: lameToken,
+      data: { email: `disabled-invite-${Date.now()}@c11n.test`, role: 'client' },
+    })
+    check(
+      invite.status === 403 && /disabled/.test(invite.text),
+      `disabled token on /invite -> ${invite.status} ${invite.text} (expected 403 disabled)`,
+    )
+
+    const victim = await createUser('client', 'Disabled Victim')
+    const revoke = await api('POST', `/api/c11n/members/${victim.id}/revoke`, {
+      token: lameToken,
+      headers: CSRF,
+      data: {},
+    })
+    check(
+      revoke.status === 403 && /disabled/.test(revoke.text),
+      `disabled token on /revoke -> ${revoke.status} ${revoke.text} (expected 403 disabled)`,
+    )
+    check(
+      (await api('GET', `/api/collections/users/records/${victim.id}`, { token: su })).json?.disabled !== true,
+      'the refused revoke did not disable the victim',
+    )
+
+    // The self-invite is the one that would matter: the invite route clears
+    // `disabled` for an existing target, so a disabled caller inviting its own
+    // address is a self-un-revoke unless the caller check comes first. An
+    // owner, because only an owner may re-invite its own role; a team/client
+    // self-invite is refused by the role table first and would prove nothing.
+    const lameOwner = await createUser('owner', 'Disabled Self')
+    const lameOwnerToken = await impersonate(lameOwner.id, 900)
+    await api('PATCH', `/api/collections/users/records/${lameOwner.id}`, { token: su, data: { disabled: true } })
+    const selfInvite = await api('POST', '/api/c11n/invite', {
+      token: lameOwnerToken,
+      data: { email: lameOwner.email, role: 'owner' },
+    })
+    check(
+      selfInvite.status === 403 && /disabled/.test(selfInvite.text),
+      `a disabled owner's self-invite -> ${selfInvite.status} ${selfInvite.text} (expected 403 disabled)`,
+    )
+    const row = await api('GET', `/api/collections/users/records/${lameOwner.id}`, { token: su })
+    check(row.json?.disabled === true, 'the self-invite did not clear disabled')
+    check((await api('GET', '/api/c11n/me', { token: lameToken, headers: { accept: 'application/json' } })).status === 401, 'the disabled token is refused by /me')
+
+    await api('PATCH', `/api/collections/users/records/${lame.id}`, { token: su, data: { disabled: false } })
+    await api('PATCH', `/api/collections/users/records/${lameOwner.id}`, { token: su, data: { disabled: false } })
+  }
+
+  // ---- 4. revoke closes the target's OPEN realtime stream -------------------
+  // The tokenKey rotation kills the next HTTP request, but an SSE connection is
+  // authenticated once and never re-checked. Without the unregister loop in the
+  // revoke route this stream stays open and keeps receiving comments: the
+  // "no event after revoke" assertion alone could be masked by rule filtering,
+  // so the load-bearing assertion is that the SERVER CLOSED the stream.
+  {
+    const rtOwner = await createUser('owner', 'Realtime Owner')
+    const rtOwnerToken = await impersonate(rtOwner.id, 3600)
+    const rtTarget = await createUser('client', 'Realtime Target')
+    const rtTargetToken = await impersonate(rtTarget.id, 3600)
+
+    const projectRes = await api('GET', '/api/collections/projects/records?perPage=1', { token: su })
+    const projectId = projectRes.json?.items?.[0]?.id
+    if (!projectId) throw new Error('no project to create comments in')
+    const makeComment = async (authorToken, authorId, body) => {
+      const res = await api('POST', '/api/collections/comments/records', {
+        token: authorToken,
+        data: { project: projectId, path: '/', selector: 'h1', body, author: authorId },
+      })
+      if (res.status !== 200) throw new Error(`create comment -> ${res.status} ${res.text}`)
+      return res.json
+    }
+
+    const rt = await openRealtime(rtTargetToken)
+    check(rt.state.clientId !== '', 'the target opened a realtime stream and subscribed to comments')
+
+    const before = await makeComment(rtOwnerToken, rtOwner.id, 'before the revoke')
+    let sawBefore = true
+    try {
+      await rt.waitFor(() => sawComment(rt.state, before.id), 5000, 'the pre-revoke comment event')
+    } catch {
+      sawBefore = false
+    }
+    check(sawBefore, `the target received a comment event before the revoke (${rt.state.events.length} event(s))`)
+
+    const revoked = await api('POST', `/api/c11n/members/${rtTarget.id}/revoke`, {
+      token: rtOwnerToken,
+      headers: CSRF,
+      data: {},
+    })
+    check(revoked.status === 200, `revoke with an open stream -> ${revoked.status} ${revoked.text}`)
+    check(
+      Number(revoked.json?.realtimeClosed) >= 1,
+      `revoke reports the realtime clients it closed (got ${JSON.stringify(revoked.json?.realtimeClosed)})`,
+    )
+
+    let closed = true
+    try {
+      await rt.waitFor(() => rt.state.closed, 5000, 'the server to close the stream')
+    } catch {
+      closed = false
+    }
+    check(closed, 'the revoke closed the target\'s realtime stream server-side')
+
+    const after = await makeComment(rtOwnerToken, rtOwner.id, 'after the revoke')
+    await sleep(1200)
+    check(!sawComment(rt.state, after.id), 'the revoked stream received no comment event after the revoke')
+    rt.close()
+
+    // ---- 5. logout closes the caller's OWN stream the same way -------------
+    const loUser = await createUser('client', 'Logout Stream')
+    const loToken = await impersonate(loUser.id, 3600)
+    const rt2 = await openRealtime(loToken)
+    const pre = await makeComment(rtOwnerToken, rtOwner.id, 'before the logout')
+    let sawPre = true
+    try {
+      await rt2.waitFor(() => sawComment(rt2.state, pre.id), 5000, 'the pre-logout comment event')
+    } catch {
+      sawPre = false
+    }
+    check(sawPre, 'the caller received a comment event before logging out')
+
+    const out = await api('POST', '/api/c11n/auth/logout', { cookie: `c11n_session=${loToken}` })
+    check(out.status === 204, `logout with an open stream -> ${out.status} (expected 204)`)
+
+    let closed2 = true
+    try {
+      await rt2.waitFor(() => rt2.state.closed, 5000, 'the server to close the logged-out stream')
+    } catch {
+      closed2 = false
+    }
+    check(closed2, 'logout closed the caller\'s own realtime stream server-side')
+
+    const post = await makeComment(rtOwnerToken, rtOwner.id, 'after the logout')
+    await sleep(1200)
+    check(!sawComment(rt2.state, post.id), 'the logged-out stream received no comment event afterwards')
+    rt2.close()
   }
 
   check(await isHealthy(), 'PocketBase is still serving after the race')

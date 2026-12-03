@@ -276,10 +276,10 @@ test.describe('3.4 magic-link claim', () => {
     expect(cookie.attributes).toContain('httponly')
     expect(cookie.attributes).toContain('samesite=lax')
     expect(cookie.attributes).toContain('max-age=31536000') // 365 days
-    // Secure follows the public scheme (C11N_PUBLIC_URL): the e2e stack is
-    // plain http, so it must NOT be set — Chromium would store either on
-    // 127.0.0.1, WebKit only the matching one. A https deployment sets it
-    // (scripts/check-env-validation.mjs asserts both directions).
+    // Secure unless C11N_PUBLIC_URL is explicitly http:// (unset = Secure).
+    // The e2e stack sets an http public URL, so it must NOT be set here —
+    // Chromium would store either on 127.0.0.1, WebKit only the matching one.
+    // scripts/check-env-validation.mjs asserts https, http and unset.
     if (readCreds().baseUrl.startsWith('https://')) {
       expect(cookie.attributes).toContain('secure')
     } else {
@@ -519,6 +519,12 @@ test.describe('3.6 session, me and logout', () => {
     expect(parsed.attributes).toContain('path=/')
     expect(parsed.attributes).toContain('httponly')
     expect(parsed.attributes).toContain('samesite=lax')
+    // Must match the minted cookie's Secure flag, or the browser keeps it.
+    if (readCreds().baseUrl.startsWith('https://')) {
+      expect(parsed.attributes).toContain('secure')
+    } else {
+      expect(parsed.attributes).not.toContain('secure')
+    }
   })
 })
 

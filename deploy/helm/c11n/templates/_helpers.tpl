@@ -140,7 +140,10 @@ Ingress templates call them too so a bad set never renders a half-chart.
 {{- fail "c11n: tls.secretName is required when tls.mode=existingSecret" -}}
 {{- end -}}
 {{- end -}}
-{{- if and (eq .Values.tls.mode "none") (not .Values.publicUrl) -}}
+{{- if and .Values.publicUrl (not (regexMatch "^https?://[^[:space:]]+$" (toString .Values.publicUrl))) -}}
+{{- fail (printf "c11n: publicUrl must be an absolute http(s) URL with no whitespace (got %q)" (toString .Values.publicUrl)) -}}
+{{- end -}}
+{{- if and (eq .Values.tls.mode "none") (not (trim (toString (.Values.publicUrl | default "")))) -}}
 {{- fail "c11n: tls.mode=none means TLS terminates in front of the cluster (or there is none): set publicUrl explicitly, e.g. https://<host> — the session cookie's Secure flag follows its scheme" -}}
 {{- end -}}
 {{- if not (has .Values.upstream.tls (list "verify" "insecure")) -}}

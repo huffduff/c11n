@@ -713,13 +713,15 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
   }
 
   // Max-Age=0 with the same name/path/attributes as the session cookie: a
-  // cookie is only cleared when every attribute matches. `Secure` is computed
-  // INLINE here from the same rule as `lib/c11n.js` — never defaulted to false
-  // if the require fails, which would leave a Secure session cookie behind.
-  // Unset/empty/unparseable/https -> Secure; only an explicit http:// public
-  // URL turns it off.
-  const publicUrl = ($os.getenv("C11N_PUBLIC_URL") || "").trim()
-  const secure = !/^http:\/\//i.test(publicUrl)
+  // cookie is only cleared when every attribute matches. `Secure` comes from
+  // the same helper that mints the cookie (`lib/c11n.js`), so the two cannot
+  // drift. If the require fails, fall back to Secure — the default for an
+  // unset public URL — never to false, which would leave a Secure cookie
+  // behind.
+  let secure = true
+  try {
+    secure = require(`${__hooks}/lib/c11n.js`).sessionCookieSecure()
+  } catch (err) {}
   e.setCookie(
     new Cookie({
       name: "c11n_session",

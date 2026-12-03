@@ -175,10 +175,10 @@ overridden by `scripts/stack.sh` for the local stack:
 | `C11N_SESSION_TTL_DAYS` | 365 | 365 |
 | `C11N_INVITE_RATE_PER_HOUR` | 30 | 30 |
 
-The session cookie's `Secure` flag follows `C11N_PUBLIC_URL`: https sets it,
-plain http does not. The local stack is http, so `identity.spec.ts` asserts the
-flag absent; a deployment on https is asserted by `scripts/check-env-validation.mjs`
-(Secure present for an https public URL, absent for http).
+The session cookie is `Secure` unless `C11N_PUBLIC_URL` is explicitly
+`http://` (unset or https: Secure). The local stack sets an http public URL, so
+`identity.spec.ts` asserts the flag absent on both sign-in and logout;
+`scripts/check-env-validation.mjs` asserts all three cases (https, http, unset).
 
 Both TTL knobs are validated once at load: a non-integer or out-of-range value
 (`C11N_SESSION_TTL_DAYS` 1..400, `C11N_LINK_TTL_HOURS` 1..168) falls back to the

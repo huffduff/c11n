@@ -173,7 +173,9 @@ function stackOf(error: unknown): string {
 }
 
 function queue(error: unknown, context: string): void {
-  const cleanMessage = scrubText(messageOf(error))
+  // Truncate BEFORE scrubbing: the scrub regex is quadratic on long tokens
+  // (~3 s on a 50 KB message); 1 KB is all the server keeps anyway.
+  const cleanMessage = scrubText(truncate(messageOf(error), 1024))
   if (!cleanMessage) return
   const cleanStack = sanitizeStack(stackOf(error))
   const key = cleanMessage + '\n' + cleanStack + '\n' + context

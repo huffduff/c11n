@@ -106,6 +106,80 @@ func TestMarkerPositions(t *testing.T) {
 			in:   "</head></head>",
 			want: Script + "</head></head>",
 		},
+		{
+			// A marker in a comment must not inject inside the comment: the
+			// overlay would be commented out and never load.
+			name: "comment markers ignored",
+			in:   "<!-- <body> </head> --><html><head></head><body>x</body></html>",
+			want: "<!-- <body> </head> --><html><head>" + Script + "</head><body>x</body></html>",
+		},
+		{
+			name: "unterminated comment swallows markers",
+			in:   "<html><!-- </head>",
+			want: "<html><!-- </head>" + Script,
+		},
+		{
+			// </head> inside a JS string is not an end tag; injecting there
+			// splits the script and breaks the page.
+			name: "script raw text ignored",
+			in:   `<html><head><script>var s="</head>"; var b="<body>"</script></head><body>x</body></html>`,
+			want: `<html><head><script>var s="</head>"; var b="<body>"</script>` + Script + `</head><body>x</body></html>`,
+		},
+		{
+			name: "script uppercase raw text ignored",
+			in:   `<SCRIPT>x</head></SCRIPT><BODY>y</BODY>`,
+			want: `<SCRIPT>x</head></SCRIPT>` + Script + `<BODY>y</BODY>`,
+		},
+		{
+			name: "style raw text ignored",
+			in:   `<style>a::after{content:"</head>"}</style><body>`,
+			want: `<style>a::after{content:"</head>"}</style>` + Script + `<body>`,
+		},
+		{
+			name: "textarea raw text ignored",
+			in:   `<textarea></head></textarea><body>`,
+			want: `<textarea></head></textarea>` + Script + `<body>`,
+		},
+		{
+			name: "title raw text ignored",
+			in:   `<title></head></title></head>`,
+			want: `<title></head></title>` + Script + `</head>`,
+		},
+		{
+			name: "quoted attribute ignored",
+			in:   `<html><head><meta content="</head>"></head><body>x</body></html>`,
+			want: `<html><head><meta content="</head>">` + Script + `</head><body>x</body></html>`,
+		},
+		{
+			name: "single quoted attribute ignored",
+			in:   `<div title='<body>'>x</div><body>`,
+			want: `<div title='<body>'>x</div>` + Script + `<body>`,
+		},
+		{
+			name: "doctype is not a body tag",
+			in:   "<!doctype html><html><head></head>",
+			want: "<!doctype html><html><head>" + Script + "</head>",
+		},
+		{
+			name: "doctype then body fallback",
+			in:   "<!DOCTYPE html><body class=x>",
+			want: "<!DOCTYPE html>" + Script + "<body class=x>",
+		},
+		{
+			name: "cdata-ish noise ignored",
+			in:   "<![CDATA[</head>]]><head></head>",
+			want: "<![CDATA[</head>]]><head>" + Script + "</head>",
+		},
+		{
+			name: "uppercase body lookalike",
+			in:   "<BODYFOO></head>",
+			want: "<BODYFOO>" + Script + "</head>",
+		},
+		{
+			name: "raw text end tag needs terminator",
+			in:   "<script>x</scriptx></head></script><body>",
+			want: "<script>x</scriptx></head></script>" + Script + "<body>",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,6 +199,14 @@ func TestEverySplitPosition(t *testing.T) {
 		"<HTML><HEAD></HEAD><BODY>x</BODY></HTML>",
 		"<html><head><body>x</body></head></html>",
 		"<body class=x>",
+		"<!-- </head> --><html><head></head>",
+		`<html><head><script>var s="</head>"</script></head><body>`,
+		`<style>"</head>"</style><body>`,
+		"<textarea></head></textarea></head>",
+		`<meta content="<body>"><head></head>`,
+		"<!doctype html><body>",
+		"<![CDATA[</head>]]><head></head>",
+		"<script>x</scriptx></head></script><body>",
 		"no markers at all",
 		"",
 		"</head>",

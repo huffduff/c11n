@@ -713,8 +713,14 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
   }
 
   // Max-Age=0 with the same name/path/attributes as the session cookie: a
-  // cookie is only cleared when every attribute matches.
-  const secure = ($os.getenv("C11N_COOKIE_SECURE") || "true") !== "false"
+  // cookie is only cleared when every attribute matches. Same helper that
+  // minted it decides `Secure`, so the clear never disagrees with the set.
+  let secure = false
+  try {
+    secure = require(`${__hooks}/lib/c11n.js`).sessionCookieSecure()
+  } catch (err) {
+    // A missing helper is a load failure, not a reason to skip the clear.
+  }
   e.setCookie(
     new Cookie({
       name: "c11n_session",

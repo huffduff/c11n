@@ -45,9 +45,10 @@ C11N_OWNER_EMAIL=you@example.com
 C11N_PUBLIC_URL=http://localhost:8080
 ```
 
-Leave `C11N_COOKIE_SECURE=true` unless the review host is plain http on a
-host that is not `localhost`/`127.0.0.1` — browsers refuse to store a Secure
-cookie there, and every sign-in would silently fail.
+The session cookie's `Secure` flag follows that origin's scheme: an https
+`C11N_PUBLIC_URL` sets it, plain http does not. The local stack is http, so its
+cookie is not Secure — Chromium would accept either on `localhost`, WebKit
+(hence the WebKit e2e project) only accepts the matching one.
 
 ---
 

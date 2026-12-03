@@ -56,14 +56,12 @@ services:
       # its one-time sign-in link is printed to the container log; see
       # docs/quickstart.md. Everything else is invited from the overlay.
       - C11N_OWNER_EMAIL=${C11N_OWNER_EMAIL:-owner@example.com}
-      # Absolute invites are built from this origin; the default matches the
-      # published caddy port above.
+      # Absolute invites are built from this origin, and the session cookie is
+      # Secure exactly when it is https. The default matches the published caddy
+      # port (plain http on localhost, so not Secure).
       - C11N_PUBLIC_URL=${C11N_PUBLIC_URL:-http://localhost:8080}
       - C11N_LINK_TTL_HOURS=${C11N_LINK_TTL_HOURS:-72}
       - C11N_SESSION_TTL_DAYS=${C11N_SESSION_TTL_DAYS:-365}
-      # Keep true for any https review host. The local compose stack is served
-      # on localhost, which browsers treat as trustworthy, so the default holds.
-      - C11N_COOKIE_SECURE=${C11N_COOKIE_SECURE:-true}
 
 volumes:
   pb_data:

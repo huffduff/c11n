@@ -65,7 +65,7 @@ export async function checkClaimOrigin(
         `${origin}, and the claim's CSRF check compares the browser's Origin to publicUrl ` +
         `(C11N_PUBLIC_URL), so every sign-in would 403. Re-install with the base URL the tests ` +
         `use: E2E_PORT_FORWARD=1 scripts/cluster/install-closedcloud.sh (or ` +
-        `--set publicUrl=${origin} --set cookie.secure=true, then restart the pocketbase pod ` +
+        `--set publicUrl=${origin}, then restart the pocketbase pod ` +
         `so C11N_PUBLIC_URL is re-read).`,
     )
   }

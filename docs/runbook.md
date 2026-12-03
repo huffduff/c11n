@@ -104,7 +104,7 @@ Where the environment differs, it is a value — nothing is hardcoded:
 | storage | `persistence.storageClass` (empty = cluster default), `persistence.size` |
 | sizing / placement | `resources.caddy`, `resources.pocketbase`, `nodeSelector`, `tolerations`, `affinity` |
 | the reviewed site | `upstream.url`, `upstream.tls` (`verify`\|`insecure`) |
-| identity | `owner.email`, `session.ttlDays`, `invite.ttlHours`, `invite.ratePerHour`, `cookie.secure` |
+| identity | `owner.email`, `session.ttlDays`, `invite.ttlHours`, `invite.ratePerHour` (the cookie's `Secure` follows `publicUrl`'s scheme) |
 | backups | `backup.cron`, `backup.keep`, `backup.s3.*` |
 | mail (inert until post-MVP) | `smtp.*` |
 | admin UI exposure | `adminIngress.enabled` (default false), `adminIngress.host` |
@@ -173,12 +173,12 @@ sign-in page (and 401/502 for gated routes) while it boots.
 | What changed | What rolls | Outage |
 |---|---|---|
 | `caddy.*`, `upstream.*`, `caddy.image` | the caddy Deployment only (its `checksum/config` moves) | none: `maxUnavailable: 0` adds the new pod first, and readiness only needs the ungated sign-in page |
-| `owner.*`, `session.*`, `invite.*`, `backup.*`, `smtp.*`, `cookie.secure`, `publicUrl`, `pocketbase.image` | the pocketbase StatefulSet only (and the review Ingress when `host`/`publicUrl` changed) | **seconds to a couple of minutes**: the pod is deleted (a StatefulSet deletes before it creates), migrations run at boot, readiness returns. Gated pages get 401/502 meanwhile; the sign-in page itself still loads |
+| `owner.*`, `session.*`, `invite.*`, `backup.*`, `smtp.*`, `publicUrl`, `pocketbase.image` | the pocketbase StatefulSet only (and the review Ingress when `host`/`publicUrl` changed) | **seconds to a couple of minutes**: the pod is deleted (a StatefulSet deletes before it creates), migrations run at boot, readiness returns. Gated pages get 401/502 meanwhile; the sign-in page itself still loads |
 | `tls.*`, `ingress.*`, `adminIngress.*`, `networkPolicy.*` | only the Ingress / NetworkPolicy objects | none: no pod template changes |
 | `resources` / `nodeSelector` / `tolerations` / `affinity` | whichever pod spec changed | as above for that pod |
 
 Each workload's `checksum/config` hashes only the values that workload reads, so
-a `publicUrl`/`cookie.secure` edit does not restart caddy (and does not kill a
+a `publicUrl` edit does not restart caddy (and does not kill a
 port-forward pinned to it). `scripts/check-chart.mjs` asserts this.
 
 ```sh
@@ -362,11 +362,13 @@ The response carries `link` — open it and click Continue.
 Symptom: the sign-in page works, the claim appears to succeed, and the next page
 sends you straight back.
 
-1. **Plain http with a Secure cookie.** `cookie.secure=true` (the default) on a
-   deployment whose public origin is plain http means the browser stores nothing:
-   every request arrives anonymous, so every page redirects to sign-in. Check
-   `cookie.secure` and the scheme in `publicUrl`. Browsers exempt `localhost` and
-   `127.0.0.1`; a real hostname on http has no such exemption.
+1. **Plain http with a public URL that says https.** The cookie is Secure
+   exactly when `C11N_PUBLIC_URL` is https. If the deployment's public URL says
+   `https://` but the origin reviewers actually visit is plain http, the browser
+   stores nothing: every request arrives anonymous, so every page redirects to
+   sign-in. Check the scheme in `publicUrl`. Browsers exempt `localhost` and
+   `127.0.0.1` from the Secure rule (Chromium; WebKit does not, which is why a
+   mismatched flag shows up as "WebKit only" sign-in failure).
 2. **`publicUrl` does not match the origin users visit.** Invite links are
    absolute; a link minted for `https://a.example.com` used on
    `http://b.example.com` has a mismatched `Origin` and the claim is refused

@@ -42,14 +42,26 @@ const safeNext = (raw) => {
 }
 
 // ---- 6.9: one place that mints the session cookie --------------------------
-// Claim and renewal MUST agree on the cookie: name, Path=/, httpOnly,
+// Claim, renewal and logout MUST agree on the cookie: name, Path=/, httpOnly,
 // SameSite=Lax and `Secure` (httpOnly is the whole ADR 0006 point, and a
 // renewal that dropped Secure would silently downgrade a year-long bearer).
 // Returns the token so the caller can log nothing but the id.
+//
+// `Secure` follows the ACTUAL public scheme: `C11N_PUBLIC_URL` is the origin a
+// browser uses, so an https there means the cookie is Secure. It is never
+// forced on plain http. Chromium treats http://127.0.0.1 (and localhost) as a
+// secure context and stores a Secure cookie there anyway; WebKit does not, so
+// a forced flag silently broke every sign-in in the WebKit e2e project while
+// Chromium passed. Production (https public URL) keeps Secure.
+const sessionCookieSecure = () => {
+  const publicUrl = ($os.getenv("C11N_PUBLIC_URL") || "").trim()
+  return /^https:\/\//i.test(publicUrl)
+}
+
 const setSessionCookie = (e, user, ttlDays) => {
   // `newStaticAuthToken` takes NANOseconds (verified on 0.39.11).
   const token = user.newStaticAuthToken(ttlDays * 86400 * 1000000000)
-  const secure = ($os.getenv("C11N_COOKIE_SECURE") || "true") !== "false"
+  const secure = sessionCookieSecure()
   e.setCookie(
     new Cookie({
       name: "c11n_session",
@@ -168,4 +180,4 @@ const dropRealtimeClients = (app, userId) => {
   return dropped
 }
 
-module.exports = { safeNext, setSessionCookie, sessionNeedsRenewal, renewalAfterSeconds, sameOriginJson, dropRealtimeClients }
+module.exports = { safeNext, setSessionCookie, sessionCookieSecure, sessionNeedsRenewal, renewalAfterSeconds, sameOriginJson, dropRealtimeClients }

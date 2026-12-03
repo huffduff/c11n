@@ -163,9 +163,9 @@ it from `identity.pb.js`.
   (`X-C11n-User`, `X-C11n-Role`); it does **not** relay the auth response's
   `Set-Cookie` to the browser. A renewal performed inside `/api/c11n/session`
   would therefore be invisible to the client. The renewal route mints a fresh
-  token with the full TTL and the same cookie flags (HttpOnly, Secure unless
-  `C11N_COOKIE_SECURE=false`, SameSite=Lax, Path=/), through one shared helper
-  that claim also uses, so the two cannot drift.
+  token with the full TTL and the same cookie flags (HttpOnly, `Secure`
+  exactly when `C11N_PUBLIC_URL` is https, SameSite=Lax, Path=/), through one
+  shared helper that claim and logout also use, so the three cannot drift.
 - **Revocation is checked first.** Renewal validates the token before doing
   anything, and `disabled` accounts are refused. A revoked cookie can never
   extend itself. The *old* token is not shortened by renewal (PocketBase

@@ -276,7 +276,15 @@ test.describe('3.4 magic-link claim', () => {
     expect(cookie.attributes).toContain('httponly')
     expect(cookie.attributes).toContain('samesite=lax')
     expect(cookie.attributes).toContain('max-age=31536000') // 365 days
-    expect(cookie.attributes).toContain('secure')
+    // Secure follows the public scheme (C11N_PUBLIC_URL): the e2e stack is
+    // plain http, so it must NOT be set — Chromium would store either on
+    // 127.0.0.1, WebKit only the matching one. A https deployment sets it
+    // (scripts/check-env-validation.mjs asserts both directions).
+    if (readCreds().baseUrl.startsWith('https://')) {
+      expect(cookie.attributes).toContain('secure')
+    } else {
+      expect(cookie.attributes).not.toContain('secure')
+    }
 
     // The token inside the cookie really is that user's identity: PocketBase's
     // own API answers for them (this is exactly what Caddy will forward).

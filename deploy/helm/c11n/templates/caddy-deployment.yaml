@@ -40,7 +40,7 @@ spec:
 
         The checksum covers ONLY the values caddy consumes. Its whole runtime
         configuration is C11N_UPSTREAM / C11N_UPSTREAM_TLS plus the image; host,
-        publicUrl, tls.mode and cookie.secure change the Ingress or PocketBase,
+        publicUrl and tls.mode change the Ingress or PocketBase,
         never this pod, so they are deliberately absent. Changing any of them
         must not roll the proxy (check-chart proves it).
         */}}

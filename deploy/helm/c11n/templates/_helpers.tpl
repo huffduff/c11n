@@ -55,13 +55,14 @@ so an unset (or empty) component block means "use the top-level value".
 */}}
 
 {{/*
-The origin invite links are built from. Explicit publicUrl wins. Otherwise the
-scheme is https, except when the deployment provably speaks plain http:
-tls.mode=none AND cookie.secure=false. cookie.secure=true keeps https here even
-with tls.mode=none, because TLS may be terminated in front of the cluster.
+The origin invite links are built from and the session cookie's Secure flag
+follows. Explicit publicUrl wins. Otherwise the scheme is https, except with
+tls.mode=none: no TLS block means the cluster itself speaks plain http, so the
+default origin is http://<host> (set publicUrl explicitly if TLS terminates in
+front of the cluster).
 */}}
 {{- define "c11n.scheme" -}}
-{{- if and (eq .Values.tls.mode "none") (not .Values.cookie.secure) -}}http{{- else -}}https{{- end -}}
+{{- if eq .Values.tls.mode "none" -}}http{{- else -}}https{{- end -}}
 {{- end -}}
 
 {{- define "c11n.publicUrl" -}}

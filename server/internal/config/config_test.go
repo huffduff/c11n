@@ -129,6 +129,49 @@ func TestLoadAdminAddr(t *testing.T) {
 	}
 }
 
+func TestLoadServeRejectsSharedListener(t *testing.T) {
+	cases := []struct {
+		name, envAdmin, public, wantErr string
+	}{
+		// Both defaults are 127.0.0.1:8090: a bare `c11n serve` must refuse.
+		{"both defaults", "", "", "same listener"},
+		{"explicit same", "127.0.0.1:8090", "127.0.0.1:8090", "same listener"},
+		{"wildcard overlaps loopback", "127.0.0.1:8090", "0.0.0.0:8090", "same listener"},
+		{"localhost overlaps loopback", "localhost:8090", "127.0.0.1:8090", "same listener"},
+		{"public is not host:port", "127.0.0.1:8090", "nonsense", "not host:port"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{}
+			if tc.envAdmin != "" {
+				env["C11N_ADMIN_ADDR"] = tc.envAdmin
+			}
+			_, err := LoadServe(envMap(t, env), tc.public)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadServeAcceptsDistinctListeners(t *testing.T) {
+	cfg, err := LoadServe(envMap(t, map[string]string{"C11N_ADMIN_ADDR": "127.0.0.1:18090"}), "127.0.0.1:18080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PublicAddr != "127.0.0.1:18080" {
+		t.Errorf("public = %q", cfg.PublicAddr)
+	}
+	if cfg.AdminAddr != "127.0.0.1:18090" {
+		t.Errorf("admin = %q", cfg.AdminAddr)
+	}
+	// Load alone does not impose a public listener: administration commands
+	// (superuser, migrate) never bind one.
+	if cfg, err := Load(envMap(t, nil)); err != nil || cfg.PublicAddr != "" {
+		t.Fatalf("Load: cfg = %+v, err = %v", cfg, err)
+	}
+}
+
 func TestLoadDirectoriesMustExist(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {

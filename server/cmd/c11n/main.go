@@ -64,7 +64,7 @@ func main() {
 		// Validated only for serve, and before se.Next() binds the public
 		// listener: a bad upstream or missing static root is a clear,
 		// nonzero exit, not a half-working review site.
-		cfg, err := config.Load(os.Getenv)
+		cfg, err := config.LoadServe(os.Getenv, se.Server.Addr)
 		if err != nil {
 			return fmt.Errorf("invalid configuration: %w", err)
 		}

@@ -14,9 +14,9 @@
 // This used to be a Playwright spec, which booted the whole stack twice (once
 // per fixture) to read five files. It is a plain node script now: no browser,
 // no stack, no dependencies — it runs in the overlay CI job in milliseconds.
-// Image and Dockerfile pin checks are gone from here: the packaging task (T3)
-// replaces deploy/caddy and deploy/pocketbase with one c11n image and owns the
-// assertions about it.
+// Image and Dockerfile pins ARE checked here now: packaging (T3) replaced
+// deploy/caddy and deploy/pocketbase with one deploy/c11n/Dockerfile, and its
+// ARG defaults must equal .tool-versions (see the "one image" section below).
 //
 // Usage: node scripts/check-pins.mjs [root]
 //   root defaults to the repo containing this script. Passing one lets you run
@@ -84,6 +84,33 @@ check(
   // The overlay bundle baked into the image is built by this node.
   const node = toolVersions.match(/^nodejs (\S+)$/m)?.[1] ?? ''
   check(/^\d+\.\d+\.\d+$/.test(node), `.tool-versions pins an exact nodejs version (got '${node}')`)
+
+  // ---- deploy/c11n/Dockerfile: the one image ------------------------------
+  // The image's ARG defaults ARE the pins: a release build passes no build
+  // args on purpose, so a drifted default ships a Go/Node the tests never ran.
+  // The check lives here (not only in check-image-context.sh) so a pin bump
+  // that forgets the Dockerfile fails in the fast job too.
+  const dockerfile = read('deploy/c11n/Dockerfile')
+  if (dockerfile) {
+    const argOf = (name) => dockerfile.match(new RegExp(`^ARG ${name}=([^\\s]+)`, 'm'))?.[1] ?? ''
+    check(argOf('NODE_VERSION') === node, `Dockerfile NODE_VERSION=${argOf('NODE_VERSION') || 'unset'} matches .tool-versions nodejs ${node}`)
+    check(argOf('GO_VERSION') === golang, `Dockerfile GO_VERSION=${argOf('GO_VERSION') || 'unset'} matches .tool-versions golang ${golang}`)
+    // Alpine is re-pointed on every patch release, so the runtime base is a
+    // full pin too (no floating 3.20).
+    check(/^\d+\.\d+\.\d+$/.test(argOf('ALPINE_VERSION')), `Dockerfile ALPINE_VERSION is an exact patch pin (got '${argOf('ALPINE_VERSION')}')`)
+    // The single binary build is CGO-free and trimmed: both are load-bearing
+    // (static binary in a minimal runtime image) and both are cheap to assert.
+    check(/CGO_ENABLED=0/.test(dockerfile), 'Dockerfile builds with CGO_ENABLED=0 (modernc sqlite, static binary)')
+    check(/-trimpath/.test(dockerfile), 'Dockerfile builds with -trimpath')
+    check(/deploy\/pocketbase\/pb_hooks/.test(dockerfile) && /deploy\/pocketbase\/pb_migrations/.test(dockerfile),
+      'Dockerfile bakes in deploy/pocketbase/pb_hooks and pb_migrations')
+    // No stale packaging: the caddy and pocketbase Dockerfiles are gone, and
+    // the one image must not resurrect them by name.
+    check(!/c11n-caddy|c11n-pocketbase|deploy\/(caddy|pocketbase)\/Dockerfile/.test(dockerfile),
+      'the c11n Dockerfile does not reference the retired caddy/pocketbase images')
+    check(!fs.existsSync(path.join(root, 'deploy/caddy/Dockerfile')), 'deploy/caddy/Dockerfile is gone (one image)')
+    check(!fs.existsSync(path.join(root, 'deploy/pocketbase/Dockerfile')), 'deploy/pocketbase/Dockerfile is gone (one image)')
+  }
 }
 
 // ---- packages/overlay/package.json + e2e/package.json ---------------------

@@ -110,7 +110,10 @@ async function stop() {
   })
 }
 
-const signatureOf = (message, stack) => crypto.createHash('sha256').update(`${message}\n${stack}`).digest('hex')
+// Mirrors the hook: sha256(message \n stack \n context). Context is the overlay
+// call site that reported ("api.request", "vue:render function").
+const signatureOf = (message, stack, context = '') =>
+  crypto.createHash('sha256').update(`${message}\n${stack}\n${context}`).digest('hex')
 
 async function main() {
   const pb = resolvePocketbase()

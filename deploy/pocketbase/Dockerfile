@@ -22,15 +22,15 @@
 # process writes (/pb/pb_data) - so there is no `chown -R` promising something
 # a later COPY then undoes. The chart additionally sets fsGroup 65532 for the
 # PVC.
-ARG PB_VERSION=0.39.11
+ARG PB_VERSION=0.40.6
 
 # ---- 1. the release zip -----------------------------------------------------
 FROM alpine:3.20.10 AS fetch
 # Not a floating minor: `3.20` is re-pointed on every Alpine patch release.
 ARG PB_VERSION
 ARG TARGETARCH
-ARG PB_SHA256_AMD64=08b9fcda0d5fd42cb315dc15a36dfa121c993855bd635f01d347c31b4328ec34
-ARG PB_SHA256_ARM64=8c785618840df7ebba795fdf4eba33a5fed64ac5307ad8023b955b4ebb82048b
+ARG PB_SHA256_AMD64=0e1f609158ed945f809f8a02ae012aa0427129c66ebb63c1aee76f2c0309373f
+ARG PB_SHA256_ARM64=d22c66ceb67ca92b7d767f36d826e848a276bcfa3c197ead20bf87c42208984f
 
 # Alpine's ash supports `pipefail`, but it is off unless the shell is started
 # with it: the checksum step is a pipe (`echo … | sha256sum -c -`), and without

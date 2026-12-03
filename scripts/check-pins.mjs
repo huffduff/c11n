@@ -223,13 +223,27 @@ function codeLines(text) {
   }
   if (pkg) {
     const dep = pkg.dependencies?.pocketbase
-    // A range ("^0.27.3") is not a pin: `npm ci` would take whatever satisfies it.
+    // A range ("^0.28.2") is not a pin: `npm ci` would take whatever satisfies it.
     check(/^\d+\.\d+\.\d+$/.test(String(dep)), `overlay SDK is an exact version (got ${dep})`)
-    // The js-sdk CHANGELOG: 0.27.x adds the PocketBase 0.39 API surface
-    // (`pb.sql.run`); 0.28.0 starts targeting 0.40 (`pb.logs.truncate`).
+    // Server and SDK are versioned together: the SDK CHANGELOG says which
+    // server API a release targets (0.27.x added `pb.sql.run` for the 0.39
+    // API, 0.28.0 added `pb.logs.truncate` for 0.40). Keep the pairs here so
+    // a server bump cannot land without the matching SDK in the same PR.
     const server = envValue('POCKETBASE_VERSION')
-    check(server.startsWith('0.39.'), `the pinned server is 0.39.x (got ${server})`)
-    check(dep === '0.27.3', `overlay SDK is 0.27.3 (got ${dep})`)
+    const serverMinor = server.split('.').slice(0, 2).join('.')
+    const sdkMinor = String(dep).split('.').slice(0, 2).join('.')
+    const SERVER_TO_SDK_MINOR = {
+      '0.39': '0.27',
+      '0.40': '0.28',
+    }
+    check(
+      Object.hasOwn(SERVER_TO_SDK_MINOR, serverMinor),
+      `the pinned server minor is one with a known SDK mapping (got ${serverMinor})`,
+    )
+    check(
+      SERVER_TO_SDK_MINOR[serverMinor] === sdkMinor,
+      `overlay SDK minor ${sdkMinor} matches server ${serverMinor} (expected ${SERVER_TO_SDK_MINOR[serverMinor]})`,
+    )
   }
 }
 

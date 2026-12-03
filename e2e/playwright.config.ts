@@ -1,4 +1,4 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, devices } from '@playwright/test'
 import { fixtureName } from './fixtures'
 
 /**
@@ -12,7 +12,8 @@ import { fixtureName } from './fixtures'
  *              (the production topology from ADR 0001)
  *   realworld  the Phase 4 target, mutoe/vue3-realworld-example-app @ the pin,
  *              via its own vite dev on :15175 (ADR 0009). Only
- *              specs/upstream-compat.spec.ts runs; the demo specs assert on
+ *              specs/upstream-compat.spec.ts and the fixture-agnostic
+ *              specs/mobile.spec.ts (6.7) run; the demo specs assert on
  *              demo-vue's DOM and would fail on their first locator.
  *
  * Selection for the realworld run is a `testMatch`, not a dozen `test.skip`s:
@@ -33,7 +34,7 @@ const fixture = fixtureName()
 // testMatch patterns are matched against each spec's ABSOLUTE path and get a
 // `**/` prefix when they lack one, so a bare 'upstream-compat.spec.ts' matches
 // that file under testDir without repeating './specs/'.
-const testMatch = fixture === 'realworld' ? ['upstream-compat.spec.ts'] : ['**/*.spec.ts']
+const testMatch = fixture === 'realworld' ? ['upstream-compat.spec.ts', 'mobile.spec.ts'] : ['**/*.spec.ts']
 
 // In external mode the origin is whatever the operator points at (normally a
 // port-forward of the cluster's Service). The default is the native stack.
@@ -59,7 +60,46 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   // Name the run after its fixture: the reporter output of the two runs is
   // otherwise indistinguishable.
-  projects: [{ name: fixture }],
+  //
+  // One project per fixture, except that the pin-placement spec gets its own
+  // project with the headless "--hide-scrollbars" default removed. Without a
+  // scrollbar there is no gutter, and documentElement.clientWidth equals
+  // window.innerWidth — so the very bug 6.2 fixed (a pin clamped to innerWidth
+  // is painted under the scrollbar) would be invisible in the test.
+  //
+  // Every fixture also gets a `-webkit` project: WebKit is the engine the
+  // client's phones actually run (6.7). It runs ONLY the mobile and
+  // error-beacon specs — the two that assert on engine behaviour rather than
+  // on demo-vue's DOM — with the `devices['iPhone 13']` descriptor. Chromium
+  // keeps running both specs as well: Safari-only coverage would leave the
+  // Chromium path untested, and vice versa.
+  //
+  // `browserName` is spelled out instead of trusting the descriptor: only the
+  // device's `defaultBrowserType` says WebKit, and a project `use` does not
+  // select the browser from it in every Playwright version.
+  projects:
+    fixture === 'realworld'
+      ? [
+          { name: fixture },
+          {
+            name: `${fixture}-webkit`,
+            testMatch: ['mobile.spec.ts'],
+            use: { ...devices['iPhone 13'], browserName: 'webkit' },
+          },
+        ]
+      : [
+          { name: fixture, testIgnore: ['**/pin-placement.spec.ts'] },
+          {
+            name: `${fixture}-scrollbars`,
+            testMatch: ['**/pin-placement.spec.ts'],
+            use: { launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } },
+          },
+          {
+            name: `${fixture}-webkit`,
+            testMatch: ['**/mobile.spec.ts', '**/errors.spec.ts'],
+            use: { ...devices['iPhone 13'], browserName: 'webkit' },
+          },
+        ],
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL,

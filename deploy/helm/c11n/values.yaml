@@ -26,11 +26,11 @@ fullnameOverride: ""
 # publicUrl is set) the origin invite links are built from.
 host: ""
 
-# Absolute origin used in invite links. Defaults to <scheme>://<host>, where
-# the scheme is https - except when tls.mode=none AND cookie.secure=false,
-# which is the only case where the deployment provably speaks plain http. Set
-# it explicitly when TLS terminates somewhere this chart cannot see (e.g. a
-# CDN in front of a tls.mode=none ingress on http).
+# Absolute origin used in invite links and to decide the session cookie's
+# `Secure` flag: the flag is Secure UNLESS this is an explicit http:// URL (an
+# unset value leaves it Secure). Defaults to https://<host>. REQUIRED with
+# tls.mode=none: there the chart refuses to guess, because guessing http would
+# strip Secure from a cookie that may be crossing the internet.
 publicUrl: ""
 
 ingress:
@@ -48,8 +48,12 @@ tls:
   #                    <host>-tls)
   #   existingSecret - the operator already has a Secret (tls.secretName
   #                    required; must contain the host's certificate)
-  #   none           - no TLS block; TLS is terminated upstream of the cluster
-  #                    (or there is none, which is a test setup)
+  #   none           - no TLS block; TLS terminates upstream of the cluster, or
+  #                    there is none (a local/test setup). publicUrl is REQUIRED
+  #                    here: set it to the origin browsers actually use (e.g.
+  #                    https://reviews.example behind a TLS-terminating proxy,
+  #                    http://127.0.0.1:18080 for a local stack). The session
+  #                    cookie's Secure flag follows its scheme.
   mode: certManager
   issuer: letsencrypt-prod
   secretName: ""
@@ -72,8 +76,9 @@ owner:
   email: ""
 
 session:
-  # Session cookie lifetime in days (C11N_SESSION_TTL_DAYS, 1..30).
-  ttlDays: 14
+  # Session cookie lifetime in days (C11N_SESSION_TTL_DAYS, 1..400). The
+  # session renews while in use; owner/team revoke is the way to end one.
+  ttlDays: 365
 
 invite:
   # Invite link lifetime in hours (C11N_LINK_TTL_HOURS, 1..168).
@@ -81,14 +86,6 @@ invite:
   # Invites a team member may mint per hour (C11N_INVITE_RATE_PER_HOUR,
   # 1..10000). The server default is 30.
   ratePerHour: 30
-
-cookie:
-  # Mark the session cookie Secure. Keep true: even with tls.mode=none the
-  # operator may terminate TLS upstream, and a Secure cookie is the safe
-  # default. Set false ONLY for a plain-http host that is not localhost -
-  # browsers then refuse to store the cookie and every sign-in fails silently.
-  # It also feeds the publicUrl scheme default (see above).
-  secure: true
 
 # ---- images and per-component settings -------------------------------------
 # Both images default to GHCR and to the chart's appVersion, so a release tag

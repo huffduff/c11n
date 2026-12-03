@@ -219,7 +219,16 @@ test.describe('3.9 overlay identity and invites', () => {
         const r = await fetch('/__c11n/pb/api/c11n/me')
         return r.ok ? ((await r.json()) as { email: string; role: string }) : null
       })
-      expect(who).toEqual({ email, role: 'client', id: expect.any(String), name: expect.any(String) })
+      expect(who).toEqual(
+        expect.objectContaining({
+          email,
+          role: 'client',
+          id: expect.any(String),
+          name: expect.any(String),
+          // 6.9: /me also carries the renewal hint.
+          renew: expect.any(Boolean),
+        }),
+      )
     } finally {
       await ctx.close()
     }

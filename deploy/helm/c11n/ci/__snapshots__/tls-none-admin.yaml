@@ -354,7 +354,7 @@ spec:
         app.kubernetes.io/instance: c11n
         app.kubernetes.io/component: pocketbase
       annotations:
-        checksum/config: f4846079beafe7b4b84aefcdde91bc804743a831461ec371ee65610f467ed919
+        checksum/config: 9485d2c8dee6983e42b8b59fd94c2146dfe691ef7fd34080ef3100c00242aebd
     spec:
       # Nothing in this pod talks to the Kubernetes API.
       automountServiceAccountToken: false
@@ -406,13 +406,11 @@ spec:
             - name: C11N_PUBLIC_URL
               value: "http://c11n.closedcloud.test"
             - name: C11N_SESSION_TTL_DAYS
-              value: "14"
+              value: "365"
             - name: C11N_LINK_TTL_HOURS
               value: "72"
             - name: C11N_INVITE_RATE_PER_HOUR
               value: "30"
-            - name: C11N_COOKIE_SECURE
-              value: "false"
             # ---- scheduled backups (5.4) ----
             # Read once, on the first request, by pb_hooks/settings.pb.js.
             # Empty cron = the hook leaves PocketBase's settings alone.

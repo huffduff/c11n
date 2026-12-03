@@ -11,6 +11,16 @@ unfurlers, request logs and `Referer` never see it; and the claim endpoint
 requires `Content-Type: application/json` plus a same-origin `Origin` /
 `Sec-Fetch-Site`. Status stays Accepted.
 
+**Amended 2026-12-02 (Tom: "Why expire at all?").** Sessions no longer
+expire on a short clock. Expiry was the only way to end a session the user
+didn't end, and with copy-the-link invites it locks reviewers out until
+someone re-invites them. Instead: the session lasts about a year and renews
+while the user is active, and owner/team can revoke a member (all their
+sessions end at once via a `tokenKey` rotation; their unused links stop
+working). Residual risk: a cookie on a lost or shared device stays valid
+until revoke or logout; it is httpOnly, so page scripts still can't read it.
+Built in Phase 6 task 6.9.
+
 **MVP scope (Tom, 2026-11-25): copy-the-link only.**
 - `POST /api/c11n/invite` always returns the link. The inviter passes it on
   through Slack, email or similar.
@@ -132,3 +142,93 @@ scripts can read it. The proxy-held httpOnly cookie is what makes identity
   token for that user (`tokenKey` rotation).
 - The PocketBase admin UI (`/_/`) must not be exposed through the review
   host. Reach it with port-forward, or on a separate, restricted ingress.
+
+## Amendment as built: sliding sessions and revoke (2026-12-02)
+
+The 2026-12-02 amendment above changed the model; this records the concrete
+build (Phase 6 task 6.9) so a later reader does not have to reverse-engineer
+it from `identity.pb.js`.
+
+- **Lifetime.** `C11N_SESSION_TTL_DAYS` defaults to **365** and accepts
+  1..400; the Helm value `session.ttlDays` and the compose default follow.
+  Renewal is decided per **presented session**, from the token itself
+  (`exp - TTL` is its issue time), not from a column on the user row — two
+  devices on one account each carry their own clock, so renewing one does not
+  starve the other. `/api/c11n/me` answers `renew: true` when that session is
+  older than `min(24 h, TTL/2)`, and the overlay's `me()` then POSTs
+  `/api/c11n/auth/renew` once per page load. (`users.sessionIssuedAt` is kept
+  for the rule floor but is no longer written.)
+- **Why a renewal route, not the gate.** Caddy's `forward_auth` relays the
+  subrequest's status and only the headers named in `copy_headers`
+  (`X-C11n-User`, `X-C11n-Role`); it does **not** relay the auth response's
+  `Set-Cookie` to the browser. A renewal performed inside `/api/c11n/session`
+  would therefore be invisible to the client. The renewal route mints a fresh
+  token with the full TTL and the same cookie flags (HttpOnly, SameSite=Lax,
+  Path=/, and `Secure` unless `C11N_PUBLIC_URL` is explicitly `http://` —
+  unset means Secure). Claim, renew and logout all take the flag from one
+  helper (`sessionCookieSecure()` in `pb_hooks/lib/c11n.js`), so they cannot
+  drift; logout falls back to Secure if the helper cannot load.
+- **Revocation is checked first.** Renewal validates the token before doing
+  anything, and `disabled` accounts are refused. A revoked cookie can never
+  extend itself. The *old* token is not shortened by renewal (PocketBase
+  static tokens cannot be), so a stolen copy stays valid until its own `exp`;
+  revoke, not renewal, is the kill switch. That is the residual named in the
+  amendment.
+- **Revoke.** `POST /api/c11n/members/{id}/revoke` (same-origin JSON, like
+  claim) writes `disabled` and a freshly rotated `tokenKey` in ONE targeted
+  `UPDATE` (never a full-record save, so a concurrent renewal/invite cannot
+  write the pre-revoke values back), verifies both by re-reading, and marks
+  the target's unused invite links used. Claim and renewal refuse a disabled
+  account, so new links are inert until an owner/team member re-invites the
+  address — the invite route clears `disabled` with a targeted update too.
+  An existing owner's role cannot be changed by the invite route (a superuser
+  aside): otherwise owner -> client via re-invite would make the
+  "owners are not revocable" cell reachable in two steps. Who may revoke whom
+  is ADR 0008's matrix; owners are not revocable and nobody revokes themselves.
+  `GET /api/c11n/members` (owner/team) feeds the sidebar's Members panel; it
+  caps at 500 rows and reports `hasMore` but takes no pagination parameters —
+  a deployment with more than 500 accounts sees the first 500 and a flag that
+  there are more, and no way to page to them. Known limit, accepted: one
+  deployment per site (ADR 0005) does not realistically carry 500 stakeholders.
+- **Tests.** `e2e/specs/sessions.spec.ts` covers the browser bounce, the
+  dead link + re-invite, the revoke matrix, renewal past a short token's
+  expiry, and renewal of a revoked session; `permissions-matrix.spec.ts` owns
+  the API cells. Migration `1767000300` adds the two columns and reverts
+  cleanly (`scripts/check-migrations.mjs`).
+
+### Round 3, as built (2026-12-03)
+
+The review of 6.9 found five gaps, all closed here:
+
+- **Revoke closes open realtime streams.** Rotating `tokenKey` ends the next
+  HTTP request, but an SSE connection is authenticated once and never
+  re-checked: a revoked client kept receiving new comments live until it
+  reconnected. The revoke route now walks
+  `$app.subscriptionsBroker().clients()` after the verified UPDATE and
+  `unregister`s every client whose `auth` record is the target; logout does the
+  same for the caller's own clients. The server closes the stream (the client
+  sees the connection end), so the overlay cannot keep painting pins from a
+  revoked session. `scripts/check-revoke-race.mjs` opens a real SSE subscriber,
+  asserts one event before the revoke and none after, and asserts the stream is
+  closed — for both revoke and logout.
+- **`disabled` is enforced everywhere, not just on the session routes.** The
+  invite, members and revoke routes refuse a disabled caller (403) before any
+  role logic — including a self-invite, which would otherwise clear the flag.
+  And migration `1767000400` appends `@request.auth.disabled != true` to every
+  non-null rule of `comments`, `replies` and `projects`, so a deployment that
+  ships migrations but forgets `pb_hooks` still refuses a revoked token.
+- **Renewal starts at `min(24 h, TTL/2)`.** A flat 24 h window meant a
+  one-day TTL renewed only as it expired. `min` keeps the year-long default at
+  one renewal a day and still rolls a short deployment at half its life. (A
+  raised TTL makes old tokens look old and renew at once — harmless, and the
+  comment in `lib/c11n.js` now says so.)
+- **Targeted updates do not bump `users.updated`.** Revoke, logout and the
+  invite's re-enable are raw `UPDATE`s of the lifecycle columns, which bypass
+  PocketBase's autodate handling. `updated` therefore keeps the last full-save
+  value; consumers must not use it as a "last changed" clock for identity
+  state. This is deliberate: a full-record save is the race the targeted
+  UPDATE exists to avoid.
+- **Team may re-invite a client an owner revoked.** That clears `disabled`
+  and effectively undoes the revoke. Accepted (Tom, 2026-12-02): team already
+  manages clients day to day, and an owner-only re-invite would strand a
+  client on a mistyped address. See ADR 0008.

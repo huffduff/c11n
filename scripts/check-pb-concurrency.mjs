@@ -16,12 +16,15 @@
 //     is compiled on that request's own Runtime.
 //
 //  2. RUNTIME. Boots the pinned PocketBase with the repo's real hooks and
-//     migrations on a free port and fires 6 endpoints — including
+//     migrations on a free port and fires 10 endpoints — including
 //     `GET /api/c11n/session` with `Accept: text/html`, the unauthenticated
-//     Caddy forward_auth gate that every page view hits — 5 rounds x 100
-//     concurrent. Asserts no 5xx and that the process is still serving
-//     afterwards. On the unfixed hook the gate burst kills PocketBase within
-//     ~1000-1300 requests ("fatal error: concurrent map writes" in the log).
+//     Caddy forward_auth gate that every page view hits, and the 6.9 routes
+//     that require the shared session helpers (renew anonymous and with a
+//     session that is due, members) — 5 rounds x 100 concurrent. Asserts no
+//     5xx and that the process is still serving afterwards. On the unfixed
+//     hook the gate burst kills PocketBase within ~1000-1300 requests
+//     ("fatal error: concurrent map writes" in the log), and a stored helper
+//     answers 500 on the routes that call it.
 //
 // Also asserts the packaging ships `pb_hooks/lib/`: the Dockerfile COPYs the
 // directory (not `*.pb.js`), docker-compose mounts it, and stack.sh copies it.
@@ -257,7 +260,7 @@ async function stop() {
 }
 
 async function runtime() {
-  console.log(`runtime: 6 endpoints x ${ROUNDS} rounds x ${N} concurrent on 127.0.0.1:${PORT}`)
+  console.log(`runtime: 10 endpoints x ${ROUNDS} rounds x ${N} concurrent on 127.0.0.1:${PORT}`)
   if (!fs.existsSync(PB)) {
     ok(false, `pocketbase binary exists at ${PB} (run scripts/fetch-tools.sh or set POCKETBASE_BIN)`)
     return
@@ -309,15 +312,19 @@ async function runtime() {
 
   let member
   let agent
+  let owner
   try {
     member = await mkUser('client')
     agent = await mkUser('agent')
+    owner = await mkUser('owner')
   } catch (err) {
     ok(false, `fixtures: ${err.message}`)
     return
   }
-  const memberCookie = `c11n_session=${await impersonate(member.id, 3600)}`
+  const memberToken = await impersonate(member.id, 3600)
+  const memberCookie = `c11n_session=${memberToken}`
   const agentCookie = `c11n_session=${await impersonate(agent.id, 3600)}`
+  const ownerToken = await impersonate(owner.id, 3600)
 
   // Correct behaviour before the load: proves the routes are actually mounted,
   // so "no 5xx" cannot pass by 404ing everything.
@@ -329,6 +336,24 @@ async function runtime() {
   ok(meAuthed.status === 200, `authed /me answers 200 (got ${meAuthed.status})`)
   const agentHtml = await req('GET', '/api/c11n/session', { headers: { accept: 'text/html' }, cookie: agentCookie })
   ok(agentHtml.status === 403, `agent HTML gate answers 403 (got ${agentHtml.status})`)
+  const renewAnon = await req('POST', '/api/c11n/auth/renew', { headers: { accept: 'application/json', ...CSRF }, data: {} })
+  ok(renewAnon.status === 401, `anonymous renew answers 401 (got ${renewAnon.status})`)
+  // An impersonated 1-hour token was minted with a 365-day TTL, so its derived
+  // issue time is a year old: this session is "due", and renewal must mint a
+  // cookie rather than answer {renewed:false}.
+  const renewDue = await req('POST', '/api/c11n/auth/renew', { headers: { accept: 'application/json', cookie: memberCookie, ...CSRF }, data: {} })
+  ok(renewDue.status === 200 && JSON.parse(renewDue.text).renewed === true,
+    `renew with a due session answers 200 {renewed:true} (got ${renewDue.status} ${renewDue.text})`)
+  const membersOwner = await req('GET', '/api/c11n/members', { token: ownerToken, headers: { accept: 'application/json' } })
+  ok(membersOwner.status === 200, `owner member list answers 200 (got ${membersOwner.status})`)
+  // 6.8: mounted, authenticated and same-origin checked; an empty body is a
+  // 400, not a write — the load below must not fill the table.
+  const errorEmpty = await req('POST', '/api/c11n/errors', {
+    token: memberToken,
+    headers: { accept: 'application/json', ...CSRF },
+    data: {},
+  })
+  ok(errorEmpty.status === 400, `authed empty error report answers 400 (got ${errorEmpty.status})`)
 
   const endpoints = [
     ['GET /api/c11n/session (anonymous, HTML gate)', () => req('GET', '/api/c11n/session', { headers: { accept: 'text/html' } })],
@@ -337,6 +362,10 @@ async function runtime() {
     ['GET /api/c11n/me (session cookie)', () => req('GET', '/api/c11n/me', { headers: { accept: 'application/json' }, cookie: memberCookie })],
     ['GET /api/c11n/me (anonymous)', () => req('GET', '/api/c11n/me', { headers: { accept: 'application/json' } })],
     ['GET /api/c11n/session (agent cookie, HTML)', () => req('GET', '/api/c11n/session', { headers: { accept: 'text/html' }, cookie: agentCookie })],
+    ['POST /api/c11n/auth/renew (anonymous)', () => req('POST', '/api/c11n/auth/renew', { headers: { accept: 'application/json', ...CSRF }, data: {} })],
+    ['POST /api/c11n/auth/renew (due session)', () => req('POST', '/api/c11n/auth/renew', { headers: { accept: 'application/json', cookie: memberCookie, ...CSRF }, data: {} })],
+    ['GET /api/c11n/members (owner token)', () => req('GET', '/api/c11n/members', { token: ownerToken, headers: { accept: 'application/json' } })],
+    ['POST /api/c11n/errors (empty body)', () => req('POST', '/api/c11n/errors', { token: memberToken, headers: { accept: 'application/json', ...CSRF }, data: {} })],
   ]
 
   for (const [name, call] of endpoints) {

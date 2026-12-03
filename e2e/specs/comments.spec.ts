@@ -39,7 +39,11 @@ async function signedIn(page: Page, email: string, _name = 'Tester'): Promise<vo
 /** Create a comment through the UI: pick the h1, type, Save. */
 async function createViaUi(page: Page, body: string): Promise<void> {
   await page.locator('.c11n-mode-toggle').click()
-  await page.locator('h1').click()
+  // Comment mode's capture layer owns the pointer, so a locator click on the
+  // app would never reach it: click the point on the layer instead.
+  await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+  const box = (await page.locator('h1').first().boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(page.locator('.c11n-composer textarea')).toBeVisible()
   await page.locator('.c11n-composer textarea').fill(body)
   await page.locator('.c11n-composer-save').click()
@@ -149,16 +153,22 @@ test.describe('B3 — pins visible on load', () => {
     await page.waitForTimeout(1_000)
     await expect(page.locator('.c11n-pin')).toHaveCount(0)
 
-    // Late render, as an SPA chunk finishing hydration would do.
+    // Late render, as an SPA chunk finishing hydration would do. Inserted at
+    // the top of the body, then scrolled into view: the demo page is tall
+    // enough (the comment-mode scroll panel) that where the element lands is
+    // geometry, and a pin outside the viewport is legitimately hidden. The
+    // test is about the tracker re-resolving + re-measuring after the late
+    // insertion, not about the page being short.
     await page.evaluate(() => {
       const el = document.createElement('div')
       el.id = 'late-target'
       el.textContent = 'late target'
       el.style.cssText = 'display:block;width:200px;height:40px;margin:40px 0'
-      document.body.appendChild(el)
+      document.body.insertBefore(el, document.body.firstChild)
+      el.scrollIntoView({ block: 'center' })
     })
 
-    // No scrolling, no resizing: the injection is the only event.
+    // The injection and the scroll it caused are the only events; no resize.
     const pin = page.locator('.c11n-pin')
     await expect(pin).toHaveCount(1, { timeout: 2_000 })
     await expect(pin).toBeVisible({ timeout: 2_000 })

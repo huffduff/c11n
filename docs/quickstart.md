@@ -45,9 +45,12 @@ C11N_OWNER_EMAIL=you@example.com
 C11N_PUBLIC_URL=http://localhost:8080
 ```
 
-Leave `C11N_COOKIE_SECURE=true` unless the review host is plain http on a
-host that is not `localhost`/`127.0.0.1` — browsers refuse to store a Secure
-cookie there, and every sign-in would silently fail.
+The session cookie's `Secure` flag is Secure by default: only an explicit
+`http://` `C11N_PUBLIC_URL` turns it off (unset, empty and https all keep it).
+The local stack is http, so its cookie is not Secure — Chromium would accept
+either on `localhost`, WebKit (hence the WebKit e2e project) only accepts the
+matching one. That is why the stack sets this http URL explicitly rather than
+leaving it empty.
 
 ---
 
@@ -114,9 +117,11 @@ account at any time.
 4. Open the **Sidebar** to see every comment grouped by route, reply in a
    thread, and resolve it.
 
-When a session expires (14 days by default, `C11N_SESSION_TTL_DAYS`), any page
-load shows the c11n sign-in page with "Your session has expired…". Ask the
-project contact for a new link.
+Sessions last about a year and renew while the user is active
+(`C11N_SESSION_TTL_DAYS`, default 365). A session only ends when the user logs
+out, when an owner or team member revokes them in the sidebar's **Members**
+panel (all their sessions end at once), or when the cookie itself is deleted.
+A revoked user needs a fresh invite to come back.
 
 ---
 

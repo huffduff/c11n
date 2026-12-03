@@ -142,8 +142,6 @@ spec:
               value: {{ .Values.invite.ttlHours | quote }}
             - name: C11N_INVITE_RATE_PER_HOUR
               value: {{ .Values.invite.ratePerHour | quote }}
-            - name: C11N_COOKIE_SECURE
-              value: {{ .Values.cookie.secure | quote }}
             # ---- scheduled backups (5.4) ----
             # Read once, on the first request, by pb_hooks/settings.pb.js.
             # Empty cron = the hook leaves PocketBase's settings alone.

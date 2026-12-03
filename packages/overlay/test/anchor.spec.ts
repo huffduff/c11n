@@ -42,6 +42,18 @@ describe('createAnchor', () => {
     const el = document.getElementById('inside')!
     expect(() => createAnchor(el)).toThrow(/c11n-root/)
   })
+
+  it('captures reviewer context (6.4): viewport, DPR and UA', () => {
+    document.body.innerHTML = '<p id="ctx">context</p>'
+    const anchor = createAnchor(document.getElementById('ctx')!)
+    expect(anchor.meta.viewport).toEqual({
+      width: expect.any(Number),
+      height: expect.any(Number),
+    })
+    expect(anchor.meta.viewport!.width).toBeGreaterThan(0)
+    expect(anchor.meta.devicePixelRatio).toBe(window.devicePixelRatio || 1)
+    expect(anchor.meta.userAgent).toBe(navigator.userAgent)
+  })
 })
 
 describe('resolveAnchor', () => {

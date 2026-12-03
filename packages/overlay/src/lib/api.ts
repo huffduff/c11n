@@ -1,8 +1,18 @@
 import PocketBase, { BaseAuthStore } from 'pocketbase'
 import { goToSignIn } from './signin'
-import type { CommentRec, InviteResult, Me, NewComment, RealtimeHandlers, ReplyRec, Role } from './types'
+import { reportOverlayError } from './errors'
+import type {
+  CommentRec,
+  InviteResult,
+  Me,
+  Member,
+  NewComment,
+  RealtimeHandlers,
+  ReplyRec,
+  Role,
+} from './types'
 
-export type { CommentRec, InviteResult, Me, NewComment, RealtimeHandlers, ReplyRec, Role }
+export type { CommentRec, InviteResult, Me, Member, NewComment, RealtimeHandlers, ReplyRec, Role }
 
 /**
  * Swappable data-access layer for the overlay. The UI only ever talks to
@@ -21,17 +31,33 @@ export interface C11nBackend {
   /** Owner/team: mint a copy-link invite for `email` at `role`. */
   invite(email: string, role: Role): Promise<InviteResult>
   /**
+   * Roll an ageing session onto a fresh full lifetime (6.9). `me()` calls it
+   * when the server says the session is old; it never throws into the UI (a
+   * failed renewal is just "try again on the next page load").
+   */
+  renew(): Promise<void>
+  /** Owner/team: every member of the project, revoked ones included. */
+  listMembers(): Promise<Member[]>
+  /** Owner/team: end every session of one member and disable the account. */
+  revokeMember(id: string): Promise<void>
+  /**
    * Comments sorted by `created` asc. With `path`: the hot per-page query.
    * Without `path`: every comment in the project (sidebar listing) — any
    * replacement backend must honor both shapes.
    */
   listComments(project: string, path?: string): Promise<CommentRec[]>
   createComment(input: NewComment): Promise<CommentRec>
+  /** Author only (ADR 0008): rewrite the body. Everything else is immutable. */
+  editComment(id: string, body: string): Promise<CommentRec>
   setResolved(id: string, resolved: boolean): Promise<void>
   /** Owner (any comment) or author (own). The rules answer the same question. */
   deleteComment(id: string): Promise<void>
   listReplies(commentId: string): Promise<ReplyRec[]>
   createReply(commentId: string, body: string): Promise<ReplyRec>
+  /** Author only: rewrite a reply's body. */
+  editReply(id: string, body: string): Promise<ReplyRec>
+  /** Author only: delete a reply; the thread (and its other replies) stay. */
+  deleteReply(id: string): Promise<void>
   subscribe(project: string, handlers: RealtimeHandlers): () => void
 }
 
@@ -44,6 +70,11 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
   // removes. The SDK never authenticates here at all — Caddy turns the
   // httpOnly c11n_session cookie into Authorization for /__c11n/pb/*.
   const pb = new PocketBase(baseUrl, new BaseAuthStore())
+
+  // The public identity routes live one level above the PocketBase mount
+  // (`/__c11n/pb` -> `/__c11n`), so logout and renewal derive their base from
+  // the same `baseUrl` as the other auth calls instead of hardcoding it.
+  const identityBase = baseUrl.replace(/\/pb\/?$/, '')
 
   // Last successful `me()`. Writes need the author id, and the SDK has no
   // record to read it from — every request is authenticated by the proxy, not
@@ -104,9 +135,60 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       return await run()
     } catch (err) {
       const e = err as { status?: number; response?: { status?: number } } | null
-      noteUnauthorized(e?.status ?? e?.response?.status ?? 0)
+      const status = e?.status ?? e?.response?.status ?? 0
+      noteUnauthorized(status)
+      // 6.8: overlay failures an operator can act on are server faults and
+      // dead links, not a user's invalid input. 4xx stays out of the beacon.
+      if (status === 0 || status >= 500) reportOverlayError(err, 'api.request')
       throw err
     }
+  }
+
+  /**
+   * 6.9 sliding sessions. `me()` calls this when the server marks the session
+   * stale; a failure is deliberately swallowed — the old token is still valid
+   * until its own expiry, so the worst case is renewing on the next page load.
+   */
+  async function renewSession(): Promise<void> {
+    try {
+      // The public identity route (like logout): outside the gate, so a dead
+      // session gets a JSON 401 here instead of a 302 to the sign-in page.
+      const res = await fetch(`${identityBase}/auth/renew`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'same-origin',
+        body: '{}',
+      })
+      // A 401/403 here means the session died between /me and this call (a
+      // revoke, or a logout in another tab): hand the user to the sign-in page
+      // rather than let the UI keep claiming they are signed in.
+      if (res.status === 401 || res.status === 403) noteUnauthorized(res.status)
+    } catch (err) {
+      console.warn('c11n: session renewal failed, will retry on the next load', err)
+    }
+  }
+
+  /** One JSON POST to a c11n hook route, with the error shape the UI expects. */
+  async function identityPost(path: string, body: unknown): Promise<void> {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(body ?? {}),
+    })
+    if (res.ok) return
+    let message = ''
+    try {
+      const parsed = (await res.json()) as { message?: string }
+      message = parsed.message ?? ''
+    } catch {
+      // not JSON: an error page
+    }
+    noteUnauthorized(res.status)
+    const err = new Error(message || `Request failed (${res.status})`) as Error & { status?: number }
+    err.status = res.status
+    if (res.status >= 500) reportOverlayError(err, 'api.identity')
+    throw err
   }
 
   /** Display name from an expanded author relation, if present. */
@@ -144,6 +226,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       resolved: !!r.resolved,
       created: r.created,
       updated: r.updated,
+      editedAt: r.editedAt || undefined,
     }
   }
 
@@ -155,6 +238,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       author: r.author,
       authorName: expandedAuthorName(r),
       created: r.created,
+      editedAt: r.editedAt || undefined,
     }
   }
 
@@ -179,6 +263,11 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       if (!res.ok) throw new Error(`c11n: me failed (${res.status})`)
       const body = (await res.json()) as AnyRecord
       current = mapMe(body)
+      // 6.9: the server decides whether this session is old enough to renew
+      // (from the presented token's own exp). Doing it here means it happens
+      // once per page load, before the overlay starts writing, and never for a
+      // session the server has already rejected.
+      if (body.renew === true) await renewSession()
       return current
     },
 
@@ -186,7 +275,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       current = null
       pb.authStore.clear()
       try {
-        await fetch('/__c11n/auth/logout', { method: 'POST', credentials: 'same-origin' })
+        await fetch(`${identityBase}/auth/logout`, { method: 'POST', credentials: 'same-origin' })
       } finally {
         // Leave even if clearing failed: staying on a page the gate will
         // reject on the next request is worse than one extra sign-in.
@@ -220,6 +309,45 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       }
       if (!body.link) throw new Error('Invite returned no link')
       return { link: body.link, expiresAt: body.expiresAt ?? '' }
+    },
+
+    renew() {
+      return renewSession()
+    },
+
+    async listMembers() {
+      const res = await fetch(`${baseUrl}/api/c11n/members`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+      if (res.status === 401) {
+        noteUnauthorized(401)
+        current = null
+        throw Object.assign(new Error('Your session has ended'), { status: 401 })
+      }
+      if (!res.ok) {
+        let message = ''
+        try {
+          message = ((await res.json()) as { message?: string }).message ?? ''
+        } catch {
+          // error page
+        }
+        throw Object.assign(new Error(message || `Could not load members (${res.status})`), {
+          status: res.status,
+        })
+      }
+      const body = (await res.json()) as { items?: AnyRecord[] }
+      return (body.items ?? []).map((r) => ({
+        id: r.id,
+        email: r.email ?? '',
+        name: r.name || r.email || '',
+        role: (r.role as Role) ?? 'client',
+        disabled: !!r.disabled,
+      }))
+    },
+
+    revokeMember(id: string) {
+      return identityPost(`/api/c11n/members/${encodeURIComponent(id)}/revoke`, {})
     },
 
     async listComments(project, path) {
@@ -266,6 +394,15 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       await guard(() => pb.collection('comments').update(id, { resolved }))
     },
 
+    async editComment(id, body) {
+      // Expand the author for the same reason as createComment: the response
+      // is upserted over records that already carry a display name.
+      const rec = await guard(() =>
+        pb.collection('comments').update(id, { body }, { expand: 'author' }),
+      )
+      return mapComment(rec)
+    },
+
     async deleteComment(id) {
       // The replies cascade server-side (the `replies.comment` relation is
       // cascadeDelete), so there is no second call to make here.
@@ -303,6 +440,17 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
         ),
       )
       return mapReply(rec)
+    },
+
+    async editReply(id, body) {
+      const rec = await guard(() =>
+        pb.collection('replies').update(id, { body }, { expand: 'author' }),
+      )
+      return mapReply(rec)
+    },
+
+    async deleteReply(id) {
+      await guard(() => pb.collection('replies').delete(id))
     },
 
     subscribe(project, handlers) {

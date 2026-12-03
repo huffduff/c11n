@@ -35,6 +35,11 @@ import {
  *   Delete any comment           owner only
  *   Invite client                owner team  (client/agent denied)
  *   Invite team/owner            owner only
+ *   Revoke a client              owner team  (client/agent denied)
+ *   Revoke a team member/agent   owner only
+ *   Revoke an owner              nobody (not even another owner; a re-auth or
+ *                                a superuser is the break-glass path)
+ *   Revoke yourself              nobody (Logout is the self-service answer)
  *
  * Naming is `<role> · <action> · allowed|denied` so a failure names the cell.
  */
@@ -56,6 +61,11 @@ async function api(
     headers: {
       ...(token ? { authorization: token } : {}),
       ...(data ? { 'content-type': 'application/json' } : {}),
+      // The identity hook routes (invite/revoke) check the same-origin
+      // headers; sending them here costs nothing for collection calls and lets
+      // the matrix drive those routes too.
+      origin: readCreds().baseUrl,
+      'sec-fetch-site': 'same-origin',
     },
     ...(data ? { data } : {}),
   })
@@ -220,7 +230,187 @@ test.describe('own content', () => {
       const res = await api(request, 'DELETE', replyPath(reply.id), actor.token)
       expect(res.status(), await res.text()).toBe(204)
     })
+
+    test(`${role} · edit own reply · allowed`, async ({ request }) => {
+      const actor = await createUserWithRole(role)
+      const mine = await seedComment({ author: actor.id, body: 'thread' })
+      const reply = await seedReply(mine.id, actor.id, 'before')
+      const res = await api(request, 'PATCH', replyPath(reply.id), actor.token, { body: 'after' })
+      expect(res.status(), await res.text()).toBe(200)
+      const stored = (await res.json()) as PbReply
+      expect(stored.body).toBe('after')
+      // 6.6: the edit is stamped so the UI can show "(edited)".
+      expect(stored.editedAt, 'an edit stamps editedAt').toBeTruthy()
+    })
   }
+})
+
+// ---------------------------------------------------------------------------
+// Edit is the author's alone: nobody else — not even the owner — rewrites it
+// ---------------------------------------------------------------------------
+
+test.describe('edit others content', () => {
+  for (const role of ['owner', 'team', 'client', 'agent'] as Role[]) {
+    test(`${role} · edit others' comment · denied`, async ({ request }) => {
+      const author = await victim()
+      const thread = await seedComment({ author: author.id, body: 'not yours to rewrite' })
+      const actor = await createUserWithRole(role)
+      const res = await api(request, 'PATCH', commentPath(thread.id), actor.token, { body: 'hijacked' })
+      expectDenied(res.status(), await res.text())
+      const stored = await api(request, 'GET', commentPath(thread.id), await superuserTokenFor())
+      expect(((await stored.json()) as PbComment).body).toBe('not yours to rewrite')
+    })
+
+    test(`${role} · edit others' reply · denied`, async ({ request }) => {
+      const author = await victim()
+      const thread = await seedComment({ author: author.id, body: 'thread' })
+      const reply = await seedReply(thread.id, author.id, 'original reply')
+      const actor = await createUserWithRole(role)
+      const res = await api(request, 'PATCH', replyPath(reply.id), actor.token, { body: 'hijacked' })
+      expectDenied(res.status(), await res.text())
+      const stored = await api(request, 'GET', replyPath(reply.id), await superuserTokenFor())
+      expect(((await stored.json()) as PbReply).body).toBe('original reply')
+    })
+  }
+
+  test('an edit that also rewrites an immutable field is rejected whole', async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const mine = await seedComment({ author: actor.id, body: 'before' })
+    const su = await superuserTokenFor()
+    const projectRes = await api(request, 'POST', '/api/collections/projects/records', su, {
+      name: 'elsewhere',
+      slug: `elsewhere-${Date.now()}`,
+    })
+    expect(projectRes.status(), await projectRes.text()).toBe(200)
+    const otherProject = (await projectRes.json()) as { id: string }
+
+    for (const [field, value] of [
+      ['author', (await victim()).id],
+      ['project', otherProject.id],
+      ['seq', 99],
+      ['path', '/somewhere-else'],
+      ['selector', '#other'],
+      ['anchorMeta', { tag: 'div', text: 'x', rect: { x: 0, y: 0, width: 1, height: 1 } }],
+    ] as const) {
+      const res = await api(request, 'PATCH', commentPath(mine.id), actor.token, {
+        body: 'edited body',
+        [field]: value,
+      })
+      expect([400, 404], await res.text()).toContain(res.status())
+      const stored = await api(request, 'GET', commentPath(mine.id), su)
+      expect(((await stored.json()) as PbComment).body).toBe('before')
+    }
+  })
+
+  test('resolve/reopen does not stamp editedAt; an edit does', async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const mine = await seedComment({ author: actor.id, body: 'no badge yet' })
+    const resolved = await api(request, 'PATCH', commentPath(mine.id), actor.token, { resolved: true })
+    expect(resolved.status(), await resolved.text()).toBe(200)
+    expect(((await resolved.json()) as PbComment).editedAt, 'resolve is not an edit').toBeFalsy()
+
+    const edited = await api(request, 'PATCH', commentPath(mine.id), actor.token, { body: 'now edited' })
+    expect(edited.status(), await edited.text()).toBe(200)
+    expect(((await edited.json()) as PbComment).editedAt).toBeTruthy()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// editedAt is server-owned: a client value is never stored
+// ---------------------------------------------------------------------------
+//
+// Two layers, documented in docs/architecture.md:
+//   - the create hook forces it empty, and the update hook stamps it only on a
+//     real body change (a client-sent value is silently ignored, 200);
+//   - the rule's non-author branch refuses the field outright (404), so an
+//     owner cannot tack it onto a resolve even without the hooks.
+
+const FORGED = '2000-01-01T00:00:00.000Z'
+
+test.describe('editedAt is server-owned', () => {
+  test('cannot be forged at create (comment or reply)', async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const project = await seedComment({ author: await victim().then((u) => u.id), body: 'a thread' }).then(
+      (c) => c.project,
+    )
+
+    const created = await api(request, 'POST', '/api/collections/comments/records', actor.token, {
+      project,
+      path: '/',
+      selector: 'h1',
+      body: 'born edited?',
+      author: actor.id,
+      editedAt: FORGED,
+    })
+    expect(created.status(), await created.text()).toBe(200)
+    expect(((await created.json()) as PbComment).editedAt, 'a create cannot claim to be edited').toBeFalsy()
+
+    const thread = await seedComment({ author: actor.id, body: 'reply parent' })
+    const reply = await api(request, 'POST', '/api/collections/replies/records', actor.token, {
+      comment: thread.id,
+      body: 'born edited reply?',
+      author: actor.id,
+      editedAt: FORGED,
+    })
+    expect(reply.status(), await reply.text()).toBe(200)
+    expect(((await reply.json()) as PbReply).editedAt, 'a reply create cannot claim to be edited').toBeFalsy()
+  })
+
+  test("an author cannot forge or clear it on their own comment or reply", async ({ request }) => {
+    const actor = await createUserWithRole('client')
+    const mine = await seedComment({ author: actor.id, body: 'original' })
+    const su = await superuserTokenFor()
+
+    // Forge with no body change: accepted as a request, value ignored.
+    const forgedOnly = await api(request, 'PATCH', commentPath(mine.id), actor.token, { editedAt: FORGED })
+    expect(forgedOnly.status(), await forgedOnly.text()).toBe(200)
+    expect(((await forgedOnly.json()) as PbComment).editedAt, 'a forged editedAt is ignored').toBeFalsy()
+
+    // A real edit stamps the server's clock, not the client's.
+    const edited = await api(request, 'PATCH', commentPath(mine.id), actor.token, { body: 'rewritten', editedAt: FORGED })
+    expect(edited.status(), await edited.text()).toBe(200)
+    const stamped = ((await edited.json()) as PbComment).editedAt
+    expect(stamped, "an edit stamps editedAt").toBeTruthy()
+    expect(stamped).not.toContain('2000-01-01')
+
+    // Clearing it is ignored too: the badge survives.
+    const cleared = await api(request, 'PATCH', commentPath(mine.id), actor.token, { editedAt: '' })
+    expect(cleared.status(), await cleared.text()).toBe(200)
+    expect(((await cleared.json()) as PbComment).editedAt, 'editedAt cannot be cleared').toBe(stamped)
+
+    const reply = await seedReply(mine.id, actor.id, 'reply original')
+    const replyForge = await api(request, 'PATCH', replyPath(reply.id), actor.token, {
+      body: 'reply rewritten',
+      editedAt: FORGED,
+    })
+    expect(replyForge.status(), await replyForge.text()).toBe(200)
+    const replyStamped = ((await replyForge.json()) as PbReply).editedAt
+    expect(replyStamped, 'a reply edit stamps editedAt').toBeTruthy()
+    expect(replyStamped).not.toContain('2000-01-01')
+    const replyClear = await api(request, 'PATCH', replyPath(reply.id), actor.token, { editedAt: '' })
+    expect(replyClear.status(), await replyClear.text()).toBe(200)
+    expect(((await replyClear.json()) as PbReply).editedAt, 'a reply editedAt cannot be cleared').toBe(replyStamped)
+
+    const stored = await api(request, 'GET', commentPath(mine.id), su)
+    expect(((await stored.json()) as PbComment).editedAt).toBe(stamped)
+  })
+
+  test("an owner cannot forge it on someone else's comment", async ({ request }) => {
+    const author = await victim()
+    const thread = await seedComment({ author: author.id, body: 'not yours to date' })
+    const owner = await createUserWithRole('owner')
+
+    const res = await api(request, 'PATCH', commentPath(thread.id), owner.token, {
+      resolved: true,
+      editedAt: FORGED,
+    })
+    expectDenied(res.status(), await res.text())
+
+    const stored = await api(request, 'GET', commentPath(thread.id), await superuserTokenFor())
+    const row = (await stored.json()) as PbComment
+    expect(row.editedAt, 'the owner forge did not stick').toBeFalsy()
+    expect(row.resolved, 'the whole PATCH was rejected, resolve included').toBeFalsy()
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -388,5 +578,78 @@ test.describe('invite', () => {
   test('agent · invite client · denied', async ({ request }) => {
     const res = await invite(request, 'agent', 'client', 'client')
     expect(res.status, res.text).toBe(403)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Revoke (6.9): the invite rows read as management rows
+// ---------------------------------------------------------------------------
+
+test.describe('revoke', () => {
+  const revokePath = (id: string) => `/api/c11n/members/${id}/revoke`
+
+  async function actorAndTarget(
+    actorRole: Role,
+    targetRole: Role,
+  ): Promise<{ actorRole: Role; actor: { id: string; token: string }; target: { id: string } }> {
+    return {
+      actorRole,
+      actor: await createUserWithRole(actorRole),
+      target: await createUser(undefined, `revoke-${targetRole}`, targetRole),
+    }
+  }
+
+  test('owner · revoke client · allowed', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('owner', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(200)
+  })
+
+  test('owner · revoke team · allowed', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('owner', 'team')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(200)
+  })
+
+  test('team · revoke client · allowed', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('team', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(200)
+  })
+
+  test('team · revoke team · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('team', 'team')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('owner · revoke owner · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('owner', 'owner')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('owner · revoke self · denied', async ({ request }) => {
+    const actor = await createUserWithRole('owner')
+    const res = await api(request, 'POST', revokePath(actor.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('client · revoke client · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('client', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('agent · revoke client · denied', async ({ request }) => {
+    const { actor, target } = await actorAndTarget('agent', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), actor.token, {})
+    expect(res.status(), await res.text()).toBe(403)
+  })
+
+  test('anonymous · revoke client · denied', async ({ request }) => {
+    const target = await createUser(undefined, 'revoke-anon', 'client')
+    const res = await api(request, 'POST', revokePath(target.id), null, {})
+    expect(res.status(), await res.text()).toBe(401)
   })
 })

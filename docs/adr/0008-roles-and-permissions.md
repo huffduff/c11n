@@ -26,6 +26,10 @@ There is one `role` field on `users`, with these values:
 | Delete any comment | ✓ | – | – | – |
 | Invite `client` users | ✓ | ✓ | – | – |
 | Invite `team` / `owner` users | ✓ | – | – | – |
+| Revoke a `client` (and re-invite) | ✓ | ✓ | – | – |
+| Revoke a `team` member or an `agent` | ✓ | – | – | – |
+| Revoke an `owner` | – | – | – | – |
+| Revoke yourself | – | – | – | – |
 
 ### Agent role
 
@@ -80,4 +84,22 @@ There is one `role` field on `users`, with these values:
   path is Phase 7 too; the role's behaviour on the existing actions is enforced
   already.
 - The invite rows stay in `pb_hooks/identity.pb.js` (team → client, owner →
-  any); the matrix spec covers them alongside the rule-level cells.
+  any); the matrix spec covers them alongside the rule-level cells. An existing
+  owner's role is immutable through the invite route (403 unless superuser):
+  otherwise an owner could be demoted to client and then revoked, which would
+  put a hole in the "no owner is revocable" row above. An existing team
+  member's role may only be changed by an owner.
+- The revoke rows (6.9) are the same table read as management: owner manages
+  team/client/agent, team manages clients, no owner is revocable (not even by
+  another owner — a superuser is the break-glass path) and nobody revokes
+  themselves (Logout is the self-service answer). Enforced in
+  `POST /api/c11n/members/{id}/revoke`; the overlay's Members panel hides the
+  same cells.
+- A team member MAY re-invite a client an owner revoked, which clears
+  `disabled` and effectively undoes the revoke — accepted (Tom, 2026-12-02).
+  The alternative, an owner-only re-invite, would leave a client stranded on a
+  mistyped address until an owner is available, and team already manages
+  clients day to day. The audit trail keeps both rows (the revoke's `disabled`
+  write, the re-invite's `invites` row naming the team inviter), so the
+  sequence stays visible. This is a deliberate decision, not an oversight:
+  do not "fix" it with a role check in the invite route.

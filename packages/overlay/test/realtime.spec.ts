@@ -41,12 +41,18 @@ function replyRec(overrides: Partial<ReplyRec> = {}): ReplyRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    renew: vi.fn().mockResolvedValue(undefined),
+    listMembers: vi.fn().mockResolvedValue([]),
+    revokeMember: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn(),
     me: vi.fn().mockReturnValue(null),
     listComments: vi.fn().mockResolvedValue([]),
     createComment: vi.fn(),
     setResolved: vi.fn().mockResolvedValue(undefined),
     deleteComment: vi.fn().mockResolvedValue(undefined),
+    editComment: vi.fn(),
+    editReply: vi.fn(),
+    deleteReply: vi.fn().mockResolvedValue(undefined),
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),

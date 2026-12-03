@@ -9,9 +9,14 @@
 //
 // What it proves:
 //   1. with C11N_SESSION_TTL_DAYS=abc and C11N_LINK_TTL_HOURS=9999 the server
-//      falls back to 14 days / 72 hours (cookie Max-Age 1209600, JWT exp ~14d,
-//      invite expiresAt ~72h) and prints a stdout warning for each bad knob;
-//   2. with valid values (7 days / 5 hours) those values are honoured.
+//      falls back to 365 days / 72 hours (cookie Max-Age 31536000, JWT exp
+//      ~365d, invite expiresAt ~72h) and prints a stdout warning for each bad
+//      knob;
+//   2. with valid values (7 days / 5 hours) those values are honoured;
+//   3. the session cookie's `Secure` flag is Secure by DEFAULT and only an
+//      explicit `http://` public URL turns it off: unset and https leave it
+//      Secure; plain http does not (a forced flag is what broke WebKit sign-in
+//      on the plain-http e2e stack, which sets that http URL explicitly).
 //
 // Usage: node scripts/check-env-validation.mjs [--keep] [--port 28196]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -119,19 +124,30 @@ async function stop() {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000)
 
+/**
+ * Environment for a scratch server. `null` means UNSET (removed from the
+ * inherited env), so a case can prove the "C11N_PUBLIC_URL missing" default
+ * even when the developer's shell exports one.
+ */
+function serverEnv(extra) {
+  const merged = { ...process.env }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === null) delete merged[key]
+    else merged[key] = value
+  }
+  return merged
+}
+
 /** Boot once with `env`, mint+claim an invite, return what the server decided. */
-async function bootAndMeasure(label, env, dirs) {
+async function bootAndMeasure(label, env, dirs, origin) {
   console.log(`\n${label}: ${JSON.stringify(env)}`)
-  await run(resolvePocketbase(), ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs], {
-    ...process.env,
-    ...env,
-  })
+  await run(resolvePocketbase(), ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs], serverEnv(env))
 
   const logPath = path.join(SCRATCH, 'pb.log')
   fs.writeFileSync(logPath, '')
   server = spawn(resolvePocketbase(), ['serve', `--http=127.0.0.1:${PORT}`, ...dirs], {
     stdio: ['ignore', fs.openSync(logPath, 'a'), fs.openSync(logPath, 'a')],
-    env: { ...process.env, ...env },
+    env: serverEnv(env),
   })
   await waitHealthy(30_000)
 
@@ -149,12 +165,13 @@ async function bootAndMeasure(label, env, dirs) {
   if (!token) throw new Error(`invite link has no fragment token: ${link}`)
 
   const claimed = await api('POST', '/api/c11n/auth/claim', {
-    headers: { origin: `http://127.0.0.1:${PORT}`, 'sec-fetch-site': 'same-origin' },
+    headers: { origin, 'sec-fetch-site': 'same-origin' },
     data: { t: token },
   })
   if (claimed.status !== 200) throw new Error(`claim -> ${claimed.status} ${claimed.text}`)
 
   const setCookie = claimed.headers['set-cookie'] ?? ''
+  const secure = /;\s*secure\b/i.test(setCookie)
   const maxAge = /max-age=(\d+)/i.exec(setCookie)
   const payload = JSON.parse(Buffer.from(setCookie.split('c11n_session=')[1].split('.')[1], 'base64url').toString())
   const inviteMs = new Date(invited.json.expiresAt).getTime() - Date.now()
@@ -163,6 +180,7 @@ async function bootAndMeasure(label, env, dirs) {
   const stdout = fs.readFileSync(logPath, 'utf8')
   return {
     maxAge: maxAge ? Number(maxAge[1]) : null,
+    secure,
     jwtTtlSeconds: payload.exp - nowSeconds(),
     inviteHours: inviteMs / 3600_000,
     stdout,
@@ -184,16 +202,18 @@ async function main() {
     '--hooksDir', path.join(SCRATCH, 'pb_hooks'),
   ]
 
-  // 1. garbage in: the defaults, and a warning on stdout for each knob.
+  // 1. garbage in: the defaults, and a warning on stdout for each knob. The
+  //    public URL is https, so the cookie must be Secure.
   const garbage = await bootAndMeasure(
-    'garbage env',
-    { C11N_SESSION_TTL_DAYS: 'abc', C11N_LINK_TTL_HOURS: '9999' },
+    'garbage env (https public URL)',
+    { C11N_SESSION_TTL_DAYS: 'abc', C11N_LINK_TTL_HOURS: '9999', C11N_PUBLIC_URL: 'https://review.example' },
     dirs,
+    'https://review.example',
   )
-  check(garbage.maxAge === 1209600, `cookie Max-Age falls back to 14 days (got ${garbage.maxAge})`)
+  check(garbage.maxAge === 31536000, `cookie Max-Age falls back to 365 days (got ${garbage.maxAge})`)
   check(
-    Math.abs(garbage.jwtTtlSeconds - 14 * 86400) < 120,
-    `token exp is ~14 days (got ${garbage.jwtTtlSeconds}s)`,
+    Math.abs(garbage.jwtTtlSeconds - 365 * 86400) < 120,
+    `token exp is ~365 days (got ${garbage.jwtTtlSeconds}s)`,
   )
   check(
     Math.abs(garbage.inviteHours - 72) < 0.5,
@@ -201,19 +221,38 @@ async function main() {
   )
   check(garbage.stdout.includes('ignoring C11N_SESSION_TTL_DAYS=abc'), 'warns about the bad session TTL on stdout')
   check(garbage.stdout.includes('ignoring C11N_LINK_TTL_HOURS=9999'), 'warns about the bad link TTL on stdout')
+  check(garbage.secure, 'an https public URL sets the cookie Secure')
 
-  // 2. valid values in: honoured exactly.
+  // 2. valid values in: honoured exactly, and an http public URL is NOT Secure
+  //    (forcing it there is what WebKit refused, silently breaking sign-in).
   fs.rmSync(path.join(SCRATCH, 'pb_data'), { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
+  const httpOrigin = `http://127.0.0.1:${PORT}`
   const valid = await bootAndMeasure(
-    'valid env',
-    { C11N_SESSION_TTL_DAYS: '7', C11N_LINK_TTL_HOURS: '5' },
+    'valid env (http public URL)',
+    { C11N_SESSION_TTL_DAYS: '7', C11N_LINK_TTL_HOURS: '5', C11N_PUBLIC_URL: httpOrigin },
     dirs,
+    httpOrigin,
   )
   check(valid.maxAge === 7 * 86400, `cookie Max-Age is 7 days (got ${valid.maxAge})`)
   check(Math.abs(valid.jwtTtlSeconds - 7 * 86400) < 120, `token exp is ~7 days (got ${valid.jwtTtlSeconds}s)`)
   check(Math.abs(valid.inviteHours - 5) < 0.5, `invite TTL is 5h (got ${valid.inviteHours}h)`)
   check(!valid.stdout.includes('ignoring C11N_SESSION_TTL_DAYS'), 'no warning for a valid session TTL')
+  check(!valid.secure, 'a plain-http public URL does not set the cookie Secure')
+
+  // 3. no public URL at all: Secure is the safe default, not an opt-in. A
+  //    deployment that forgets C11N_PUBLIC_URL must not hand out a year-long
+  //    bearer over whatever transport it happens to be on.
+  fs.rmSync(path.join(SCRATCH, 'pb_data'), { recursive: true, force: true })
+  fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
+  const unset = await bootAndMeasure(
+    'unset public URL (default Secure)',
+    { C11N_SESSION_TTL_DAYS: '7', C11N_LINK_TTL_HOURS: '5', C11N_PUBLIC_URL: null },
+    dirs,
+    httpOrigin,
+  )
+  check(unset.secure, 'an unset public URL still sets the cookie Secure')
+  check(unset.stdout.includes('C11N_PUBLIC_URL') === false, 'an unset public URL emits no warning')
 }
 
 try {

@@ -38,12 +38,18 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    renew: vi.fn().mockResolvedValue(undefined),
+    listMembers: vi.fn().mockResolvedValue([]),
+    revokeMember: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn(),
     me: vi.fn().mockReturnValue(null),
     listComments: vi.fn().mockResolvedValue([]),
     createComment: vi.fn(),
     setResolved: vi.fn().mockResolvedValue(undefined),
     deleteComment: vi.fn().mockResolvedValue(undefined),
+    editComment: vi.fn(),
+    editReply: vi.fn(),
+    deleteReply: vi.fn().mockResolvedValue(undefined),
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
@@ -165,7 +171,10 @@ describe('overlay role gating', () => {
     const { wrapper, backend, store } = await mountPopover(rec({ author: 'someone-else' }), 'owner')
     const del = wrapper.find('.c11n-popover-delete')
     expect(del.exists()).toBe(true)
+    // Two-step: the first click arms, the second confirms (6.6).
     await del.trigger('click')
+    expect(backend.deleteComment).not.toHaveBeenCalled()
+    await wrapper.find('.c11n-popover-delete-confirm').trigger('click')
     expect(backend.deleteComment).toHaveBeenCalledWith('c1')
     expect(store.items).toHaveLength(0)
     expect(store.activeCommentId).toBeNull()
@@ -177,6 +186,84 @@ describe('overlay role gating', () => {
 
     const other = await mountPopover(rec({ id: 'c2', author: 'someone-else' }), 'client')
     expect(other.wrapper.find('.c11n-popover-delete').exists()).toBe(false)
+  })
+
+  it('Edit is the author alone — the owner can delete another’s but not edit it', async () => {
+    const mine = await mountPopover(rec({ author: 'me' }), 'client')
+    expect(mine.wrapper.find('.c11n-popover-edit').exists()).toBe(true)
+
+    const owners = await mountPopover(rec({ id: 'c2', author: 'someone-else' }), 'owner')
+    expect(owners.wrapper.find('.c11n-popover-edit').exists()).toBe(false)
+    expect(owners.wrapper.find('.c11n-popover-delete').exists()).toBe(true)
+
+    const others = await mountPopover(rec({ id: 'c3', author: 'someone-else' }), 'client')
+    expect(others.wrapper.find('.c11n-popover-edit').exists()).toBe(false)
+  })
+
+  it('editing own comment saves the body and the backend decides the badge', async () => {
+    const { wrapper, backend, store } = await mountPopover(rec({ author: 'me' }), 'client')
+    backend.editComment = vi.fn().mockResolvedValue({
+      ...rec({ author: 'me' }),
+      body: 'Cheaper than I thought',
+      editedAt: '2026-12-02 10:00:00.000Z',
+    })
+
+    await wrapper.find('.c11n-popover-edit').trigger('click')
+    const text = wrapper.find('.c11n-comment-edit-text')
+    expect((text.element as HTMLTextAreaElement).value).toBe('Too expensive')
+    await text.setValue('Cheaper than I thought')
+    await wrapper.find('.c11n-comment-edit-save').trigger('click')
+    // The click handler awaits the store action; let its microtasks drain.
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    await wrapper.vm.$nextTick()
+
+    expect(backend.editComment).toHaveBeenCalledWith('c1', 'Cheaper than I thought')
+    expect(store.items[0].body).toBe('Cheaper than I thought')
+    expect(wrapper.find('.c11n-popover-body').text()).toBe('Cheaper than I thought')
+    expect(wrapper.find('.c11n-edited').text()).toBe('(edited)')
+  })
+
+  it('Escape cancels an edit without saving', async () => {
+    const { wrapper, backend } = await mountPopover(rec({ author: 'me' }), 'client')
+    await wrapper.find('.c11n-popover-edit').trigger('click')
+    await wrapper.find('.c11n-comment-edit-text').setValue('never mind')
+    await wrapper.find('.c11n-comment-edit-text').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.c11n-comment-edit-text').exists()).toBe(false)
+    expect(wrapper.find('.c11n-popover-body').text()).toBe('Too expensive')
+    expect(backend.editComment).not.toHaveBeenCalled()
+  })
+
+  it('reply Edit/Delete exist only on your own reply, and deleting leaves the thread', async () => {
+    const own = await mountPopover(rec({ author: 'me' }), 'client')
+    // The mock thread's reply is Ana's (u2), not ours.
+    expect(own.wrapper.find('.c11n-reply-edit').exists()).toBe(false)
+    expect(own.wrapper.find('.c11n-reply-delete').exists()).toBe(false)
+
+    const backend = makeMockBackend()
+    backend.listReplies = vi.fn().mockResolvedValue([
+      { id: 'r9', comment: 'c9', body: 'Agreed, way too much', author: 'me', created: '2026-08-19 10:05:00' },
+    ])
+    setBackend(backend)
+    signInAs('client')
+    const store = useCommentsStore()
+    store.currentPath = '/pricing'
+    store.items = [rec({ id: 'c9', author: 'someone-else' })]
+    store.openThread('c9')
+    const wrapper = mount(ThreadPopover, { global: { plugins: [pinia] } })
+    mounted.push(wrapper)
+    await wrapper.vm.$nextTick()
+    await Promise.resolve()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.c11n-reply-edit').exists()).toBe(true)
+    await wrapper.find('.c11n-reply-delete').trigger('click')
+    await wrapper.find('.c11n-reply-delete-confirm').trigger('click')
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    expect(backend.deleteReply).toHaveBeenCalledWith('r9')
+    expect(store.replies.get('c9')).toEqual([])
+    // The thread (a comment by someone else) is still open and still there.
+    expect(store.items).toHaveLength(1)
+    expect(store.activeCommentId).toBe('c9')
   })
 
   it('team sees Reopen in the sidebar’s Resolved tab; a client on another’s thread does not', async () => {

@@ -38,6 +38,13 @@ fixture. Upstreams are otherwise interchangeable: Caddy's config is identical,
 and `specs/topology.spec.ts` holds the specs that only make sense for one side
 (each skips on the other).
 
+Each demo fixture runs as two Playwright projects: `<fixture>` for the suite
+and `<fixture>-scrollbars` for `pin-placement.spec.ts` only. Headless Chromium
+starts with `--hide-scrollbars`, and a page without a scrollbar has no gutter,
+so `documentElement.clientWidth` would equal `window.innerWidth` — exactly the
+distinction 6.2 clamps into. The second project drops that launch default, so
+the pins are measured against a viewport that really excludes a scrollbar.
+
 ## The realworld fixture (Phase 4)
 
 `C11N_FIXTURE=realworld` reviews the pinned `mutoe/vue3-realworld-example-app`
@@ -163,14 +170,18 @@ overridden by `scripts/stack.sh` for the local stack:
 | var | default | local stack |
 | --- | --- | --- |
 | `C11N_OWNER_EMAIL` | unset (hint logged) | `owner@c11n.test` |
-| `C11N_PUBLIC_URL` | request origin | `http://127.0.0.1:18080` |
+| `C11N_PUBLIC_URL` | request origin | `http://127.0.0.1:18080` (http, so the cookie is not Secure) |
 | `C11N_LINK_TTL_HOURS` | 72 | 72 |
-| `C11N_SESSION_TTL_DAYS` | 14 | 14 |
+| `C11N_SESSION_TTL_DAYS` | 365 | 365 |
 | `C11N_INVITE_RATE_PER_HOUR` | 30 | 30 |
-| `C11N_COOKIE_SECURE` | true | true (the cookie is asserted as `Secure`) |
+
+The session cookie is `Secure` unless `C11N_PUBLIC_URL` is explicitly
+`http://` (unset or https: Secure). The local stack sets an http public URL, so
+`identity.spec.ts` asserts the flag absent on both sign-in and logout;
+`scripts/check-env-validation.mjs` asserts all three cases (https, http, unset).
 
 Both TTL knobs are validated once at load: a non-integer or out-of-range value
-(`C11N_SESSION_TTL_DAYS` 1..30, `C11N_LINK_TTL_HOURS` 1..168) falls back to the
+(`C11N_SESSION_TTL_DAYS` 1..400, `C11N_LINK_TTL_HOURS` 1..168) falls back to the
 default and prints a warning on stdout. `node scripts/check-env-validation.mjs`
 pins that behaviour.
 

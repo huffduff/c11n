@@ -38,9 +38,8 @@
 #     belongs to the operator (and this session's cluster is torn down when the
 #     session ends).
 #   * it never touches TLS: tls.mode=none is deliberate, because Traefik here
-#     serves plain http on port 80. cookie.secure=false matches that for a real
-#     hostname; E2E_PORT_FORWARD=1 sets cookie.secure=true instead, because the
-#     tests come in over 127.0.0.1, which Chromium treats as a secure context.
+#     serves plain http on port 80. The session cookie is not Secure then,
+#     because it follows the public URL's scheme (http here, in both modes).
 #
 # PREREQUISITES:
 #   * KUBECONFIG is set (closedcloud up wrote it), kubectl and helm on PATH,
@@ -62,8 +61,8 @@
 #     only to prove a suspected policy problem (a 504 with both pods Ready), or
 #     if `kubectl port-forward` turns out to be filtered by this cluster's CNI.
 #   E2E_PORT_FORWARD=1 installs for scripts/cluster/e2e-against-ingress.md:
-#     publicUrl=http://127.0.0.1:18080 (the base URL the suite uses) and
-#     cookie.secure=true. The claim's Origin check compares Origin to
+#     publicUrl=http://127.0.0.1:18080 (the base URL the suite uses, and the
+#     origin the cookie's flags follow). The claim's Origin check compares
 #     publicUrl, so a mismatch 403s every sign-in; this mode is what makes the
 #     port-forward run work rather than 40 confusing failures.
 #   INGRESS_HOST_NETWORK=1|0 forces the hostNetwork answer instead of probing
@@ -340,16 +339,14 @@ else
 	fi
 fi
 
-# The public origin the claim's CSRF check compares the browser's Origin to.
-# Normal installs use the Traefik hostname; E2E_PORT_FORWARD=1 uses the exact
-# base URL scripts/cluster/e2e-against-ingress.md connects to. 127.0.0.1 is a
-# secure context for Chromium, so the cookie can (and must, for identity.spec)
-# keep Secure.
+# The public origin the claim's CSRF check compares the browser's Origin to,
+# and the source of the session cookie's Secure flag: the hooks mark it Secure
+# exactly when this URL is https. Both modes below are http, so it is not —
+# which is also what lets WebKit (unlike Chromium, it does not treat
+# 127.0.0.1 as a secure context) store the cookie.
 PUBLIC_URL="http://$HOST"
-COOKIE_SECURE="false"
 if [ "$E2E_PORT_FORWARD" = 1 ]; then
 	PUBLIC_URL="http://127.0.0.1:18080"
-	COOKIE_SECURE="true"
 fi
 
 run helm upgrade --install "$RELEASE" "$REPO_ROOT/deploy/helm/c11n" \
@@ -362,7 +359,6 @@ run helm upgrade --install "$RELEASE" "$REPO_ROOT/deploy/helm/c11n" \
 	--set "owner.email=$OWNER_EMAIL" \
 	--set "ingress.className=traefik" \
 	--set "tls.mode=none" \
-	--set "cookie.secure=$COOKIE_SECURE" \
 	--set "persistence.storageClass=gp3" \
 	--set "persistence.size=1Gi" \
 	"${IMAGE_ARGS[@]}" \
@@ -418,7 +414,7 @@ fi
 printf 'c11n installed: %s\n' "$RELEASE"
 printf '  review URL:  http://%s/  (via Traefik at the cluster address)\n' "$HOST"
 if [ "$E2E_PORT_FORWARD" = 1 ]; then
-	printf '  e2e:         external mode configured for http://127.0.0.1:18080 (cookie.secure=true)\n'
+	printf '  e2e:         external mode configured for http://127.0.0.1:18080 (cookie follows publicUrl: not Secure)\n'
 	printf '               scripts/cluster/e2e-against-ingress.md\n'
 fi
 if [ "$ADMIN_INGRESS" = 1 ]; then

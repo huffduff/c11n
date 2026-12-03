@@ -15,8 +15,8 @@
 //      role branches for resolve/reopen (so a later migration cannot silently
 //      drop them);
 //   2. with an empty hooks dir, a non-author PATCH {author: X} / {seq: n} /
-//      {project: p} is rejected by the rule (404), i.e. the fields cannot be
-//      written at all;
+//      {project: p} / {path} / {selector} / {anchorMeta} / {editedAt} is
+//      rejected by the rule (404), i.e. the fields cannot be written at all;
 //   3. an owner (non-author) PATCH {resolved: true} still succeeds (200) — the
 //      rule is not blanket-deny, so (2) means what it says;
 //   4. the role cells the matrix tightens hold on the rule alone:
@@ -24,7 +24,14 @@
 //        - an agent cannot create a top-level comment (400 — PocketBase
 //          answers a create-rule denial with 400, not 403);
 //        - a non-owner cannot delete someone else's comment (404), while an
-//          owner can (204).
+//          owner can (204);
+//   5. 6.9 round-3: `disabled` is a rule clause on comments/replies/projects,
+//      so an account a superuser disabled WITHOUT rotating its tokenKey reads
+//      nothing and writes nothing here — the deployment that ships migrations
+//      but forgets pb_hooks still enforces a revoke.
+//   6. 6.8: `overlay_errors` is owner/team readable on the rules alone, a
+//      client can neither list nor view nor create a report, and a superuser
+//      can seed one.
 //
 // Usage: node scripts/check-rule-floor.mjs [--keep] [--port 28095]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -164,7 +171,7 @@ async function main() {
   const collection = await api('GET', '/api/collections/comments', { token: su })
   const rule = String(collection.json?.updateRule ?? '')
   console.log('applied updateRule:', rule)
-  for (const field of ['author', 'project', 'seq']) {
+  for (const field of ['author', 'project', 'seq', 'path', 'selector', 'anchorMeta', 'editedAt']) {
     check(rule.includes(`@request.body.${field}:isset = false`), `updateRule requires ${field} to be unset for non-authors`)
   }
 
@@ -189,6 +196,37 @@ async function main() {
     String(repliesCollection.json?.listRule ?? '').includes('@request.auth.role != ""'),
     'replies.listRule requires an authenticated role',
   )
+  // 6.6: editing/deleting a reply is the author's alone — a non-author cannot
+  // be let in by a later rule rewrite. (The immutable hook covers `comment`;
+  // this is the rule floor a hooks-less deploy still gets.)
+  check(
+    String(repliesCollection.json?.updateRule ?? '').includes('author = @request.auth.id'),
+    'replies.updateRule stays author-scoped',
+  )
+  check(
+    String(repliesCollection.json?.deleteRule ?? '').includes('author = @request.auth.id'),
+    'replies.deleteRule stays author-scoped',
+  )
+
+  // 6.9 round-3: `disabled` in the data plane, as a rule. This script's hooks
+  // dir is empty on purpose: the point is that a deploy which ships migrations
+  // but forgets pb_hooks still refuses a revoked token. Every non-null rule of
+  // the three record collections carries the clause.
+  const projectsCollection = await api('GET', '/api/collections/projects', { token: su })
+  for (const [name, col] of [
+    ['comments', collection.json],
+    ['replies', repliesCollection.json],
+    ['projects', projectsCollection.json],
+  ]) {
+    for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
+      const value = col?.[ruleName]
+      if (value === null || value === undefined) continue
+      check(
+        String(value).includes('@request.auth.disabled != true'),
+        `${name}.${ruleName} refuses a disabled account`,
+      )
+    }
+  }
 
   const commentsCreateRule = String(collection.json?.createRule ?? '')
   console.log('applied createRule:', commentsCreateRule)
@@ -228,6 +266,7 @@ async function main() {
   const bob = await makeUser('bob')
   const carol = await makeUser('carol', 'owner')
   const dave = await makeUser('dave', 'agent')
+  const erin = await makeUser('erin', 'team')
 
   const comment = (await api('POST', '/api/collections/comments/records', {
     token: su,
@@ -248,12 +287,17 @@ async function main() {
   const bobToken = await impersonate(bob)
   const carolToken = await impersonate(carol)
   const daveToken = await impersonate(dave)
+  const erinToken = await impersonate(erin)
 
   const patchUrl = `/api/collections/comments/records/${comment.id}`
   const attempts = [
     ['author', { author: bob.id }, 404],
     ['seq', { seq: 2 }, 404],
     ['project', { project: otherProject }, 404],
+    ['path', { path: '/elsewhere' }, 404],
+    ['selector', { selector: '#elsewhere' }, 404],
+    ['anchorMeta', { anchorMeta: { tag: 'div', text: 'x', rect: { x: 0, y: 0, width: 1, height: 1 } } }, 404],
+    ['editedAt', { editedAt: new Date().toISOString() }, 404],
   ]
   for (const [field, data, expected] of attempts) {
     const res = await api('PATCH', patchUrl, { token: bobToken, data })
@@ -264,6 +308,14 @@ async function main() {
   // resolve any thread). Without this, "denied" could just mean "broken".
   const ownerResolve = await api('PATCH', patchUrl, { token: carolToken, data: { resolved: true } })
   check(ownerResolve.status === 200, `owner PATCH {resolved} -> ${ownerResolve.status} (expected 200)`)
+
+  // 6.6: the same owner-admitted branch must not carry `editedAt` (or the
+  // other immutable fields) along with the resolve.
+  const ownerForge = await api('PATCH', patchUrl, {
+    token: carolToken,
+    data: { resolved: true, editedAt: new Date().toISOString() },
+  })
+  check(ownerForge.status === 404, `owner PATCH {resolved, editedAt} -> ${ownerForge.status} (expected 404)`)
 
   // ADR 0008 cell: a client may only resolve threads it authored.
   const clientResolve = await api('PATCH', patchUrl, { token: bobToken, data: { resolved: true } })
@@ -293,6 +345,43 @@ async function main() {
   const ownerDelete = await api('DELETE', `/api/collections/comments/records/${throwaway.id}`, { token: carolToken })
   check(ownerDelete.status === 204, `owner DELETE another author's comment -> ${ownerDelete.status} (expected 204)`)
 
+  // 6.8: the overlay error beacon is owner/team readable and client-invisible,
+  // on the rules alone (this hooks dir is empty).
+  const errorRow = await api('POST', '/api/collections/overlay_errors/records', {
+    token: su,
+    data: {
+      message: 'overlay TypeError',
+      stack: 'at /__c11n/overlay.js:1:1',
+      url: '/',
+      ua: 'test',
+      version: '0.1.0',
+      count: 1,
+      firstSeen: new Date().toISOString(),
+      lastSeen: new Date().toISOString(),
+      user: alice.id,
+    },
+  })
+  check(errorRow.status === 200, `a superuser can seed an overlay error (got ${errorRow.status})`)
+  const teamErrors = await api('GET', '/api/collections/overlay_errors/records', { token: erinToken })
+  check(
+    teamErrors.status === 200 && (teamErrors.json?.items ?? []).some((r) => r.id === errorRow.json?.id),
+    `team can list overlay errors (got ${teamErrors.status})`,
+  )
+  const clientErrors = await api('GET', '/api/collections/overlay_errors/records', { token: bobToken })
+  check(
+    clientErrors.status === 403 || (clientErrors.json?.items ?? []).length === 0,
+    `a client lists no overlay errors (got ${clientErrors.status})`,
+  )
+  const clientErrorView = await api('GET', `/api/collections/overlay_errors/records/${errorRow.json?.id}`, {
+    token: bobToken,
+  })
+  check(clientErrorView.status === 404, `a client cannot view an overlay error (got ${clientErrorView.status})`)
+  const clientErrorCreate = await api('POST', '/api/collections/overlay_errors/records', {
+    token: bobToken,
+    data: { message: 'direct', count: 1, firstSeen: new Date().toISOString(), lastSeen: new Date().toISOString() },
+  })
+  check([400, 403].includes(clientErrorCreate.status), `a client cannot create an overlay error directly (got ${clientErrorCreate.status})`)
+
   const after = await api('GET', patchUrl, { token: su })
   check(after.json?.author === alice.id, 'author is unchanged after the rejected PATCH')
   check(Number(after.json?.seq) === 1, `seq is unchanged after the rejected PATCH (got ${after.json?.seq})`)
@@ -306,6 +395,10 @@ async function main() {
     ['role', { role: 'owner' }, 404],
     ['verified', { verified: true }, 404],
     ['email', { email: `hijack-${Date.now()}@c11n.test` }, 404],
+    // 6.9 lifecycle columns: with no hooks, the migration's rule floor alone
+    // must refuse a revoked account reviving itself or freezing its clock.
+    ['disabled', { disabled: false }, 404],
+    ['sessionIssuedAt', { sessionIssuedAt: new Date(Date.now() - 86400_000).toISOString() }, 404],
     // Control: a field the floor leaves self-service.
     ['name', { name: 'Bob Renamed' }, 200],
   ]
@@ -316,6 +409,47 @@ async function main() {
   const bobAfter = await api('GET', userUrl, { token: su })
   check(bobAfter.json?.role === 'client', `role is unchanged after the rejected PATCH (got ${bobAfter.json?.role})`)
   check(bobAfter.json?.verified === false, 'verified is unchanged after the rejected PATCH')
+
+  // 6.9 round-3, functional: a superuser flips `disabled` WITHOUT rotating
+  // tokenKey, so the bearer still verifies at PocketBase. With no hooks, only
+  // the rules stand between this token and every record.
+  const disable = await api('PATCH', userUrl, { token: su, data: { disabled: true } })
+  check(disable.status === 200, `a superuser sets disabled without rotating the tokenKey (got ${disable.status})`)
+  const bobComments = await api('GET', '/api/collections/comments/records', { token: bobToken })
+  const bobItems = (bobComments.json?.items ?? []).length
+  check(
+    bobComments.status === 401 ||
+      bobComments.status === 404 ||
+      (bobComments.status === 200 && bobItems === 0),
+    `a disabled token lists no comments (got ${bobComments.status}, ${bobItems} item(s))`,
+  )
+  const bobReplies = await api('GET', '/api/collections/replies/records', { token: bobToken })
+  check(
+    bobReplies.status === 401 || bobReplies.status === 404 || (bobReplies.json?.items ?? []).length === 0,
+    `a disabled token lists no replies (got ${bobReplies.status})`,
+  )
+  const bobProjects = await api('GET', '/api/collections/projects/records', { token: bobToken })
+  check(
+    bobProjects.status === 401 ||
+      bobProjects.status === 404 ||
+      (bobProjects.json?.items ?? []).length === 0,
+    `a disabled token lists no projects (got ${bobProjects.status})`,
+  )
+  const bobWrite = await api('POST', '/api/collections/comments/records', {
+    token: bobToken,
+    data: { project, path: '/', selector: '#target', body: 'disabled write', author: bob.id, seq: 9 },
+  })
+  check(
+    [400, 401, 403, 404].includes(bobWrite.status),
+    `a disabled token cannot create a comment (got ${bobWrite.status})`,
+  )
+  // Control: the same request with a live owner still works, so "denied" above
+  // is the flag, not a broken collection.
+  const carolComments = await api('GET', '/api/collections/comments/records', { token: carolToken })
+  check(
+    carolComments.status === 200 && (carolComments.json?.items ?? []).length > 0,
+    `an enabled token still lists comments (got ${carolComments.status})`,
+  )
 }
 
 try {

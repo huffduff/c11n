@@ -13,6 +13,9 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { trackElements } from '../lib/tracker'
+import { clampPin, paintableViewport } from '../lib/pins'
+import { chromeInsets, pinSizeFor } from '../lib/layout'
+import { measureChrome, overlayRoot } from '../lib/chrome'
 import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
 
@@ -96,10 +99,39 @@ onBeforeUnmount(() => {
   tracker = null
 })
 
+/**
+ * Pin geometry: just outside the element's top-right corner, then clamped into
+ * the viewport (6.2). A full-width element's `right + 4` is off-screen; the
+ * clamp also keeps clear of the open sidebar and the toolbar, both of which are
+ * fixed chrome over the right/bottom edge. `rects` is reactive and the tracker
+ * recomputes it on scroll/resize, so the clamp is re-applied there too.
+ */
 function pinStyle(id: string): Record<string, string> {
   const r = rects.value.get(id)
   if (!r) return { display: 'none' } // no rect yet, or target disconnected
-  return { left: `${r.right + 4}px`, top: `${r.top - 4}px` }
+  // The paintable viewport (not innerWidth, which includes the scrollbar
+  // gutter, and not documentElement in quirks mode — see paintableViewport).
+  const vp = paintableViewport(document)
+  // 6.7: on a phone the sidebar is a bottom sheet, not a 320px right panel —
+  // chromeInsets moves the reservation to the bottom and pinSizeFor returns
+  // the touch-sized edge the CSS paints.
+  const insets = chromeInsets({
+    viewportWidth: vp.width,
+    sidebarOpen: store.sidebarOpen,
+    // 6.7: the sheet height and the toolbar band (incl. the safe-area inset)
+    // are measured from the overlay's own shadow root, not derived from a
+    // viewport fraction that CSS could disagree with.
+    measurement: measureChrome(overlayRoot()),
+  })
+  const placement = clampPin(r, {
+    viewportWidth: vp.width,
+    viewportHeight: vp.height,
+    pinSize: pinSizeFor(vp.width),
+    rightInset: insets.rightInset,
+    bottomInset: insets.bottomInset,
+  })
+  if (!placement) return { display: 'none' } // anchor scrolled fully out of view
+  return { left: `${placement.left}px`, top: `${placement.top}px` }
 }
 </script>
 

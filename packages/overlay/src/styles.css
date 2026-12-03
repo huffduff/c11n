@@ -6,6 +6,47 @@
   color: #1a1a1a;
 }
 
+/* --- Comment mode capture layer (task 6.3) ------------------------------- */
+
+/* Transparent full-viewport layer that owns every pointer event in comment
+   mode: the reviewed app never sees a click, and the crosshair cursor belongs
+   to this element instead of document.body (the last ADR 0004 exception).
+   Z-order: below the toolbar/pins/popover/composer (all interactive), above
+   the highlight ring it drives. touch-action:pinch-zoom (not none) keeps the
+   browser's two-finger zoom available; the picker never cancels a multi-touch
+   gesture, and implements one-finger scroll forwarding itself instead of
+   native panning. */
+.c11n-capture-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483644;
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: pinch-zoom;
+  background: transparent;
+}
+
+/* Slim status banner. Announced (role=status), not interactive, so it must
+   not intercept anything: pointer-events:none. */
+.c11n-mode-banner {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483645;
+  max-width: calc(100vw - 24px);
+  padding: 6px 14px;
+  border-radius: 0 0 8px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: #1a1a2e;
+  color: #fff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
 .c11n-toolbar {
   position: fixed;
   bottom: 16px;
@@ -25,6 +66,20 @@
 .c11n-logo {
   font-weight: 700;
   letter-spacing: 0.02em;
+}
+
+/* 6.7: measured, never guessed. Zero-width and fixed so it never paints or
+   affects layout; the mobile media query gives it the real toolbar band
+   (64px + env(safe-area-inset-bottom)) and lib/chrome.ts reads the resolved
+   height from the shadow root. */
+.c11n-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .c11n-user {
@@ -152,6 +207,31 @@
   background: #4f6df5;
 }
 
+/* The sidebar toggle had no base rule: it inherited the UA button style.
+   6.7 makes both toolbar controls real buttons; desktop keeps the compact
+   round shape, the mobile query grows it to a touch target. */
+.c11n-sidebar-toggle {
+  border: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  cursor: pointer;
+}
+
+.c11n-sidebar-toggle:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.c11n-sidebar-toggle.c11n-mode-on {
+  background: #4f6df5;
+}
+
 .c11n-badge {
   min-width: 18px;
   padding: 1px 5px;
@@ -218,6 +298,10 @@
 
 .c11n-pin {
   position: fixed;
+  /* Explicit, so the size doesn't depend on the element being a <button>
+     (Chromium's UA sheet already gives <button> border-box). PIN_SIZE
+     (pins.ts) is the pin's full edge and the clamp reserves exactly that. */
+  box-sizing: border-box;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -343,6 +427,59 @@
   margin: 0;
   font-size: 12px;
   color: #c0392b;
+}
+
+/* 6.6 — inline editing and the "(edited)" badge. */
+.c11n-edited {
+  font-size: 11px;
+  font-style: italic;
+  color: #6b6b76;
+}
+
+.c11n-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.c11n-edit-textarea {
+  padding: 7px 10px;
+  border: 1px solid #d0d0d8;
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+  background: #fff;
+  color: inherit;
+}
+
+.c11n-edit-textarea:focus {
+  outline: 2px solid #4f6df5;
+  outline-offset: -1px;
+}
+
+.c11n-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.c11n-reply-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.c11n-reply-actions .c11n-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+/* 6.4 — reviewer context: viewport × DPR, browser / OS (raw UA in the title). */
+.c11n-context {
+  margin: 0;
+  font-size: 11px;
+  color: #6b6b76;
 }
 
 .c11n-popover-actions {
@@ -534,12 +671,17 @@
   font-weight: 600;
 }
 
-/* Marker class for the sidebar's jump-to-element flash. The element lives in
-   the reviewed page's light DOM (outside our shadow root), so the visible
-   effect is an inline outline set by Sidebar.vue — this rule only covers
-   overlay-owned elements and acts as a documented hook. */
-.c11n-flash {
-  transition: outline-color 0.2s ease-in-out;
+/* The hover/flash ring (lib/highlight): positioned from the target's
+   getBoundingClientRect and drawn inside the shadow root, so the reviewed
+   element is never written to (ADR 0004). Below the pin layer and toolbar;
+   pointer-events:none so it can never swallow a click. */
+.c11n-highlight {
+  position: fixed;
+  z-index: 2147483643;
+  display: none;
+  box-sizing: border-box;
+  border-radius: 2px;
+  pointer-events: none;
 }
 
 /* ---- Invite section (sidebar, owner/team only) --------------------------- */
@@ -580,4 +722,237 @@
 
 .c11n-invite-role {
   flex: 0 0 auto;
+}
+
+/* ---- Members section (sidebar, owner/team only; 6.9) ------------------- */
+.c11n-members {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #e6e6ee;
+  background: #fafafc;
+}
+
+.c11n-members-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b6b80;
+}
+
+.c11n-members-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.c11n-member {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.c11n-member-email {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c11n-member-role {
+  flex: 0 0 auto;
+  color: #6b6b80;
+}
+
+.c11n-member-disabled {
+  opacity: 0.65;
+}
+
+.c11n-member-disabled-tag {
+  flex: 0 0 auto;
+  color: #a33;
+  font-weight: 600;
+}
+
+.c11n-members-error {
+  margin: 0;
+  color: #a33;
+  font-size: 12px;
+}
+
+/* --- 6.7 small screens ----------------------------------------------------
+   One breakpoint, matching MOBILE_BREAKPOINT in lib/layout.ts. The phone
+   layout is deliberately CSS-owned: the components only ask "mobile?" to skip
+   anchor positioning and feed the pin clamp the same geometry. */
+
+@media (max-width: 599.98px) {
+  /* One source of truth for the band the toolbar + home indicator occupy.
+     The probe's resolved height is what lib/chrome.ts measures, and the sheet
+     and panels are positioned from the same custom property. */
+  :host {
+    --c11n-toolbar-offset: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  .c11n-probe {
+    height: var(--c11n-toolbar-offset);
+  }
+
+  /* Full-width pill, clear of the home indicator, every control a >=44px
+     touch target. The user name shrinks, never the buttons. */
+  .c11n-toolbar {
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    gap: 4px;
+    padding: 4px 8px;
+    max-width: none;
+  }
+
+  .c11n-toolbar .c11n-mode-toggle,
+  .c11n-toolbar .c11n-sidebar-toggle {
+    flex: 0 0 auto;
+    width: 44px;
+    height: 44px;
+    font-size: 20px;
+  }
+
+  .c11n-signout {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .c11n-logo {
+    flex: 0 0 auto;
+  }
+
+  .c11n-user {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The banner is a full-width bar under the notch; it may wrap, so a longer
+     status string never overflows 375px. */
+  .c11n-mode-banner {
+    top: env(safe-area-inset-top);
+    left: 8px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+    padding: 8px 10px;
+    white-space: normal;
+    text-align: center;
+    border-radius: 0 0 10px 10px;
+  }
+
+  /* Sidebar = bottom sheet, ending above the toolbar so the toolbar's ≡
+     (and sign-out) stay tappable while it is open. It scrolls internally. */
+  .c11n-sidebar {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: var(--c11n-toolbar-offset);
+    width: auto;
+    /* `dvh` tracks the collapsing browser UI on a phone; `vh` is the fallback
+       for engines without it. The JS side measures the rendered box (a short
+       list makes the sheet shorter than this cap), so the two agree. */
+    max-height: min(62vh, calc(100% - 80px));
+    max-height: min(62dvh, calc(100% - 80px));
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.25);
+    animation: c11n-sheet-in 0.2s ease-out;
+  }
+
+  .c11n-sidebar-header {
+    padding-top: 10px;
+  }
+
+  .c11n-sidebar-close {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 22px;
+  }
+
+  .c11n-sidebar-tab {
+    min-height: 44px;
+  }
+
+  .c11n-sidebar-row {
+    min-height: 44px;
+    padding: 10px 16px;
+  }
+
+  .c11n-sidebar-list {
+    overscroll-behavior: contain;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  /* Touch-sized pins: MOBILE_PIN_SIZE (lib/layout.ts) is the same edge the
+     clamp reserves, so the two cannot drift apart. */
+  .c11n-pin {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+
+  /* Composer and thread popover become bottom sheets, above the on-screen
+     keyboard (--c11n-kb-inset, set from visualViewport) and the safe area.
+     16px text stops iOS Safari zooming the page when a field is focused. */
+  .c11n-composer.c11n-mobile-panel,
+  .c11n-popover.c11n-mobile-panel {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    width: auto;
+    max-height: calc(100% - 96px - var(--c11n-kb-inset, 0px));
+    overflow-y: auto;
+    border-radius: 16px;
+  }
+
+  .c11n-composer.c11n-mobile-panel {
+    bottom: calc(var(--c11n-kb-inset, 0px) + var(--c11n-toolbar-offset));
+  }
+
+  /* The thread popover sits in the same band as the composer: above the
+     toolbar (and the home indicator), never on top of it, so the toolbar's
+     buttons stay visible and tappable while a thread is open. */
+  .c11n-popover.c11n-mobile-panel {
+    bottom: calc(var(--c11n-kb-inset, 0px) + var(--c11n-toolbar-offset));
+  }
+
+  .c11n-mobile-panel .c11n-composer-text,
+  .c11n-mobile-panel .c11n-popover-reply-text,
+  .c11n-mobile-panel .c11n-edit-textarea {
+    font-size: 16px;
+  }
+
+  .c11n-mobile-panel .c11n-composer-actions .c11n-btn,
+  .c11n-mobile-panel .c11n-popover-actions .c11n-btn {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+}
+
+@keyframes c11n-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
 }

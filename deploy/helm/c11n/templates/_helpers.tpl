@@ -55,13 +55,16 @@ so an unset (or empty) component block means "use the top-level value".
 */}}
 
 {{/*
-The origin invite links are built from. Explicit publicUrl wins. Otherwise the
-scheme is https, except when the deployment provably speaks plain http:
-tls.mode=none AND cookie.secure=false. cookie.secure=true keeps https here even
-with tls.mode=none, because TLS may be terminated in front of the cluster.
+The origin invite links are built from and the session cookie's Secure flag
+follows. Explicit publicUrl wins. Otherwise the scheme is https, except with
+tls.mode=none: there is no TLS block, so caddy itself speaks plain http and the
+admin ingress URL is http://<adminHost>. That fallback is NOT allowed to invent
+the PUBLIC origin — `c11n.validate` fails a tls.mode=none render that has no
+publicUrl, because the session cookie's Secure flag follows that origin's
+scheme and guessing http would silently downgrade a production deployment.
 */}}
 {{- define "c11n.scheme" -}}
-{{- if and (eq .Values.tls.mode "none") (not .Values.cookie.secure) -}}http{{- else -}}https{{- end -}}
+{{- if eq .Values.tls.mode "none" -}}http{{- else -}}https{{- end -}}
 {{- end -}}
 
 {{- define "c11n.publicUrl" -}}
@@ -136,6 +139,12 @@ Ingress templates call them too so a bad set never renders a half-chart.
 {{- if not .Values.tls.secretName -}}
 {{- fail "c11n: tls.secretName is required when tls.mode=existingSecret" -}}
 {{- end -}}
+{{- end -}}
+{{- if and .Values.publicUrl (not (regexMatch "^https?://[^[:space:]]+$" (toString .Values.publicUrl))) -}}
+{{- fail (printf "c11n: publicUrl must be an absolute http(s) URL with no whitespace (got %q)" (toString .Values.publicUrl)) -}}
+{{- end -}}
+{{- if and (eq .Values.tls.mode "none") (not (trim (toString (.Values.publicUrl | default "")))) -}}
+{{- fail "c11n: tls.mode=none means TLS terminates in front of the cluster (or there is none): set publicUrl explicitly, e.g. https://<host> — the session cookie's Secure flag follows its scheme" -}}
 {{- end -}}
 {{- if not (has .Values.upstream.tls (list "verify" "insecure")) -}}
 {{- fail (printf "c11n: upstream.tls must be verify or insecure (got %q)" .Values.upstream.tls) -}}

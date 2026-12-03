@@ -697,6 +697,10 @@ cmd_up() {
 	# serve), sees them. The hook is a no-op once an owner exists, so re-running
 	# `up` on an existing pb_data does not mint a second owner or link.
 	export C11N_OWNER_EMAIL="${C11N_OWNER_EMAIL-owner@c11n.test}"
+	# Explicit, not inherited-or-empty: the session cookie's Secure flag is the
+	# DEFAULT and only an explicit http:// public URL turns it off. The stack is
+	# plain http, so leaving this unset would mint Secure cookies that WebKit
+	# silently refuses, and every WebKit sign-in would fail.
 	export C11N_PUBLIC_URL="${C11N_PUBLIC_URL-http://127.0.0.1:$CADDY_PORT}"
 
 	# Bootstrap before serve: the CLI applies migrations and writes the

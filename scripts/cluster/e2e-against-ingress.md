@@ -38,18 +38,16 @@ server, so the `go` topology specs apply.
   E2E_PORT_FORWARD=1 scripts/cluster/install-closedcloud.sh
   ```
 
-  That mode sets `publicUrl=http://127.0.0.1:18080` and `cookie.secure=true`.
-  Both are required, and both are easy to get wrong:
+  That mode sets `publicUrl=http://127.0.0.1:18080`, and the session cookie's
+  `Secure` flag follows it (so: not Secure, which WebKit requires over plain
+  http). The origin is the part that is easy to get wrong:
 
   - The claim's CSRF check compares the browser's `Origin` to the release's
     `publicUrl` (`C11N_PUBLIC_URL`). Installed for the Traefik hostname, every
     sign-in through the port-forward is refused with 403
     `cross-origin claim refused` — correct behaviour, wrong configuration.
-  - `cookie.secure=false` (the normal plain-http install) makes
-    `identity.spec.ts` fail its `Secure` cookie assertion. `127.0.0.1` is a
-    secure context for Chromium, so a Secure cookie works over the
-    port-forward; the Traefik hostname on plain http is what needs
-    `cookie.secure=false`.
+  - `identity.spec.ts` asserts the cookie's `Secure` flag against the scheme of
+    the base URL it runs against, so a mismatched `publicUrl` fails that too.
 
   If you already installed the normal way, re-run with `E2E_PORT_FORWARD=1`
   (the pocketbase pod restarts, because `C11N_PUBLIC_URL` is read at boot).
@@ -124,8 +122,9 @@ host from the URL — `extraHTTPHeaders` cannot change it. Two workable routes:
 2. **Host mapping.** Add `--host-resolver-rules="MAP c11n.closedcloud.test
    <cluster address>"` to Chromium's launch args (a `launchOptions.args` entry
    in `e2e/playwright.config.ts`) and use `C11N_E2E_BASE_URL=http://c11n.closedcloud.test:80`.
-   This needs `cookie.secure=false` on the release (the install script sets it)
-   and a resolver rule per host, including the admin host if you use it.
+   This needs `publicUrl=http://c11n.closedcloud.test:80` on the release (the
+   install script sets it) so the claim's Origin check matches and the cookie is
+   not Secure, plus a resolver rule per host, including the admin host if you use it.
    Nothing in this repo implements that today: it is the documented alternative,
    not the supported path.
 

@@ -213,6 +213,9 @@ export const useCommentsStore = defineStore('comments', {
 
     removeFromRealtime(id: string) {
       this.items = this.items.filter((c) => c.id !== id)
+      // A comment's replies are cascade-deleted server-side; drop the cached
+      // page too, or reopening a thread by id could still render them.
+      this.replies.delete(id)
     },
 
     /** Project-wide list: upsert by id, so echoes never duplicate a row. */
@@ -450,6 +453,60 @@ export const useCommentsStore = defineStore('comments', {
     },
 
     /**
+     * Rewrite a comment body (author only; ADR 0008). The upsert covers both
+     * the local lists and the realtime echo of the same update, so the row
+     * never renders twice. `editedAt` comes back from the backend, which is
+     * the only thing that decides whether the badge shows.
+     */
+    async editComment(commentId: string, body: string) {
+      this.error = null
+      this.loading = true
+      try {
+        const rec = await backend.editComment(commentId, body)
+        this.upsertFromRealtime(rec)
+        this.upsertSidebarComment(rec)
+      } catch {
+        this.error = 'Could not save edit'
+      } finally {
+        this.loading = false
+      }
+    },
+
+    /** Rewrite a reply body (author only). Same upsert rules as addReply. */
+    async editReply(commentId: string, replyId: string, body: string) {
+      this.error = null
+      this.loading = true
+      try {
+        const rec = await backend.editReply(replyId, body)
+        this.upsertReply(commentId, rec)
+      } catch {
+        this.error = 'Could not save edit'
+      } finally {
+        this.loading = false
+      }
+    },
+
+    /**
+     * Delete one reply (author only). The thread stays — only the parent
+     * comment cascades. The id is remembered before the local removal for the
+     * same in-flight-echo reason as deleteComment.
+     */
+    async deleteReply(commentId: string, replyId: string) {
+      this.error = null
+      this.loading = true
+      try {
+        await backend.deleteReply(replyId)
+        this.rememberDeleted(replyId)
+        const cached = this.replies.get(commentId)
+        if (cached) this.replies.set(commentId, cached.filter((r) => r.id !== replyId))
+      } catch {
+        this.error = 'Could not delete reply'
+      } finally {
+        this.loading = false
+      }
+    },
+
+    /**
      * Delete a comment (owner: anyone's; everyone else: their own). Replies
      * cascade server-side. The id is remembered as deleted before the local
      * removal so a realtime create/update echo still in flight cannot resurrect
@@ -462,6 +519,7 @@ export const useCommentsStore = defineStore('comments', {
         await backend.deleteComment(commentId)
         this.rememberDeleted(commentId)
         this.removeFromRealtime(commentId)
+        this.replies.delete(commentId)
         this.sidebarComments = this.sidebarComments.filter((c) => c.id !== commentId)
         if (this.activeCommentId === commentId) this.activeCommentId = null
       } catch {

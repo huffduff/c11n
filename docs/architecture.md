@@ -67,7 +67,8 @@ PocketBase. Shared *code* therefore lives in `pb_hooks/lib/*.js` and is
 Runtime; only numbers, strings and booleans go into the store.
 `scripts/check-pb-concurrency.mjs` enforces both the structural rule (parses
 every `$app.store().set()` value) and the runtime one (a 100-wide burst against
-6 routes, no 5xx, process alive). PocketBase loads only `*.pb.js` as hooks, so
+9 routes — including renewal and the member list — with no 5xx and the process
+still alive). PocketBase loads only `*.pb.js` as hooks, so
 `lib/` is inert until required, and the image/compose/stack all ship the whole
 `pb_hooks` directory.
 
@@ -76,18 +77,51 @@ Collections:
 | Collection | Fields | Notes |
 |---|---|---|
 | `projects` | name, slug (unique), upstream | one row per reviewed site; v1 seeds `default` |
-| `comments` | project→projects, seq (number), path, selector, anchorMeta (json), body, author→users, resolved | thread roots, anchored to a DOM element on a normalized path with persistent sequence numbers |
-| `replies` | comment→comments (cascade), body, author→users | flat replies; no nesting (YAGNI) |
+| `comments` | project→projects, seq (number), path, selector, anchorMeta (json), body, author→users, resolved, editedAt | thread roots, anchored to a DOM element on a normalized path with persistent sequence numbers |
+| `replies` | comment→comments (cascade), body, author→users, editedAt | flat replies; no nesting (YAGNI) |
+
+`seq` is a per-project counter handed out on create and never reused: deleting
+a comment leaves its number unused, so the sequence can have gaps. That is
+deliberate — the number is a stable reference reviewers quote ("#7"), not a
+dense index, and renumbering on delete would silently change every reference
+after it. Replies are deleted with their comment (the relation is
+`cascadeDelete`); deleting a single reply leaves the thread. `editedAt` is
+server-owned by `pb_hooks/immutable.pb.js`: forced empty on create and stamped
+only when `body` actually changes, so resolve, reopen and triage do not wear an
+"(edited)" badge. A client-sent value is ignored — the hook restores the stored
+one when the body did not change — and the `comments` non-author branch of the
+update rule refuses the field outright (404), so an owner resolving someone
+else's thread cannot forge it either.
 
 API rules: per the ADR 0008 matrix as built in migration `1766000100` —
-`owner`/`team` resolve and delete any comment, `client` creates and manages its
-own, `agent` is API-only (the session route answers 403 to an HTML document
-request for that role).
+`owner`/`team` resolve any comment and `owner` deletes any, `client` creates and
+manages its own, `agent` is API-only (the session route answers 403 to an HTML
+document request for that role). Editing and deleting a reply is its author's
+alone.
+
+`anchorMeta` carries the reviewer's
+context beside the anchor — the paintable viewport, `devicePixelRatio` and the
+raw `userAgent`, captured once when the comment is created (6.4). The thread
+popover renders a one-line summary (`1280×720 @2x · Chrome 131 / macOS`) with
+the raw UA in its title. Screenshots stay deferred (ADR 0004).
+
+The 4 KB cap on `anchorMeta` is enforced **at create only**, by a
+`pb_hooks/immutable.pb.js` request hook; the field's `maxSize` stays at the
+50 KB the init migration gave it. It cannot be a `maxSize`: PocketBase
+validates the whole record on every save, so shrinking the field would make
+any pre-existing row with a larger anchorMeta permanently un-updatable through
+the API — even for a superuser. The field is immutable after create, so an
+update never needs to re-check its size (scripts/check-anchor-meta.mjs seeds
+such a legacy row and resolves it). Both this cap and the `editedAt` create
+guard live only in the hooks: a deployment that ships the migrations but not
+`pb_hooks/` accepts an oversized anchorMeta and a client-claimed `editedAt` —
+the rule strings cannot enforce either.
 
 **Swap escape hatch:** the overlay talks to the backend exclusively through
-the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (8 methods +
-subscribe). Replacing PocketBase with a custom Go server means writing one new
-implementation of that interface — nothing else in the overlay changes.
+the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing
+and write methods + `subscribe`). Replacing PocketBase with a custom Go server
+means writing one new implementation of that interface — nothing else in the
+overlay changes.
 
 ### Identity and access
 
@@ -114,12 +148,63 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   `Set-Cookie: c11n_session=…` is renamed to `c11n_blocked=…`, so the upstream
   can neither read nor replace the session. It does get `X-C11n-User` and
   `X-C11n-Role`: an id and a role, no credential (ADR 0002).
+- **Public origin (`C11N_PUBLIC_URL`).** Every config surface sets it:
+  the Helm chart passes `c11n.publicUrl` (explicit `publicUrl`, else
+  `<scheme>://<host>`) into the PocketBase pod, docker-compose defaults it to
+  `http://localhost:8080`, and `scripts/stack.sh` to
+  `http://127.0.0.1:$CADDY_PORT`. Same-origin JSON does not depend on it for
+  browsers: `sameOriginJson()` accepts a request whose `Origin` equals the
+  public origin **or** whose `Sec-Fetch-Site` is `same-origin`, and browsers
+  send that header on every same-origin POST (including the ones that omit
+  `Origin`). A wrong value therefore breaks only clients that omit
+  `Sec-Fetch-Site` — curl scripts, some native/proxy clients — by comparing
+  their `Origin` against the wrong origin; a correct value keeps those working
+  too. The PocketBase JSVM request header map has no `Host`, so the
+  `scheme://host` fallback cannot reconstruct the public origin behind the
+  proxy; setting it explicitly is what makes the non-browser path work.
 - **Cacheability.** `/__c11n/auth/*`, `/__c11n/pb/*` and the gate's answers
   are `Cache-Control: private, no-store`.
 - **Sign-out** posts `/__c11n/auth/logout`, which clears the cookie *and*
   rotates the user's `tokenKey` — signing out everywhere. Any 401 from any
   overlay request (an expired cookie, or a sign-out in another tab) routes the
   page to the sign-in screen.
+- **Long-lived, sliding sessions (6.9).** Sessions last 365 days by default
+  (`C11N_SESSION_TTL_DAYS`, 1..400) and renew while in use. The decision is per
+  presented token — `exp - TTL` is its issue time — so two devices on one
+  account renew independently; `GET /api/c11n/me` says whether this session is
+  older than `min(24 h, TTL/2)` (a day for the year-long default, half the
+  lifetime for a short deployment), and the overlay POSTs
+  `/api/c11n/auth/renew` once per page
+  load when it is. Renewal is a separate route because Caddy's `forward_auth`
+  does not forward the auth subrequest's `Set-Cookie` to the browser. Renewal
+  validates the token first, so a revoked session is never extended; the old
+  token keeps its own `exp`, so revoke is the kill switch rather than renewal.
+- **Revoke (6.9).** Owner/team see a **Members** panel in the sidebar and can
+  revoke a member (`POST /api/c11n/members/{id}/revoke`, same-origin JSON):
+  one targeted UPDATE rotates the target's `tokenKey` (every session dies at
+  once) and sets `disabled`, then the route re-reads the row and refuses to
+  report 200 unless both took. It also **closes the target's open realtime
+  streams** (`subscriptionsBroker().unregister` for every SSE client authed as
+  that user) — the tokenKey rotation alone cannot, because an SSE connection is
+  authenticated once and never re-checked; logout does the same for the
+  caller's own streams. Its unused invite links are spent, and
+  claim/renewal refuse it until a re-invite clears the flag with another
+  targeted update. `disabled` is also in the rules of `comments`, `replies` and
+  `projects` (migration `1767000400`), so a deploy without `pb_hooks` still
+  refuses a revoked token, and the invite/members/revoke routes refuse a
+  disabled caller themselves. Owner manages team/client/agent, team manages
+  clients, owners are not revocable (nor demotable through the invite route)
+  and nobody revokes themselves (ADR 0008).
+- **Targeted updates and `users.updated`.** The identity lifecycle writes
+  (`disabled`, `tokenKey`, and the invite's re-enable) are raw `UPDATE`s, which
+  bypass PocketBase's autodate fields: `users.updated` is NOT bumped by a
+  revoke, a logout or a re-invite. Treat it as the time of the last full-record
+  save, never as a "last changed" clock for identity state. This is deliberate
+  — a full-record save is the lost-update race the targeted UPDATE avoids.
+- **`/api/c11n/members` has no pagination.** It returns the first 500 members
+  (role/email order) plus `hasMore`; a bigger deployment has a flag but no way
+  to page past the cap. Known limit, accepted under ADR 0005's one-deployment-
+  per-site model.
 
 ### 3. Overlay (Vue 3, shadow DOM)
 
@@ -151,6 +236,45 @@ Key mechanics:
 - **Positioning:** [`@floating-ui/dom`](https://floating-ui.com/) for
   composer/popover placement; pins reposition on scroll/resize/mutation via a
   rAF-throttled observer.
+- **Error beacon (6.8):** the overlay reports only failures that reach ITS OWN
+  code, attributed structurally rather than by parsing stacks. Two sources,
+  both overlay code by construction: explicit `reportOverlayError(err, context)`
+  calls from the overlay's own `catch` blocks (the API guard reports 5xx/network
+  failures — a 4xx is the user's answer, not an overlay bug — with `context` as
+  the call site, e.g. `api.request`), and Vue's
+  `app.config.errorHandler` on the overlay's own `createApp` instance
+  (`main.ts`), which fires for errors raised while that instance renders. There
+  is no `window.onerror`/`unhandledrejection` listener, so no host error is
+  ever ATTRIBUTED to the overlay by a global listener. An exception that passes
+  through an overlay `catch` block or the overlay Vue app's error handler — an
+  app-patched `fetch` the overlay calls, a host callback the overlay invokes —
+  IS reported, with its message (query/fragment scrubbed) and only
+  overlay-bundle stack frames. The stack that IS sent is filtered down to
+  frames whose parsed URL
+  **pathname** is exactly `/__c11n/overlay.js` (query and fragment stripped;
+  V8 `at fn (url:l:c)` and WebKit/Firefox `fn@url:l:c` alike). Every other
+  frame — app script, CDN chunk, `eval`, a URL that merely mentions the bundle
+  in its query, prose — is dropped outright, with no `<app frame omitted>`
+  marker; if none survive, no stack is sent. Because the stack never decides
+  attribution, a misparse can lose detail but cannot leak an app URL.
+  **Caveat:** an overlay error that escapes every overlay `catch` and the Vue
+  handler — an unhandled promise rejection in non-component overlay code, a
+  throw from a `setTimeout`/event callback — is NOT reported. Catching it would
+  reintroduce a global listener and stack heuristics.
+  The payload carries message, page key (`pathname` + a router fragment only,
+  never a query or a `#t=`/`#access_token=` fragment), overlay version,
+  `context`, and the filtered stack. Only query strings and fragments are
+  scrubbed, never path segments: a token in a hash-route path
+  (`#/reset/:token`) is stored as the page key and in `overlay_errors.url`,
+  visible to owner/team — an accepted residual (ADR 0010), with per-site
+  redaction regexes as planned future work.
+  Reports are batched client-side (identical message+stack+context counted),
+  POSTed to `/api/c11n/errors` (same-origin JSON), deduped server-side by a
+  unique `(user, signature)` row with an atomic `count` increment (clamped at
+  1e9), capped at 20 new signatures and 60 writes per user per minute. WebKit
+  is exercised by the `<fixture>-webkit` Playwright project, which runs the
+  mobile and error-beacon specs under `devices['iPhone 13']`.
+  Rows live in `overlay_errors`, readable by owner/team only (ADR 0008).
 
 ## Decisions log
 

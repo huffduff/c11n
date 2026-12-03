@@ -13,7 +13,9 @@ import Sidebar from './components/Sidebar.vue'
 import { useSessionStore } from './stores/session'
 import { useCommentsStore } from './stores/comments'
 import { createAnchor } from './lib/anchor'
-import { startPicking, setLastPickedElement } from './lib/picker'
+import { startPicking, isCommentShortcut, setLastPickedElement } from './lib/picker'
+import { setKeySession } from './lib/global-input'
+import { canComment } from './lib/permissions'
 import { normalizePath, onNavigate } from './lib/url'
 
 const session = useSessionStore()
@@ -56,8 +58,38 @@ watch(
 const onBeforeUnload = () => comments.stopRealtime()
 window.addEventListener('beforeunload', onBeforeUnload)
 
-// Mode drives the picker: capture-phase listeners keep body clicks from ever
-// reaching the reviewed SPA while picking.
+// Comment-mode shortcut (task 6.3): `c` enters, `Esc` leaves. The keydown
+// listener itself is installed by lib/global-input.ts at overlay module init —
+// before any app script — so event ORDERING is the overlay's, not the app's.
+// This component supplies the decision only; the module consumes the key when
+// (and only when) it returns true, leaving every other keydown untouched.
+// `isCommentShortcut` decides what counts as typing (inputs in either tree,
+// modifiers, IME composition). `Esc` is deliberately not gated on focus so it
+// still works from the composer's textarea: with the composer open it is the
+// composer's Cancel (discard the draft, stay in comment mode); with no draft
+// it leaves comment mode.
+//
+// Residual: an app window-capture keydown listener registered BEFORE the
+// overlay script still sees the key first (ADR 0004), as does one registered
+// earlier that calls stopImmediatePropagation().
+function handleKeydown(e: KeyboardEvent): boolean {
+  if (!session.isAuthed) return false
+  if (e.key === 'Escape') {
+    if (comments.mode !== 'pick') return false
+    if (comments.pendingAnchor) comments.cancelCompose()
+    else comments.exitPickMode()
+    return true
+  }
+  if (comments.mode === 'pick') return false // already in comment mode
+  if (!canComment(session.me?.role)) return false
+  if (!isCommentShortcut(e, document)) return false
+  comments.enterPickMode()
+  return true
+}
+setKeySession({ handle: handleKeydown })
+
+// Mode drives the picker: the capture layer owns every pointer event, so body
+// clicks can never reach the reviewed SPA while commenting.
 watch(
   () => comments.mode,
   (mode) => {
@@ -82,12 +114,17 @@ onBeforeUnmount(() => {
   stopPicking?.()
   stopNav?.()
   comments.stopRealtime()
+  setKeySession(null)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>
 
 <template>
   <template v-if="session.isAuthed">
+    <!-- Zero-width probe whose CSS height is the mobile toolbar band
+         (64px + env(safe-area-inset-bottom)); lib/chrome.ts measures it so the
+         pin clamp and the toolbar CSS cannot drift apart. -->
+    <div class="c11n-probe" data-c11n-probe aria-hidden="true"></div>
     <!-- Pins live in the shadow root, so the picker's #c11n-root filter
          already keeps pick-mode clicks and pin clicks from fighting. -->
     <PinLayer />

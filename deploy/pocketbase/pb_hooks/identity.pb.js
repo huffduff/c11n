@@ -37,6 +37,13 @@
 // `$app.store()` would be shared across goja Runtimes and crash the process
 // under concurrency.
 
+// ---- 6.9: shared session helpers ------------------------------------------
+// setSessionCookie, sessionNeedsRenewal and sameOriginJson live in
+// `lib/c11n.js`, next to safeNext, and are required INSIDE each handler that
+// uses them (claim, /me, renew, revoke). A function value in `$app.store()`
+// would belong to the loader's goja Runtime and crash the process under
+// concurrency, so only the numeric TTL knobs below go into the store.
+
 // ---- configuration, validated once at load (M8) ---------------------------
 // The two TTL knobs are read ONCE, here, and fail closed to the production
 // default with a stdout warning. A typo must not become a 0-day cookie or a
@@ -58,7 +65,7 @@ const envInt = (name, fallback, min, max) => {
   }
   return value
 }
-$app.store().set("c11n_session_ttl_days", envInt("C11N_SESSION_TTL_DAYS", 14, 1, 30))
+$app.store().set("c11n_session_ttl_days", envInt("C11N_SESSION_TTL_DAYS", 365, 1, 400))
 $app.store().set("c11n_link_ttl_hours", envInt("C11N_LINK_TTL_HOURS", 72, 1, 168))
 $app.store().set("c11n_invite_rate_per_hour", envInt("C11N_INVITE_RATE_PER_HOUR", 30, 1, 10000))
 
@@ -83,7 +90,7 @@ onRecordUpdateRequest((e) => {
   // from migration 1764001100's floor; this hook answers 400 when the rule
   // passes the body through (name), and is the guard that still works if the
   // rule is ever relaxed.
-  const guarded = ["role", "verified", "email"]
+  const guarded = ["role", "verified", "email", "disabled", "sessionIssuedAt"]
   for (let i = 0; i < guarded.length; i++) {
     const field = guarded[i]
     const before = String(original.get(field) ?? "")
@@ -151,6 +158,14 @@ routerAdd("POST", "/api/c11n/invite", (e) => {
   const caller = isSuperuser ? null : e.auth && e.auth.collection().name === "users" ? e.auth : null
   if (!isSuperuser && !caller) {
     return e.json(401, { message: "sign in to invite" })
+  }
+  // 6.9 round-3: `disabled` is enforced here too, not just in claim/renew/me/
+  // session. A revoked account whose token predates the tokenKey rotation (a
+  // superuser flipped the flag by hand) must not use a live token to invite —
+  // least of all itself: the targeted UPDATE below clears `disabled`, so a
+  // disabled caller inviting its own address would un-revoke itself.
+  if (caller && caller.get("disabled")) {
+    return e.json(403, { message: "this account is disabled" })
   }
 
   const body = e.requestInfo().body || {}
@@ -225,13 +240,24 @@ routerAdd("POST", "/api/c11n/invite", (e) => {
   }
 
   if (target) {
-    if (target.get("role") !== role) {
-      target.set("role", role)
+    // 6.9 round 1: an owner is not revocable (ADR 0008), so the invite route
+    // must not be able to demote one first. Without this, owner -> client via
+    // re-invite made the account revocable through the front door. A superuser
+    // keeps the break-glass path; team can never even reach an owner target
+    // (the role check above refuses a non-client target).
+    if (!isSuperuser && target.get("role") === "owner" && role !== "owner") {
+      return e.json(403, { message: "an owner's role cannot be changed by an invite" })
     }
-    if (!target.get("verified")) {
-      target.set("verified", true)
-    }
-    e.app.save(target)
+    // Targeted UPDATE, never a full-record save (round-1 review): a save built
+    // from a snapshot read before a concurrent revoke would write disabled=false
+    // and the OLD tokenKey back, silently undoing the revoke. Only the three
+    // lifecycle columns an invite owns are touched; tokenKey, email and name
+    // are left exactly as they are.
+    e.app
+      .db()
+      .newQuery("UPDATE users SET role = {:role}, verified = 1, disabled = 0 WHERE id = {:id}")
+      .bind({ role: role, id: target.id })
+      .execute()
   } else {
     const users = e.app.findCollectionByNameOrId("users")
     target = new Record(users)
@@ -398,6 +424,23 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
     return fail("link expired or already used")
   }
 
+  // 6.9: resolve + check the account BEFORE spending the link. A disabled
+  // account's link must not be burnt by a claim that could never succeed; the
+  // invite route revokes old unused links on a re-invite anyway, but a clean
+  // 410 here also makes the retry-after-reinvite path obvious.
+  let user = null
+  try {
+    user = e.app.findRecordById("users", invite.get("user"))
+  } catch (err) {
+    user = null
+  }
+  if (!user) {
+    return fail("invite has no user")
+  }
+  if (user.get("disabled")) {
+    return fail("account disabled")
+  }
+
   const claimed = e.app
     .db()
     .newQuery("UPDATE invites SET usedAt = {:now} WHERE id = {:id} AND (usedAt IS NULL OR usedAt = '')")
@@ -408,21 +451,12 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
     return fail("link expired or already used")
   }
 
-  let user = null
-  try {
-    user = e.app.findRecordById("users", invite.get("user"))
-  } catch (err) {
-    user = null
-  }
-  if (!user) {
-    return fail("invite has no user")
-  }
-
   // Session token: a real PocketBase auth token for the user, minted
-  // server-side. `newStaticAuthToken` takes a Go time.Duration, i.e.
-  // NANOseconds (a bare 60 is 60ns and mints an already-expired token), and it
-  // is non-refreshable — which is what we want: the cookie's lifetime is the
-  // session's lifetime, decided here from C11N_SESSION_TTL_DAYS.
+  // server-side and non-refreshable — the cookie's lifetime is the session's
+  // lifetime, decided here from C11N_SESSION_TTL_DAYS. 6.9: the shared helper
+  // sets the cookie. No user row is written: renewal is decided from the
+  // token's own exp (round-1 review), so there is no session clock to stamp
+  // and no full-record save that could undo a concurrent revoke.
   const ttlDays = (() => {
     try {
       const configured = $app.store().get("c11n_session_ttl_days")
@@ -430,25 +464,18 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
     } catch (err) {
       // fall through
     }
-    return 14
+    return 365
   })()
-  const token = user.newStaticAuthToken(ttlDays * 86400 * 1000000000)
-
-  // C11N_COOKIE_SECURE defaults to true; the local e2e stack runs over plain
-  // http on 127.0.0.1 and stack.sh sets it to false there.
-  const secure = ($os.getenv("C11N_COOKIE_SECURE") || "true") !== "false"
-  e.setCookie(
-    new Cookie({
-      name: "c11n_session",
-      value: token,
-      path: "/",
-      maxAge: ttlDays * 86400,
-      secure: secure,
-      httpOnly: true,
-      // 2 is SameSite=Lax (Go's enum: 1 default, 2 lax, 3 strict, 4 none).
-      sameSite: 2,
-    })
-  )
+  try {
+    const setSession = require(`${__hooks}/lib/c11n.js`).setSessionCookie
+    if (typeof setSession !== "function") throw new Error("session helper missing")
+    setSession(e, user, ttlDays)
+  } catch (err) {
+    // Fail closed: no cookie on a half-minted session. The link is spent, so
+    // the user needs a fresh invite; the alternative is a 200 with no session,
+    // which the page would follow into a 302 loop.
+    return e.json(500, { message: "could not start a session" })
+  }
 
   // `next` is only ever a same-origin path (I2). The one validator lives in
   // `lib/c11n.js` and is required here, on this request's Runtime; a missing
@@ -517,6 +544,13 @@ routerAdd("GET", "/api/c11n/session", (e) => {
     } catch (err) {
       user = null
     }
+  }
+
+  if (user && user.get("disabled")) {
+    // 6.9: a revoked account. Its tokenKey was rotated, so a live token should
+    // already fail verification; this is the belt for a token minted before a
+    // superuser flipped the flag by hand. Same answer as "no session".
+    user = null
   }
 
   if (user) {
@@ -596,11 +630,32 @@ routerAdd("GET", "/api/c11n/me", (e) => {
     if (!record || record.collection().name !== "users") {
       return e.json(401, { message: "not signed in" })
     }
+    if (record.get("disabled")) {
+      return e.json(401, { message: "not signed in" })
+    }
+    // 6.9: tell the page whether THIS session is old enough to renew. The
+    // token owns its issue time (exp - configured TTL), so one device's
+    // renewal cannot reset another device's clock.
+    let ttlDays = 365
+    try {
+      const configured = $app.store().get("c11n_session_ttl_days")
+      if (typeof configured === "number") ttlDays = configured
+    } catch (err) {
+      ttlDays = 365
+    }
+    let renew = false
+    try {
+      const decide = require(`${__hooks}/lib/c11n.js`).sessionNeedsRenewal
+      if (typeof decide === "function") renew = decide(token, ttlDays) === true
+    } catch (err) {
+      renew = false
+    }
     return e.json(200, {
       id: record.id,
       email: String(record.get("email") || ""),
       name: String(record.get("name") || ""),
       role: String(record.get("role") || ""),
+      renew: renew,
     })
   } catch (err) {
     return e.json(401, { message: "not signed in" })
@@ -624,8 +679,29 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
       try {
         const record = e.app.findAuthRecordByToken(sessionToken, "auth")
         if (record && record.collection().name === "users") {
+          // Targeted UPDATE, not save() (round-1 review): a full save from this
+          // snapshot could write back a pre-revoke `disabled`/tokenKey.
           record.refreshTokenKey()
-          e.app.save(record)
+          const freshKey = String(record.get("tokenKey") || "")
+          if (freshKey) {
+            e.app
+              .db()
+              .newQuery("UPDATE users SET tokenKey = {:tk} WHERE id = {:id}")
+              .bind({ tk: freshKey, id: record.id })
+              .execute()
+          }
+          // 6.9 round-3: an open realtime stream is already authenticated and
+          // is never re-checked, so rotating the key does not end it. Close
+          // this caller's streams the same way revoke closes the target's.
+          try {
+            const drop = require(`${__hooks}/lib/c11n.js`).dropRealtimeClients
+            if (typeof drop === "function") {
+              const dropped = drop(e.app, record.id)
+              if (dropped) console.log("c11n: logout closed " + dropped + " realtime client(s)")
+            }
+          } catch (err) {
+            // Logout must still succeed: the cookie is cleared below.
+          }
         }
       } catch (err) {
         // Not a live token: nothing to revoke.
@@ -637,8 +713,15 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
   }
 
   // Max-Age=0 with the same name/path/attributes as the session cookie: a
-  // cookie is only cleared when every attribute matches.
-  const secure = ($os.getenv("C11N_COOKIE_SECURE") || "true") !== "false"
+  // cookie is only cleared when every attribute matches. `Secure` comes from
+  // the same helper that mints the cookie (`lib/c11n.js`), so the two cannot
+  // drift. If the require fails, fall back to Secure — the default for an
+  // unset public URL — never to false, which would leave a Secure cookie
+  // behind.
+  let secure = true
+  try {
+    secure = require(`${__hooks}/lib/c11n.js`).sessionCookieSecure()
+  } catch (err) {}
   e.setCookie(
     new Cookie({
       name: "c11n_session",
@@ -652,4 +735,322 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
   )
   // 204: nothing for the overlay to render; the cookie is the whole response.
   return e.noContent(204)
+})
+
+// ---- 6.9: sliding sessions ------------------------------------------------
+// POST /api/c11n/auth/renew — issue a fresh full-lifetime token for a live
+// session. Why a route and not the proxy gate: Caddy's `forward_auth`
+// relays the auth subrequest's status and the headers named in `copy_headers`
+// (X-C11n-User / X-C11n-Role) but NOT its Set-Cookie, so a renewal performed
+// by `/api/c11n/session` would never reach the browser. The overlay calls this
+// once per page load, only when `/api/c11n/me` said `renew: true`.
+//
+// Order matters: the token is VALIDATED first, so a revoked session (tokenKey
+// rotated, or `disabled`) is never renewed. Otherwise a revoked cookie could
+// keep itself alive forever, which is exactly the hole revoke exists to close.
+// The token is not shortened, though: a copied copy of the OLD token stays
+// valid until its own `exp` (up to a year). Revoke, not renewal, is the kill
+// switch; ADR 0006 (amended) records that residual.
+routerAdd("POST", "/api/c11n/auth/renew", (e) => {
+  e.response.header().set("Cache-Control", "private, no-store")
+
+  let sameOrigin = null
+  try {
+    sameOrigin = require(`${__hooks}/lib/c11n.js`).sameOriginJson
+  } catch (err) {
+    sameOrigin = null
+  }
+  if (typeof sameOrigin !== "function") {
+    return e.json(500, { message: "renewal is not configured" })
+  }
+  const refused = sameOrigin(e)
+  if (refused) {
+    return e.json(refused.status, { message: refused.message })
+  }
+
+  // First c11n_session wins, same rule as the gate and /me (M-2).
+  const cookieHeader = String(e.request.header.get("Cookie") || "")
+  const parts = cookieHeader.split(";")
+  let token = ""
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i].trim()
+    if (part.indexOf("c11n_session=") === 0) {
+      token = part.slice("c11n_session=".length)
+      break
+    }
+  }
+  if (!token) {
+    return e.json(401, { message: "not signed in" })
+  }
+
+  let user = null
+  try {
+    const record = e.app.findAuthRecordByToken(token, "auth")
+    if (record && record.collection().name === "users") user = record
+  } catch (err) {
+    user = null
+  }
+  if (!user || user.get("disabled")) {
+    return e.json(401, { message: "not signed in" })
+  }
+
+  let ttlDays = 365
+  try {
+    const configured = $app.store().get("c11n_session_ttl_days")
+    if (typeof configured === "number") ttlDays = configured
+  } catch (err) {
+    ttlDays = 365
+  }
+  // Renew at most once a day per session (or at half a shorter TTL — see
+  // renewalAfterSeconds in lib/c11n.js). The decision is derived from
+  // the token's own exp, so each device has its own clock (round-1 review).
+  let needsRenewal = false
+  try {
+    const decide = require(`${__hooks}/lib/c11n.js`).sessionNeedsRenewal
+    if (typeof decide === "function") needsRenewal = decide(token, ttlDays) === true
+  } catch (err) {
+    needsRenewal = false
+  }
+  if (!needsRenewal) {
+    return e.json(200, { renewed: false })
+  }
+
+  // Re-read the token before writing anything: this closes the gap where a
+  // revoke lands between the first validation and the cookie write. A minted
+  // cookie for a session revoked in that microsecond is already dead at
+  // PocketBase, but answering 401 is the honest answer.
+  try {
+    const recheck = e.app.findAuthRecordByToken(token, "auth")
+    if (!recheck || recheck.collection().name !== "users" || recheck.get("disabled")) {
+      return e.json(401, { message: "not signed in" })
+    }
+  } catch (err) {
+    return e.json(401, { message: "not signed in" })
+  }
+
+  try {
+    const setSession = require(`${__hooks}/lib/c11n.js`).setSessionCookie
+    if (typeof setSession !== "function") throw new Error("session helper missing")
+    setSession(e, user, ttlDays)
+  } catch (err) {
+    return e.json(500, { message: "could not renew the session" })
+  }
+  return e.json(200, {
+    renewed: true,
+    expiresAt: new Date(Date.now() + ttlDays * 86400 * 1000).toISOString(),
+  })
+})
+
+// ---- 6.9: members and revoke ----------------------------------------------
+// GET  /api/c11n/members           — owner/team: who is in the project
+// POST /api/c11n/members/{id}/revoke — owner/team per the ADR 0008 invite
+//                                      rows (owner: team/client/agent; team:
+//                                      client only; nobody revokes an owner,
+//                                      and nobody revokes themselves)
+//
+// A revoke rotates the target's `tokenKey`, which invalidates every auth token
+// ever minted for them (the same mechanism logout uses, with the target as the
+// subject), sets `disabled` so claim/renew/links stay shut until a re-invite,
+// and marks their unused invite links spent.
+// GET /api/c11n/members returns up to 500 members plus `hasMore` (round-1
+// review: the cap used to be silent). One deployment per site means the list
+// is that project's stakeholders anyway; team callers see owner/agent emails
+// just as they see client ones — that is the boundary ADR 0005 draws, not a
+// leak of another project's data.
+routerAdd("GET", "/api/c11n/members", (e) => {
+  e.response.header().set("Cache-Control", "private, no-store")
+  const isSuperuser = e.hasSuperuserAuth()
+  const caller = isSuperuser ? null : e.auth && e.auth.collection().name === "users" ? e.auth : null
+  if (!isSuperuser && !caller) {
+    return e.json(401, { message: "sign in to list members" })
+  }
+  // 6.9 round-3: `disabled` is enforced on every identity route. A revoked
+  // account holding a still-valid token must not be able to read the roster.
+  if (caller && caller.get("disabled")) {
+    return e.json(403, { message: "this account is disabled" })
+  }
+  if (caller) {
+    const callerRole = String(caller.get("role") || "")
+    if (callerRole !== "owner" && callerRole !== "team") {
+      return e.json(403, { message: "your role cannot manage members" })
+    }
+  }
+  let users = []
+  let hasMore = false
+  try {
+    // Fetch one past the cap so `hasMore` is a fact, not a guess.
+    users = e.app.findRecordsByFilter("users", "", "role,email", 501, 0) || []
+    if (users.length > 500) {
+      hasMore = true
+      users = users.slice(0, 500)
+    }
+  } catch (err) {
+    users = []
+  }
+  const items = []
+  for (let i = 0; i < users.length; i++) {
+    const u = users[i]
+    items.push({
+      id: u.id,
+      email: String(u.get("email") || ""),
+      name: String(u.get("name") || ""),
+      role: String(u.get("role") || ""),
+      disabled: !!u.get("disabled"),
+    })
+  }
+  return e.json(200, { items: items, hasMore: hasMore })
+})
+
+routerAdd("POST", "/api/c11n/members/{id}/revoke", (e) => {
+  e.response.header().set("Cache-Control", "private, no-store")
+  let sameOrigin = null
+  try {
+    sameOrigin = require(`${__hooks}/lib/c11n.js`).sameOriginJson
+  } catch (err) {
+    sameOrigin = null
+  }
+  if (typeof sameOrigin !== "function") {
+    return e.json(500, { message: "revoke is not configured" })
+  }
+  const refused = sameOrigin(e)
+  if (refused) {
+    return e.json(refused.status, { message: refused.message })
+  }
+
+  const isSuperuser = e.hasSuperuserAuth()
+  const caller = isSuperuser ? null : e.auth && e.auth.collection().name === "users" ? e.auth : null
+  if (!isSuperuser && !caller) {
+    return e.json(401, { message: "sign in to revoke" })
+  }
+  // 6.9 round-3: `disabled` is enforced on every identity route, revoke
+  // included — a revoked account must not be able to act on the roster.
+  if (caller && caller.get("disabled")) {
+    return e.json(403, { message: "this account is disabled" })
+  }
+
+  let targetId = ""
+  try {
+    targetId = String(e.request.pathValue("id") || "")
+  } catch (err) {
+    targetId = ""
+  }
+  if (!targetId) {
+    // Older/hand-rolled routers expose only the path; the route pattern is
+    // /api/c11n/members/{id}/revoke, so the id is the second-to-last segment.
+    const segments = String(e.request.url.path || "").split("/")
+    if (segments.length >= 2) targetId = segments[segments.length - 2]
+  }
+  if (!targetId) {
+    return e.json(400, { message: "a member id is required" })
+  }
+
+  let target = null
+  try {
+    target = e.app.findRecordById("users", targetId)
+  } catch (err) {
+    target = null
+  }
+  if (!target) {
+    return e.json(404, { message: "no such member" })
+  }
+
+  if (caller) {
+    if (target.id === caller.id) {
+      // Also covers the owner: ending your own session is Logout, and a
+      // self-revoke would leave the owner with no way back in.
+      return e.json(403, { message: "you cannot revoke yourself" })
+    }
+    const callerRole = String(caller.get("role") || "")
+    const targetRole = String(target.get("role") || "")
+    if (callerRole === "owner") {
+      if (targetRole === "owner") {
+        return e.json(403, { message: "an owner account cannot be revoked" })
+      }
+      // team, client and agent are all fair game.
+    } else if (callerRole === "team") {
+      if (targetRole !== "client") {
+        return e.json(403, { message: "team members can only revoke clients" })
+      }
+    } else {
+      return e.json(403, { message: "your role cannot revoke members" })
+    }
+  }
+
+  // Round-1 review: the revoke is ONE targeted UPDATE, never a save() of the
+  // record read above. A save writes every column from that snapshot, so a
+  // concurrent renew/claim/invite that read the same row before this point
+  // could write disabled=false and the OLD tokenKey back afterwards (reproduced:
+  // revoke 200, stale save, /me 200 again). A single UPDATE cannot lose that
+  // race: whichever statement lands last, the other never rewrites these two
+  // columns.
+  //
+  // The new tokenKey is generated from a fresh read (refreshTokenKey is the
+  // same call logout uses), then written with `disabled` in the same statement.
+  const oldKey = String(target.get("tokenKey") || "")
+  let freshKey = ""
+  try {
+    const fresh = e.app.findRecordById("users", targetId)
+    fresh.refreshTokenKey()
+    freshKey = String(fresh.get("tokenKey") || "")
+  } catch (err) {
+    freshKey = ""
+  }
+  if (!freshKey) {
+    return e.json(500, { message: "could not revoke the member" })
+  }
+  try {
+    e.app
+      .db()
+      .newQuery("UPDATE users SET disabled = 1, tokenKey = {:tk} WHERE id = {:id}")
+      .bind({ tk: freshKey, id: targetId })
+      .execute()
+  } catch (err) {
+    return e.json(500, { message: "could not revoke the member" })
+  }
+
+  // Re-read: a 200 must mean the revoke is actually on the row. If either
+  // column is not what was written, the revoke is NOT reported as success.
+  let confirmed = null
+  try {
+    confirmed = e.app.findRecordById("users", targetId)
+  } catch (err) {
+    confirmed = null
+  }
+  if (
+    !confirmed ||
+    confirmed.get("disabled") !== true ||
+    String(confirmed.get("tokenKey") || "") !== freshKey ||
+    String(confirmed.get("tokenKey") || "") === oldKey
+  ) {
+    return e.json(500, { message: "could not verify the revoke" })
+  }
+
+  // 6.9 round-3: kill the target's OPEN realtime streams. The tokenKey rotation
+  // above ends the next HTTP request, but an SSE connection authenticated
+  // before it is never re-checked — without this, a revoked client keeps
+  // receiving new comments live until it reconnects. Best effort: a broker
+  // failure must not turn a verified revoke into a 500.
+  let realtimeClosed = 0
+  try {
+    const drop = require(`${__hooks}/lib/c11n.js`).dropRealtimeClients
+    if (typeof drop === "function") realtimeClosed = drop(e.app, targetId)
+  } catch (err) {
+    realtimeClosed = 0
+  }
+  if (realtimeClosed) console.log("c11n: revoke closed " + realtimeClosed + " realtime client(s)")
+
+  // Same rule as the invite route's M7: every unused link is a credential, so
+  // a revoke spends them all. The target's used links stay for the audit trail.
+  try {
+    e.app
+      .db()
+      .newQuery("UPDATE invites SET usedAt = {:now} WHERE user = {:uid} AND (usedAt IS NULL OR usedAt = '')")
+      .bind({ now: new Date().toISOString(), uid: target.id })
+      .execute()
+  } catch (err) {
+    // The session is already dead; a leftover unused link is harmless because
+    // claim refuses a disabled account.
+  }
+
+  return e.json(200, { disabled: true, user: target.id, realtimeClosed: realtimeClosed })
 })

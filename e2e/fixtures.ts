@@ -84,6 +84,7 @@ export interface PbComment {
   resolved: boolean
   created: string
   updated: string
+  editedAt?: string
 }
 
 const repoRoot = path.resolve(__dirname, '..')
@@ -452,6 +453,7 @@ export interface PbReply {
   body: string
   author: string
   created: string
+  editedAt?: string
 }
 
 /** Replies of one comment, as stored (superuser view: no rule filtering). */
@@ -708,4 +710,118 @@ export async function patchInvite(id: string, data: Record<string, unknown>): Pr
 export async function isolatedRequest(): Promise<APIRequestContext> {
   const creds = readCreds()
   return request.newContext({ baseURL: creds.baseUrl })
+}
+
+// ---- 6.9: members, revoke and session renewal -----------------------------
+
+export interface MemberRow {
+  id: string
+  email: string
+  name: string
+  role: Role
+  disabled: boolean
+}
+
+/**
+ * Headers the identity hook routes require: a bearer is how a browser reaches
+ * them through the proxy, and the same-origin check accepts the deployment's
+ * public origin. Direct-to-PocketBase calls in fixtures still have to send it.
+ */
+async function identityHookHeaders(token: string | null): Promise<Record<string, string>> {
+  return {
+    'content-type': 'application/json',
+    origin: readCreds().baseUrl,
+    'sec-fetch-site': 'same-origin',
+    ...(token ? { authorization: token } : {}),
+  }
+}
+
+/** GET /api/c11n/members as `token` (null = anonymous), straight to PocketBase. */
+export async function membersAs(
+  request: APIRequestContext,
+  token: string | null,
+): Promise<{ status: number; items: MemberRow[]; text: string }> {
+  const res = await request.get(`${readCreds().pbUrl}/api/c11n/members`, {
+    headers: await identityHookHeaders(token),
+  })
+  const text = await res.text()
+  let items: MemberRow[] = []
+  try {
+    items = ((JSON.parse(text) as { items?: MemberRow[] }).items ?? []) as MemberRow[]
+  } catch {
+    // error pages are not JSON
+  }
+  return { status: res.status(), items, text }
+}
+
+/**
+ * POST /api/c11n/members/{id}/revoke as `token`. Returns the raw status: the
+ * matrix spec asserts every cell, allowed and denied.
+ */
+export async function revokeAs(
+  request: APIRequestContext,
+  token: string | null,
+  userId: string,
+  options: { origin?: string } = {},
+): Promise<{ status: number; text: string }> {
+  const headers = await identityHookHeaders(token)
+  // A browser sends Origin AND Sec-Fetch-Site. When a spec fakes a foreign
+  // Origin it must not also send same-origin, or the OR in the guard would
+  // accept the request.
+  if (options.origin !== undefined) {
+    headers.origin = options.origin
+    delete headers['sec-fetch-site']
+  }
+  const res = await request.post(`${readCreds().pbUrl}/api/c11n/members/${userId}/revoke`, {
+    headers,
+    data: {},
+  })
+  return { status: res.status(), text: await res.text() }
+}
+
+/** PATCH a user as superuser (role/state changes in specs that need them). */
+export async function patchUser(id: string, data: Record<string, unknown>): Promise<void> {
+  const creds = readCreds()
+  const res = await (await ctx()).patch(`${creds.pbUrl}/api/collections/users/records/${id}`, {
+    headers: { authorization: await superuserTokenFor() },
+    data,
+  })
+  if (!res.ok()) throw new Error(`patchUser -> ${res.status()} ${await res.text()}`)
+}
+
+export interface RenewResult {
+  status: number
+  setCookie?: string
+  json?: { renewed?: boolean; expiresAt?: string; message?: string }
+  body: string
+}
+
+/**
+ * POST the renewal route through the proxy with a session cookie (the browser
+ * path is the same request). `origin` defaults to the public origin; a spec
+ * passes another one to prove the CSRF guard.
+ */
+export async function renewSession(
+  request: APIRequestContext,
+  sessionTokenValue: string,
+  options: { origin?: string; contentType?: string } = {},
+): Promise<RenewResult> {
+  const creds = readCreds()
+  const res = await request.post(`${creds.baseUrl}/__c11n/auth/renew`, {
+    headers: {
+      cookie: `c11n_session=${sessionTokenValue}`,
+      'content-type': options.contentType ?? 'application/json',
+      origin: options.origin ?? creds.baseUrl,
+    },
+    data: {},
+    maxRedirects: 0,
+  })
+  const body = await res.text()
+  let json: RenewResult['json']
+  try {
+    json = body ? (JSON.parse(body) as RenewResult['json']) : undefined
+  } catch {
+    // error pages are HTML
+  }
+  return { status: res.status(), setCookie: res.headers()['set-cookie'], json, body }
 }

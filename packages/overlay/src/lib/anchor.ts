@@ -1,4 +1,5 @@
 import { finder } from '@medv/finder'
+import { captureContext } from './context'
 
 const HOST_ID = 'c11n-root'
 const HOST_SELECTOR = `#${HOST_ID}`
@@ -7,6 +8,10 @@ export interface AnchorMeta {
   tag: string
   text: string
   rect: { x: number; y: number; width: number; height: number }
+  /** Reviewer context (6.4); absent on legacy anchors and on the EMPTY_META stub. */
+  viewport?: { width: number; height: number }
+  devicePixelRatio?: number
+  userAgent?: string
 }
 
 export interface Anchor {
@@ -31,12 +36,14 @@ export function createAnchor(el: Element): Anchor {
   }
   const selector = finder(el, { root: document.body })
   const rect = el.getBoundingClientRect()
+  const context = captureContext()
   return {
     selector,
     meta: {
       tag: el.tagName.toLowerCase(),
       text: (el.textContent ?? '').trim().slice(0, 80),
       rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      ...context,
     },
   }
 }

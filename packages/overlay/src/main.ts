@@ -1,8 +1,21 @@
+// FIRST, before anything that could run app code: installs the comment-mode
+// window-capture listeners at module init (lib/global-input.ts). Import order
+// is the contract — an app listener registered earlier would win instead.
+import './lib/global-input'
+import { handleOverlayVueError } from './lib/errors'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import cssText from './styles.css?inline'
 
+// 6.8: structural attribution. Vue calls this for errors raised while the
+// overlay's own app renders, so it is ours without looking at a stack. There
+// is deliberately no window error/unhandledrejection listener: no host error
+// is ATTRIBUTED to the overlay by a global listener, though one that passes
+// through an overlay catch (an app-patched fetch the overlay calls) or this
+// handler IS reported. The trade-off: an overlay error that escapes both this
+// handler and an overlay catch (e.g. an unhandled rejection in non-component
+// code) is not reported.
 function mount() {
   if (document.getElementById('c11n-root')) return
   const host = document.createElement('div')
@@ -14,7 +27,9 @@ function mount() {
   shadow.appendChild(style)
   const target = document.createElement('div')
   shadow.appendChild(target)
-  createApp(App).use(createPinia()).mount(target)
+  const app = createApp(App)
+  app.config.errorHandler = handleOverlayVueError
+  app.use(createPinia()).mount(target)
 }
 
 document.readyState === 'loading'

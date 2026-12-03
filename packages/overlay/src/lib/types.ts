@@ -17,6 +17,16 @@ export interface InviteResult {
   expiresAt: string
 }
 
+/** A project member, as GET /api/c11n/members returns it (6.9). */
+export interface Member {
+  id: string
+  email: string
+  name: string
+  role: Role
+  /** Revoked accounts stay listed until re-invited. */
+  disabled: boolean
+}
+
 /** A comment record as stored in the backend, mapped for the UI. */
 export interface CommentRec {
   id: string
@@ -31,6 +41,8 @@ export interface CommentRec {
   resolved: boolean
   created: string
   updated: string
+  /** Set by the backend only when `body` was rewritten (6.6). */
+  editedAt?: string
 }
 
 /** A reply on a comment thread. */
@@ -41,6 +53,8 @@ export interface ReplyRec {
   author: string
   authorName?: string
   created: string
+  /** Set by the backend only when `body` was rewritten (6.6). */
+  editedAt?: string
 }
 
 /** Payload for creating a comment; author is injected by the backend. */

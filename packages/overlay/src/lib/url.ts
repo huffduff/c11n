@@ -76,6 +76,44 @@ export function normalizePath(href: string): string {
 }
 
 /**
+ * Page identity for the error beacon: `pathname` plus a router fragment, and
+ * nothing else.
+ *
+ * The real query is never identity here and is always dropped — a review link
+ * can carry a token. A fragment is kept only under the ADR 0010 rule (`#/` or
+ * `#!/`, hash-routed apps), and even then a query INSIDE the router part
+ * (`#/reset?token=x`, c11n's own magic link `#t=<token>`, OAuth's
+ * `#access_token=…`) is removed rather than normalized: any of those can hold
+ * a bearer, and the beacon has no use for it. Non-router fragments are anchors
+ * and are dropped with the query.
+ *
+ * Malformed input degrades to `''` (identity unknown), never to the raw href:
+ * the whole point is that an unparseable string might still leak a token.
+ */
+export function beaconPageKey(href?: string): string {
+  let input = href
+  if (input === undefined) {
+    try {
+      input = location.href
+    } catch {
+      return ''
+    }
+  }
+  let url: URL
+  try {
+    url = new URL(input, 'http://x')
+  } catch {
+    return ''
+  }
+  const fragment = url.hash
+  if (!ROUTER_FRAGMENT.test(fragment)) return url.pathname
+  const route = fragment.slice(fragment.startsWith('#!/') ? 3 : 2)
+  const queryAt = route.indexOf('?')
+  const routePath = queryAt === -1 ? route : route.slice(0, queryAt)
+  return `${url.pathname}#/${routePath}`
+}
+
+/**
  * Fire `cb` with `normalizePath(location.href)` whenever the SPA navigates
  * (pushState / replaceState / popstate / hashchange), but only when the
  * normalized path actually changed since the last emit.

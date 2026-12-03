@@ -6,7 +6,38 @@ import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, CommentRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
+import { clampPin, paintableViewport, PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
 import PinLayer from '../src/components/PinLayer.vue'
+
+/**
+ * jsdom's documentElement reports clientWidth/clientHeight 0 (it has no layout),
+ * and PinLayer clamps to that paintable viewport. Pin the numbers the browser
+ * would have. They are deliberately NOT jsdom's window defaults (1024×768):
+ * if PinLayer ever fell back to innerWidth/innerHeight, the assertions below
+ * would still pass on a 1024×768 stub, so the stub must differ.
+ */
+const VIEWPORT_WIDTH = 900
+const VIEWPORT_HEIGHT = 640
+
+/** Own-property override on a jsdom object, cleared by restoreViewport(). */
+function setProp(target: object, prop: string, value: unknown): void {
+  Object.defineProperty(target, prop, { configurable: true, value })
+}
+
+function stubPaintableViewport(width = VIEWPORT_WIDTH, height = VIEWPORT_HEIGHT): void {
+  setProp(document.documentElement, 'clientWidth', width)
+  setProp(document.documentElement, 'clientHeight', height)
+}
+
+function restoreViewport(): void {
+  for (const prop of ['clientWidth', 'clientHeight']) {
+    delete (document.documentElement as unknown as Record<string, unknown>)[prop]
+    delete (document.body as unknown as Record<string, unknown>)[prop]
+  }
+  delete (document as unknown as Record<string, unknown>).compatMode
+  delete (window as unknown as Record<string, unknown>).innerWidth
+  delete (window as unknown as Record<string, unknown>).innerHeight
+}
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
   return {
@@ -32,12 +63,18 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    renew: vi.fn().mockResolvedValue(undefined),
+    listMembers: vi.fn().mockResolvedValue([]),
+    revokeMember: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn(),
     me: vi.fn().mockReturnValue(null),
     listComments: vi.fn().mockResolvedValue([]),
     createComment: vi.fn(),
     setResolved: vi.fn().mockResolvedValue(undefined),
     deleteComment: vi.fn().mockResolvedValue(undefined),
+    editComment: vi.fn(),
+    editReply: vi.fn(),
+    deleteReply: vi.fn().mockResolvedValue(undefined),
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
@@ -150,6 +187,37 @@ describe('comments store resolvePins', () => {
   })
 })
 
+describe('paintableViewport', () => {
+  afterEach(restoreViewport)
+
+  it('uses documentElement.clientWidth/Height in standards mode', () => {
+    expect(document.compatMode).toBe('CSS1Compat')
+    stubPaintableViewport(900, 640)
+    setProp(document.body, 'clientWidth', 700) // must be ignored here
+    setProp(document.body, 'clientHeight', 2400)
+
+    expect(paintableViewport(document)).toEqual({ width: 900, height: 640 })
+  })
+
+  it('uses body.clientWidth/Height in quirks mode, where documentElement.clientHeight is the document height', () => {
+    setProp(document, 'compatMode', 'BackCompat')
+    // The browser numbers: documentElement is the document, body is the viewport.
+    stubPaintableViewport(1200, 2000)
+    setProp(document.body, 'clientWidth', 900)
+    setProp(document.body, 'clientHeight', 640)
+
+    expect(paintableViewport(document)).toEqual({ width: 900, height: 640 })
+  })
+
+  it('falls back to innerWidth/innerHeight when the element reports 0', () => {
+    stubPaintableViewport(0, 0)
+    setProp(window, 'innerWidth', 777)
+    setProp(window, 'innerHeight', 555)
+
+    expect(paintableViewport(document)).toEqual({ width: 777, height: 555 })
+  })
+})
+
 describe('PinLayer.vue', () => {
   let pinia: Pinia
   let wrapper: VueWrapper | null = null
@@ -161,6 +229,7 @@ describe('PinLayer.vue', () => {
       return 0
     })
     vi.stubGlobal('cancelAnimationFrame', () => {})
+    stubPaintableViewport()
     setActivePinia((pinia = createPinia()))
     setBackend(makeMockBackend())
     seedDom()
@@ -170,6 +239,7 @@ describe('PinLayer.vue', () => {
     wrapper?.unmount()
     wrapper = null
     vi.unstubAllGlobals()
+    restoreViewport()
   })
 
   function mountLayer(items: CommentRec[]) {
@@ -199,9 +269,47 @@ describe('PinLayer.vue', () => {
     const { wrapper } = mountLayer([c1()])
 
     const style = wrapper.find('.c11n-pin').attributes('style') ?? ''
-    // jsdom rects are all zeros → right+4 / top-4
+    // jsdom rects are all zeros → right+4 / top-4, then clamped to the margin.
     expect(style).toContain('left: 4px')
-    expect(style).toContain('top: -4px')
+    expect(style).toContain('top: 4px')
+  })
+
+  // Round-3 review: a reviewed page without a doctype is in quirks mode, and
+  // there documentElement.clientHeight is the DOCUMENT height. The clamp has to
+  // switch to body.clientHeight (the viewport), or an anchor below the fold is
+  // "inside the viewport" by document coordinates and its pin is drawn off
+  // screen — and the pin for an off-screen anchor is never hidden.
+  const fakeRect = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+
+  function quirksViewport(): void {
+    setProp(document, 'compatMode', 'BackCompat')
+    stubPaintableViewport(1200, 2000) // documentElement: document-sized
+    setProp(document.body, 'clientWidth', 900)
+    setProp(document.body, 'clientHeight', 640)
+  }
+
+  it('hides a below-the-fold pin in quirks mode (body.clientHeight, not document height)', () => {
+    quirksViewport()
+    // 1000px down: outside the 640px viewport, inside the 2000px document.
+    const el = document.querySelector('#alpha') as HTMLElement
+    el.getBoundingClientRect = () => fakeRect(100, 1000, 50, 20)
+
+    const { wrapper } = mountLayer([c1()])
+
+    expect(wrapper.find('.c11n-pin').attributes('style') ?? '').toContain('display: none')
+  })
+
+  it('clamps to body.clientWidth in quirks mode', () => {
+    quirksViewport()
+    const el = document.querySelector('#alpha') as HTMLElement
+    el.getBoundingClientRect = () => fakeRect(0, 100, 1000, 20)
+
+    const { wrapper } = mountLayer([c1()])
+
+    const style = wrapper.find('.c11n-pin').attributes('style') ?? ''
+    expect(style).toContain('left: 874px') // 900 - margin 4 - PIN_SIZE 22
+    expect(style).not.toContain('display: none')
   })
 
   it('clicking a pin opens its thread', async () => {
@@ -293,6 +401,7 @@ describe('PinLayer.vue inside a shadow root', () => {
       return frameQueue.length
     })
     vi.stubGlobal('cancelAnimationFrame', () => {})
+    stubPaintableViewport()
     setActivePinia((pinia = createPinia()))
     setBackend(makeMockBackend())
     seedDom()
@@ -302,6 +411,7 @@ describe('PinLayer.vue inside a shadow root', () => {
     wrapper?.unmount()
     wrapper = null
     vi.unstubAllGlobals()
+    restoreViewport()
   })
 
   it('shows the pin of an element that appears after mount', async () => {
@@ -359,6 +469,64 @@ describe('PinLayer.vue inside a shadow root', () => {
 
     expect(store.orphans.map((c) => c.id)).toEqual(['c2'])
     expect(host.shadowRoot!.querySelectorAll('.c11n-pin')).toHaveLength(0)
+  })
+})
+
+// 6.2: the placement math, without a layout engine. The browser e2e proves the
+// result lands on screen; these pin the numbers down.
+describe('clampPin', () => {
+  const box = (left: number, top: number, width: number, height: number) => ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+  })
+  const desktop = { viewportWidth: 1280, viewportHeight: 720 }
+
+  it('sits just right of the element, level with its top', () => {
+    expect(clampPin(box(100, 50, 80, 30), desktop)).toEqual({ left: 184, top: 46 })
+  })
+
+  it('clamps a full-width element inside the viewport at 1280', () => {
+    const placed = clampPin(box(0, 200, 1280, 40), desktop)
+    expect(placed).toEqual({ left: 1280 - 4 - PIN_SIZE, top: 196 })
+    expect(placed!.left + PIN_SIZE).toBe(1280 - 4)
+  })
+
+  it('clamps a full-width element inside the viewport at 375', () => {
+    const placed = clampPin(box(0, 200, 375, 40), { viewportWidth: 375, viewportHeight: 720 })
+    expect(placed).toEqual({ left: 375 - 4 - PIN_SIZE, top: 196 })
+    expect(placed!.left).toBeGreaterThanOrEqual(0)
+  })
+
+  it('reserves the open sidebar on the right', () => {
+    const placed = clampPin(box(0, 100, 1280, 40), { ...desktop, rightInset: SIDEBAR_WIDTH })
+    expect(placed!.left).toBe(1280 - 4 - SIDEBAR_WIDTH - PIN_SIZE)
+  })
+
+  it('never pushes a pin left of the margin when the insets exceed the viewport', () => {
+    const placed = clampPin(box(0, 100, 200, 40), { viewportWidth: 200, viewportHeight: 400, rightInset: 320 })
+    expect(placed!.left).toBe(4)
+  })
+
+  it('keeps the top inside the viewport and clear of the toolbar band', () => {
+    // Element above the fold: pin would start at -4.
+    expect(clampPin(box(10, 0, 50, 20), desktop)!.top).toBe(4)
+    // Element at the bottom: pin would sit under the toolbar.
+    const bottom = clampPin(box(10, 700, 50, 20), { ...desktop, bottomInset: TOOLBAR_RESERVE })!
+    expect(bottom.top).toBe(720 - 4 - TOOLBAR_RESERVE - PIN_SIZE)
+  })
+
+  it('returns null when the anchor is entirely outside the viewport', () => {
+    expect(clampPin(box(10, -80, 50, 20), desktop)).toBeNull() // scrolled above
+    expect(clampPin(box(1300, 100, 50, 20), desktop)).toBeNull() // off to the right
+  })
+
+  it('keeps the pin on screen when the element is only partly visible', () => {
+    const placed = clampPin(box(-60, 100, 100, 40), desktop)
+    expect(placed).toEqual({ left: 44, top: 96 })
   })
 })
 

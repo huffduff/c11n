@@ -290,6 +290,54 @@ function collectNetwork(page: Page): Network {
 }
 
 /**
+ * Resolve when the overlay's per-page comment-list GET for `path` has
+ * answered. Register it BEFORE the action that triggers the load (a reload,
+ * a same-document route change): the response is the barrier, not a quiet
+ * window. A navigation while a list is in flight cancels it
+ * (net::ERR_ABORTED), which is the harness's abort, not the proxy's — and the
+ * network assertion bounds that count.
+ */
+function waitForCommentList(page: Page, path: string): Promise<unknown> {
+  return page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/collections/comments/records') &&
+      decodeURIComponent(res.url()).includes(`path = "${path}"`),
+  )
+}
+
+/**
+ * The overlay's comment-list GETs seen from this call on, as response
+ * promises. The realworld landing issues a burst of them: `/` at boot, then
+ * `/#/` when the hash router rewrites, then again after the app's own login
+ * navigates (`/#/login` → `/` → `/#/`). `settleAll()` awaits the RESPONSE of
+ * every one seen so far — and re-checks after each batch, so a request issued
+ * while waiting is awaited too. No quiet window: a navigation after it returns
+ * has nothing in flight to cancel.
+ */
+function trackCommentLists(page: Page): { settleAll: () => Promise<void> } {
+  const pending: Array<Promise<unknown>> = []
+  page.on('request', (req) => {
+    if (!req.url().includes('/api/collections/comments/records')) return
+    // response() resolves to null on failure, so an aborted GET still clears.
+    pending.push(req.response().then(() => undefined, () => undefined))
+  })
+  return {
+    async settleAll(): Promise<void> {
+      // Bounded, not a proof: the loop waits for requests still in flight,
+      // but a document that fires another list request on every response
+      // could keep it going. 10 rounds is a flake ceiling — past it we return
+      // with a request possibly in flight, rather than hang the test.
+      for (let round = 0; round < 10; round++) {
+        const batch = pending.slice()
+        if (batch.length === 0) return
+        await Promise.all(batch)
+        if (pending.length === batch.length) return
+      }
+    },
+  }
+}
+
+/**
  * A context on the upstream itself: no proxy, the same API mocks, and the same
  * viewport as the proxy-side page (the app's layout responds to width, and a
  * different window size would make "same console output" a description of two
@@ -346,7 +394,11 @@ async function appSignIn(page: Page): Promise<void> {
 /** Create one c11n comment on `anchor` through the overlay's own UI. */
 async function commentOn(page: Page, anchor: string, body: string): Promise<void> {
   await page.locator('.c11n-mode-toggle').click()
-  await page.locator(anchor).click()
+  // Comment mode's capture layer owns the pointer: click its point, not the
+  // app element (which the layer covers).
+  await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+  const box = (await page.locator(anchor).first().boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(page.locator('.c11n-composer textarea')).toBeVisible()
   await page.locator('.c11n-composer textarea').fill(body)
   await page.locator('.c11n-composer-save').click()
@@ -537,6 +589,44 @@ test.describe('realworld upstream compatibility', () => {
     })
   }
 
+  /**
+   * 6.3 on a third-party app: comment mode's capture layer must swallow an
+   * in-app navigation on the realworld SPA too (hash router, own navbar link),
+   * and browse mode must leave the app alone. The click is the real pointer at
+   * the link's coordinates — the layer covers the app, so a locator click would
+   * fail Playwright's hit-target check.
+   */
+  test('comment mode on a realworld article swallows an in-app navigation', async ({ page }) => {
+    await installApiMocks(page.context())
+    await signInAs(page)
+    await landingReady(page)
+    await page.goto(ARTICLE_PATH)
+    await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
+
+    await page.keyboard.press('c')
+    await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+    await expect(page.locator('.c11n-mode-banner')).toContainText('Comment mode')
+
+    const home = page.getByRole('link', { name: 'Home', exact: true })
+    const box = (await home.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+    expect(page.url(), 'the app link did not navigate in comment mode').toContain(ARTICLE_PATH)
+    await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
+
+    // Esc with the composer open cancels the draft and stays in comment mode;
+    // a second Esc leaves it: the same link then navigates normally.
+    await expect(page.locator('.c11n-composer')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.c11n-composer')).toHaveCount(0)
+    await expect(page.locator('.c11n-capture-layer')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.c11n-capture-layer')).toHaveCount(0)
+    await home.click()
+    await expect(page).toHaveURL(/#\/$/)
+    await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
+  })
+
   test('the HMR websocket connects through the proxy', async ({ page }) => {
     const mocked = await installApiMocks(page.context())
     const consoleText: string[] = []
@@ -567,6 +657,10 @@ test.describe('realworld upstream compatibility', () => {
     const mocked = await installApiMocks(page.context())
     const errors = collectErrors(page)
     const net = collectNetwork(page)
+    // The landing can issue two lists (`/` at boot, then `/#/` once the hash
+    // router rewrites); track both from before the claim and await their
+    // responses before navigating away.
+    const lists = trackCommentLists(page)
 
     await signInAs(page)
     await landingReady(page)
@@ -586,6 +680,13 @@ test.describe('realworld upstream compatibility', () => {
     // Settings: a document load of a page that only exists when signed in.
     await expect.poll(() => net.realtimeStreams).toBeGreaterThan(0)
     const streamsBefore = net.realtimeStreams
+    // Let the LANDING route's comment lists answer before navigating away.
+    // Under load a list is still in flight when Settings is clicked, and that
+    // navigation cancels it — together with the settings list a moment later,
+    // which is how this check once measured 2. One list in flight per
+    // navigation keeps the cancellable count at the bound below. (The settings
+    // route's own list is awaited immediately below, before its reload.)
+    await lists.settleAll()
     errors.clear()
     // The overlay fetches the new route's comment list as soon as the path
     // changes (ADR 0010); let that answer before reloading. A reload mid-fetch
@@ -602,6 +703,10 @@ test.describe('realworld upstream compatibility', () => {
     // the chunk request, which is the harness's abort, not the proxy's).
     await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
     await settingsComments
+    // The reload boots the overlay anew and it fetches the settings list
+    // again; register the wait first so the response is the barrier before the
+    // logout navigation (which would otherwise cancel it and count an abort).
+    const settingsReloadComments = waitForCommentList(page, '/#/settings')
     await page.reload()
     await expect(page.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
     await expect(page.locator('.c11n-toolbar')).toBeVisible()
@@ -618,7 +723,15 @@ test.describe('realworld upstream compatibility', () => {
       await directPage.goto(`${UPSTREAM}/#/login`)
       await directPage.locator('.auth-page form').waitFor()
       await appSignIn(directPage)
+      // appSignIn returns when the nav shows the username, but the app's own
+      // router.push('/') after login finalises a beat later and rewrites any
+      // hash we navigate to back to '#/'. Same barrier as the proxy leg above:
+      // wait for the feed the initial navigation settles on, so the settings
+      // goto below is not racing it.
+      await landingReady(directPage)
       await directPage.goto(`${UPSTREAM}/#/settings`)
+      await expect(directPage).toHaveURL(/#\/settings$/)
+      await expect(directPage.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
       await directPage.reload()
       await expect(directPage.getByRole('heading', { name: 'Your Settings' })).toBeVisible()
       await directPage.waitForTimeout(750)
@@ -636,15 +749,20 @@ test.describe('realworld upstream compatibility', () => {
     expect(net.failed, 'failed same-origin requests on /#/settings').toEqual([])
     // Same one-GET-at-a-time argument as the per-route checks, and measured:
     // this path produced 0. Two boundaries exist (landing → /#/settings
-    // same-document, /#/settings → reload) but the settings list's response is
-    // awaited above before the reload, so only the landing GET could be the
-    // one cancelled. More than one means overlapping list GETs.
+    // same-document, /#/settings → reload); the landing's lists are settled
+    // before clicking and the settings list's response is awaited before the
+    // reload, so nothing should be cancelled. The bound of one stays as the
+    // flake ceiling; more than one means overlapping list GETs.
     expect(
       net.abortedCommentLists.length,
       'comment-list loads cancelled by navigation on /#/settings',
     ).toBeLessThanOrEqual(1)
 
     // Sign out through the app's own control (Settings.vue → updateUser(null)).
+    // The post-reload settings list has answered by now: logging out is another
+    // navigation, and it must not be the one that cancels an in-flight load.
+    await settingsReloadComments
+    await lists.settleAll()
     await page.getByRole('button', { name: 'Logout' }).click()
     await expect(page).toHaveURL(/#\/$/)
     await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()

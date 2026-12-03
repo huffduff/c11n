@@ -28,12 +28,18 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    renew: vi.fn().mockResolvedValue(undefined),
+    listMembers: vi.fn().mockResolvedValue([]),
+    revokeMember: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn(),
     me: vi.fn().mockReturnValue(null),
     listComments: vi.fn().mockResolvedValue([]),
     createComment: vi.fn(),
     setResolved: vi.fn().mockResolvedValue(undefined),
     deleteComment: vi.fn().mockResolvedValue(undefined),
+    editComment: vi.fn(),
+    editReply: vi.fn(),
+    deleteReply: vi.fn().mockResolvedValue(undefined),
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
@@ -150,8 +156,14 @@ describe('Sidebar.vue', () => {
     await wrapper.find('.c11n-sidebar-row').trigger('click')
 
     expect(store.activeCommentId).toBe('c-here')
+    // ADR 0004: the flash is a ring inside the shadow root, not a write to
+    // the reviewed element.
     const el = document.querySelector('#alpha')!
-    expect(el.classList.contains('c11n-flash')).toBe(true)
+    expect(el.getAttribute('style')).toBeNull()
+    expect(el.getAttribute('class')).toBeNull()
+    const box = document.querySelector('.c11n-highlight') as HTMLElement | null
+    expect(box).not.toBeNull()
+    expect(box!.style.display).toBe('block')
   })
 
   it('renders seq number in sidebar row when present', () => {
@@ -161,13 +173,15 @@ describe('Sidebar.vue', () => {
     expect(seq.text()).toBe('#17')
   })
 
-  // Review fix (Task 12 blocker): rapid double-click must never leave the
-  // flash outline behind permanently on the reviewed page.
-  it('double-clicking a row restores the original outline after the flash', async () => {
+  // Review fix (Task 12 blocker), restated for the shadow-root flash: a rapid
+  // double-click must never leave anything behind on the reviewed element, and
+  // the ring must go away when the (restarted) timer ends.
+  it('double-clicking a row leaves the element untouched and hides the ring', async () => {
     vi.useFakeTimers()
     try {
       const el = document.querySelector('#alpha') as HTMLElement
       el.style.outline = '1px dotted blue' // customer's own inline style
+      const before = { style: el.getAttribute('style'), cls: el.getAttribute('class') }
       const { wrapper } = mountSidebar([rec({ id: 'c-here' })])
 
       const row = wrapper.find('.c11n-sidebar-row')
@@ -175,9 +189,13 @@ describe('Sidebar.vue', () => {
       vi.advanceTimersByTime(400) // mid-flash
       await row.trigger('click') // second click while flash active
 
+      const box = document.querySelector('.c11n-highlight') as HTMLElement
+      expect(box.style.display).toBe('block')
+
       vi.advanceTimersByTime(5000) // all timers done
-      expect(el.classList.contains('c11n-flash')).toBe(false)
-      expect(el.style.outline).toBe('1px dotted blue') // original, not orange
+      expect(box.style.display).toBe('none')
+      expect(el.getAttribute('style')).toBe(before.style)
+      expect(el.getAttribute('class')).toBe(before.cls)
     } finally {
       vi.useRealTimers()
     }
@@ -283,5 +301,118 @@ describe('Sidebar.vue invite', () => {
     await vi.waitFor(() => expect(wrapper.find('.c11n-invite-error').exists()).toBe(true))
     expect(wrapper.find('.c11n-invite-error').text()).toContain('cannot invite that user')
     expect(wrapper.find('.c11n-invite-link').exists()).toBe(false)
+  })
+})
+
+/**
+ * Members and revoke (6.9). The button is offered only where ADR 0008 says the
+ * request would pass: owner → team/client/agent, team → client, nobody →
+ * owners or themselves. The API refuses the same cells (permissions-matrix
+ * spec), so this is purely "do not offer a 403".
+ */
+describe('Sidebar.vue members', () => {
+  let pinia: Pinia
+  let wrapper: VueWrapper | null = null
+
+  const members = [
+    { id: 'u1', email: 'me@example.com', name: 'Me', role: 'owner' as Role, disabled: false },
+    { id: 'u2', email: 'team@example.com', name: 'Team', role: 'team' as Role, disabled: false },
+    { id: 'u3', email: 'client@example.com', name: 'Client', role: 'client' as Role, disabled: false },
+    { id: 'u4', email: 'boss@example.com', name: 'Boss', role: 'owner' as Role, disabled: false },
+    { id: 'u5', email: 'gone@example.com', name: 'Gone', role: 'client' as Role, disabled: true },
+  ]
+
+  beforeEach(() => {
+    setActivePinia((pinia = createPinia()))
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+  })
+
+  function mountAs(role: Role, overrides: Partial<C11nBackend> = {}, id = 'u1') {
+    const mock = makeMockBackend({
+      listMembers: vi.fn().mockResolvedValue(members),
+      ...overrides,
+    })
+    setBackend(mock)
+    useSessionStore().me = { id, email: 'me@example.com', name: 'Me', role }
+    wrapper = mount(Sidebar, { global: { plugins: [pinia] } })
+    return { mock, wrapper }
+  }
+
+  /** Emails whose row offers a Revoke button. */
+  function revocable(w: VueWrapper): string[] {
+    return w
+      .findAll('.c11n-member')
+      .filter((row) => row.find('.c11n-member-revoke').exists())
+      .map((row) => row.attributes('data-member-email') ?? '')
+  }
+
+  it('an owner may revoke team and clients but never owners, themselves, or a revoked account', async () => {
+    const { wrapper } = mountAs('owner')
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+
+    expect(revocable(wrapper)).toEqual(['team@example.com', 'client@example.com'])
+    // The revoked row is still listed, so a re-invite is discoverable.
+    expect(wrapper.find('[data-member-email="gone@example.com"] .c11n-member-disabled-tag').text()).toBe(
+      'revoked',
+    )
+  })
+
+  it('a team member sees Revoke only on client rows', async () => {
+    const { wrapper } = mountAs('team', {}, 'u2')
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+
+    expect(revocable(wrapper)).toEqual(['client@example.com'])
+  })
+
+  it('a client or agent sees no Members panel and never asks for the list', async () => {
+    for (const role of ['client', 'agent'] as Role[]) {
+      const { mock, wrapper: w } = mountAs(role)
+      await w.vm.$nextTick()
+      expect(w.find('.c11n-members').exists()).toBe(false)
+      expect(mock.listMembers).not.toHaveBeenCalled()
+      w.unmount()
+      wrapper = null
+    }
+  })
+
+  it('revokes only after the second click, then reloads the list', async () => {
+    const listMembers = vi.fn().mockResolvedValueOnce(members).mockResolvedValueOnce(
+      members.map((m) => (m.id === 'u3' ? { ...m, disabled: true } : m)),
+    )
+    const revokeMember = vi.fn().mockResolvedValue(undefined)
+    const { wrapper } = mountAs('owner', { listMembers, revokeMember })
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+
+    const row = wrapper.find('[data-member-email="client@example.com"]')
+    await row.find('.c11n-member-revoke').trigger('click')
+    expect(revokeMember).not.toHaveBeenCalled()
+
+    await row.find('.c11n-member-revoke-confirm').trigger('click')
+    await vi.waitFor(() => expect(revokeMember).toHaveBeenCalledWith('u3'))
+    await vi.waitFor(() => expect(listMembers).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() =>
+      expect(
+        wrapper.find('[data-member-email="client@example.com"] .c11n-member-disabled-tag').exists(),
+      ).toBe(true),
+    )
+  })
+
+  it('shows a clear message when the server refuses the revoke', async () => {
+    const revokeMember = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('team members can only revoke clients'), { status: 403 }))
+    const { wrapper } = mountAs('team', { revokeMember }, 'u2')
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+
+    const row = wrapper.find('[data-member-email="client@example.com"]')
+    await row.find('.c11n-member-revoke').trigger('click')
+    await row.find('.c11n-member-revoke-confirm').trigger('click')
+
+    await vi.waitFor(() => expect(wrapper.find('.c11n-members-error').exists()).toBe(true))
+    expect(wrapper.find('.c11n-members-error').text()).toContain('cannot revoke that member')
   })
 })

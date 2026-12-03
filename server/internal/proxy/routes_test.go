@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -375,6 +376,54 @@ func TestPocketBaseMethodsAreEnforced(t *testing.T) {
 	rec = do(h, http.MethodDelete, "/__c11n/pb/api/collections/comments/records/abc123", map[string]string{"Cookie": "c11n_session=x"})
 	if rec.Code != http.StatusOK {
 		t.Errorf("DELETE = %d, want 200", rec.Code)
+	}
+}
+
+func TestPocketBaseSSEStreams(t *testing.T) {
+	release := make(chan struct{})
+	first := make(chan struct{})
+	pb := handlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/c11n/session" {
+			w.Header().Set("X-C11n-User", "user_1")
+			w.Header().Set("X-C11n-Role", "client")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: one\n\n"))
+		w.(http.Flusher).Flush()
+		close(first)
+		<-release
+		_, _ = w.Write([]byte("data: two\n\n"))
+	})
+	h, _ := newRoutes(t, pb)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/__c11n/pb/api/realtime", nil)
+	req.Header.Set("Cookie", "c11n_session=live")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	reader := bufio.NewReader(res.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "data: one\n" {
+		t.Fatalf("first line = %q", line)
+	}
+	select {
+	case <-first:
+	default:
+		// The first event arrived while the handler is blocked on release:
+		// the route and its Cache-Control wrapper did not buffer.
+	}
+	close(release)
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatalf("second event: %v", err)
 	}
 }
 

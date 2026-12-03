@@ -148,6 +148,16 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   `Set-Cookie: c11n_session=…` is renamed to `c11n_blocked=…`, so the upstream
   can neither read nor replace the session. It does get `X-C11n-User` and
   `X-C11n-Role`: an id and a role, no credential (ADR 0002).
+- **Public origin (`C11N_PUBLIC_URL`).** Every config surface sets it:
+  the Helm chart passes `c11n.publicUrl` (explicit `publicUrl`, else
+  `<scheme>://<host>`) into the PocketBase pod, docker-compose defaults it to
+  `http://localhost:8080`, and `scripts/stack.sh` to
+  `http://127.0.0.1:$CADDY_PORT`. This is required, not cosmetic:
+  `sameOriginJson()` compares the request `Origin` to it, and the PocketBase
+  JSVM request header map has no `Host`, so the `scheme://host` fallback
+  cannot reconstruct the public origin behind the proxy. Leaving it unset
+  would make renewal and revoke 403 (or, worse, compare against an empty
+  string) on every same-origin POST.
 - **Cacheability.** `/__c11n/auth/*`, `/__c11n/pb/*` and the gate's answers
   are `Cache-Control: private, no-store`.
 - **Sign-out** posts `/__c11n/auth/logout`, which clears the cookie *and*

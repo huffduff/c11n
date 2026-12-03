@@ -225,6 +225,25 @@ async function main() {
   })).json
   check(!!reply?.id, 'a reply can be created before the identity migration')
 
+  // 6.9 round-3: a deliberately PUBLIC rule (empty string) must stay public.
+  // The disabled gate skips empty rules; appending an auth clause to one would
+  // silently close a collection its owner opened on purpose. Set it on the
+  // pre-identity schema so the migration under test sees it on the way up.
+  const publicRule = await api('PATCH', '/api/collections/projects', {
+    token: su,
+    data: { listRule: '' },
+  })
+  check(publicRule.status === 200, `a project rule can be opened publicly before up (got ${publicRule.status})`)
+
+  // Snapshot every rule of the three gated collections BEFORE `up`, so `down`
+  // can be held to byte-identical restoration rather than "close enough".
+  const RULE_NAMES = ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']
+  const rulesBefore = {}
+  for (const name of ['comments', 'replies', 'projects']) {
+    const col = (await api('GET', `/api/collections/${name}`, { token: su })).json
+    rulesBefore[name] = Object.fromEntries(RULE_NAMES.map((r) => [r, col?.[r] ?? null]))
+  }
+
   await stop()
 
   // ---- 2. up, on top of the data -----------------------------------------
@@ -307,6 +326,10 @@ async function main() {
   // 6.9 round-3: `disabled` is a rule clause on the record collections, so a
   // hooks-less deploy refuses a revoked token too.
   const projectsCol = await api('GET', '/api/collections/projects', { token: su })
+  check(
+    projectsCol.json?.listRule === '',
+    `a public (empty) rule stays empty after up (got ${JSON.stringify(projectsCol.json?.listRule)})`,
+  )
   for (const [name, col] of [
     ['comments', commentsCol.json],
     ['replies', repliesCol.json],
@@ -314,7 +337,7 @@ async function main() {
   ]) {
     for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
       const value = col?.[ruleName]
-      if (value === null || value === undefined) continue
+      if (!value) continue
       check(
         String(value).includes('@request.auth.disabled != true'),
         `${name}.${ruleName} refuses a disabled account after up`,
@@ -410,6 +433,21 @@ async function main() {
       commentsRuleAfter.includes('@request.body.anchorMeta:isset = false'),
     `the rest of the 1766000100 comments rule survived the down (got ${JSON.stringify(commentsRuleAfter)})`,
   )
+  // 6.9 round-3: every rule is back to exactly the string it had before `up` —
+  // no stray parentheses, no leftover clause, and the public rule untouched.
+  const projectsAfter = await api('GET', '/api/collections/projects', { token: su })
+  for (const [name, col] of [
+    ['comments', commentsAfter.json],
+    ['replies', repliesAfter.json],
+    ['projects', projectsAfter.json],
+  ]) {
+    for (const ruleName of RULE_NAMES) {
+      check(
+        (col?.[ruleName] ?? null) === rulesBefore[name][ruleName],
+        `${name}.${ruleName} is byte-identical after down (got ${JSON.stringify(col?.[ruleName] ?? null)}, expected ${JSON.stringify(rulesBefore[name][ruleName])})`,
+      )
+    }
+  }
   // The floor is gone too: back to PocketBase's default, and signup still closed
   // (1764000000 is not part of this batch).
   check(
@@ -466,6 +504,7 @@ async function main() {
     'the comments editedAt clause is back after re-up',
   )
   const reProjects = await api('GET', '/api/collections/projects', { token: su })
+  check(reProjects.json?.listRule === '', `the public rule is still empty after re-up (got ${JSON.stringify(reProjects.json?.listRule)})`)
   for (const [name, col] of [
     ['comments', reComments.json],
     ['replies', reReplies.json],
@@ -473,7 +512,7 @@ async function main() {
   ]) {
     for (const ruleName of ['listRule', 'viewRule', 'createRule', 'updateRule', 'deleteRule']) {
       const value = col?.[ruleName]
-      if (value === null || value === undefined) continue
+      if (!value) continue
       check(
         String(value).includes('@request.auth.disabled != true'),
         `${name}.${ruleName} refuses a disabled account after re-up`,

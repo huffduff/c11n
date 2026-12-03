@@ -218,8 +218,8 @@ What it removes:
   `C11N_PB_ADDR` plumbing.
 - (Over time) the goja hooks. `jsvm.MustRegister` keeps the existing
   `pb_hooks` and `pb_migrations` running inside the Go binary, so they can
-  be ported one at a time and not all at once **[unverified: confirm on
-  0.39.11 in the spike]**.
+  be ported one at a time and not all at once (verified on 0.39.11, see
+  "Spike result").
 
 What it costs, honestly:
 
@@ -245,9 +245,11 @@ What it costs, honestly:
   routes live at `/api/*` and `/_/`, which collide with a reviewed app's
   `/api`. The spike must confirm we can get PocketBase's handler
   (`OnServe` → `se.Router`, or building the mux ourselves) and mount it under
-  `/__c11n/pb/` while our own top-level handler owns `/` **[unverified]**.
+  `/__c11n/pb/` while our own top-level handler owns `/` (verified, see
+  "Spike result").
   The admin UI `/_/` has to stay off the public listener (a second listener
-  bound to localhost, reached with port-forward) **[unverified]**.
+  bound to localhost, reached with port-forward; verified, see "Spike
+  result").
 - **Review cost.** The Caddyfile's readability (point 3 under "helped") has
   to be replaced by one routing file (`routes.go`) that reads top to bottom
   the way the Caddyfile does, with each route's gate visible inline.
@@ -257,6 +259,74 @@ What it costs, honestly:
 This is ADR 0003's escape hatch (`C11nBackend`). Not justified now: PocketBase
 still earns its place (auth records, realtime, rules, migrations, admin UI,
 backups). Option C keeps all of that.
+
+## Spike result: mounting embedded PocketBase at `/__c11n/pb` (2026-12-03)
+
+**Answer: yes.** It's verified on PocketBase 0.39.11 as a Go library, with the
+repo's existing `pb_hooks` and `pb_migrations` loaded unchanged through
+`jsvm.MustRegister`. This was a throwaway spike outside the repo, tested with
+curl, not the e2e suite.
+
+**How it works.** In `apis.Serve`, the `OnServe` finaliser calls
+`Router.BuildMux()`, assigns `se.Server.Handler` and binds the listener.
+`Server.Serve` only starts **after** the hook chain returns
+(`apis/serve.go` L217–L310). So an `OnServe` hook that calls `se.Next()` first
+can still take PocketBase's handler and wrap it:
+
+```go
+app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+    if err := se.Next(); err != nil { return err } // PocketBase builds its mux
+    pb := se.Server.Handler
+    top := http.NewServeMux()
+    top.Handle("/__c11n/pb/", http.StripPrefix("/__c11n/pb", pb))
+    top.Handle("/__c11n/pb/_/", http.NotFoundHandler()) // no admin UI on the review host
+    top.Handle("/", reviewedSiteProxy)                  // gate + inject + ReverseProxy
+    se.Server.Handler = top
+    go http.Serve(adminLoopbackListener, pb)            // admin UI: port-forward only
+    return nil
+})
+```
+
+**Observed** (the upstream was a static server that also serves its own
+`/api/thing.json`):
+
+| Request | Result |
+|---|---|
+| `GET /__c11n/pb/api/health` | 200, PocketBase |
+| `GET /__c11n/pb/api/collections/comments/records` (no auth) | 200, empty list (rules apply as today) |
+| `GET /__c11n/pb/api/c11n/session`, no cookie, JSON / HTML | 401 / 302 to `/__c11n/auth/…` (hook runs) |
+| `POST /__c11n/pb/api/c11n/auth/claim` with the bootstrap owner token | 200, `Set-Cookie: c11n_session=…`, `{"redirect":"/"}` |
+| `GET /__c11n/pb/api/c11n/me` with that token as `Authorization` | 200, `role: owner` |
+| `GET /__c11n/pb/api/c11n/session` with the cookie | 200 with `X-C11n-User` / `X-C11n-Role` |
+| `GET /__c11n/pb/api/realtime` | SSE stream, `PB_CONNECT` event |
+| `GET /api/thing.json` | 200 **from the upstream**: no `/api` collision |
+| `GET /api/health` (PocketBase's root path) | 404 **from the upstream**: PocketBase isn't at the root |
+| `GET /__c11n/pb/_/` | 404 |
+| `GET /_/` on the loopback admin listener | 200, admin UI |
+
+**Findings the spike surfaced:**
+
+- **Go 1.27 (our `.tool-versions` pin) can't build it.** With PocketBase
+  0.39.11 compiled under go1.27.2, the first JS migration crashes the process
+  with `fatal error: stack overflow`: infinite recursion in
+  `core.(*Collection).UnmarshalJSON` (`collection_model.go:543`) through the
+  json-v2-backed `encoding/json`. Setting the module's `go` directive to
+  1.25.0 does not help. The same code built with **go1.26.0** works (and so
+  does go1.25.0, PocketBase's own `go.mod` floor). The c11n binary therefore
+  has to pin a Go 1.26 toolchain (`toolchain go1.26.x` in `go.mod`, or the
+  asdf pin) until PocketBase supports 1.27. Root cause not dug into beyond the
+  stack trace.
+- PocketBase's startup banner and first-run installer link print
+  root-relative URLs (`/_/`, `/api/`), which are wrong on the public listener.
+  This is cosmetic: we create superusers from the CLI or the bootstrap hook.
+- The hook's 302 builds `next=` from the path it sees, which after
+  `StripPrefix` is PocketBase's own path. That doesn't matter for Option C,
+  where the gate runs in-process on the original request, but it's a reminder
+  that any hook reading the request path sees the stripped one.
+
+Not tested yet: the overlay SDK end to end through the prefix (the e2e
+suite), a realtime subscription carrying auth, file uploads, and the PocketBase
+backup API.
 
 ## What Option C must preserve (acceptance)
 
@@ -281,8 +351,8 @@ backups). Option C keeps all of that.
 1. **Spike (throwaway, timeboxed):** embed PocketBase 0.39.11 with `jsvm`
    loading the current `pb_hooks`/`pb_migrations` unchanged. Mount it under
    `/__c11n/pb/`, put a `ReverseProxy` with naive injection on `/`, and run
-   `smoke`, `topology` and `signin` specs against it. This answers the two
-   **[unverified]** items. If either fails, fall back to B or A.
+   `smoke`, `topology` and `signin` specs against it. The mount and `jsvm` items
+   are answered (see "Spike result"); what's left is the e2e run. If either fails, fall back to B or A.
 2. ADR 0011 "One c11n binary", amending 0002 (mechanism, not the boundary),
    0005 (one workload) and 0006 (`forward_auth` becomes in-process).
    **Written only after Tom confirms.**

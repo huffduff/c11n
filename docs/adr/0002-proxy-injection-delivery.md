@@ -1,7 +1,9 @@
 # ADR 0002: Reverse-proxy injection is the delivery mechanism and the security boundary
 
 **Status:** Accepted 2026-08-19. Re-affirmed 2026-11-25 (Tom), with the
-security-boundary framing added.
+security-boundary framing added. **Amended 2026-12-03 (ADR 0011):** the
+mechanism is one Go binary (`c11n`) instead of Caddy; the boundary and the
+decision itself are unchanged.
 
 ## Context
 
@@ -21,9 +23,11 @@ reviewed project*.
 
 ## Decision
 
-- Caddy (with `replace-response`) fronts the reviewed site, injects
+- The c11n binary fronts the reviewed site, injects
   `<script src="/__c11n/overlay.js">`, serves the overlay, and proxies
-  PocketBase under `/__c11n/pb/`. Everything is same-origin.
+  PocketBase under `/__c11n/pb/`. Everything is same-origin. (From Phase 1 to
+  2026-12-03 this was Caddy with `replace-response`; ADR 0011 replaced it with
+  the one binary, mechanism only.)
 - **The proxy is the security boundary.** It authenticates every request,
   including requests for the reviewed site itself, before anything is
   served (ADR 0006). The staging site becomes private to invited users
@@ -36,17 +40,18 @@ reviewed project*.
 
 **It does give us:**
 
-- **Gating the whole site** behind c11n identity (Caddy `forward_auth`). A
+- **Gating the whole site** behind c11n identity (Caddy `forward_auth` until
+  ADR 0011; now an in-process call to the same session hook). A
   snippet can't do this: it only loads after the page has already been
   served.
 - **Keeping identity out of the reviewed app.** The session can live in an
   httpOnly cookie handled at the proxy. The overlay never holds a bearer
   token, so neither the reviewed app's JS nor the third-party scripts it
   loads can read the session and take it elsewhere.
-- **Keeping the credential out of the upstream request.** Caddy strips only
+- **Keeping the credential out of the upstream request.** The proxy strips only
   the `c11n_session` cookie from the `Cookie` header it forwards to the
   reviewed app (the app's own cookies pass through untouched), and renames
-  an upstream `Set-Cookie: c11n_session=…` to `c11n_blocked=…`, so the
+  an upstream `Set-Cookie` for `c11n_session` to `c11n_blocked`, so the
   reviewed server can neither read the session nor replace it. What it does
   receive is `X-C11n-User` and `X-C11n-Role`: an account id and a role, no
   credential. That is an intentional, stable interface — it lets the
@@ -55,9 +60,10 @@ reviewed project*.
 - **No token-minting routes through the proxy.** `/__c11n/pb/*` answers 403
   to PocketBase's auth endpoints (`auth-refresh`, `auth-with-password`,
   `request-password-reset`, `impersonate/…`, and the rest), which exist only
-  to return a bearer token. The overlay uses none of them. Without that
-  block, same-origin page JS could have called `auth-refresh` and read a
-  token out of the JSON body.
+  to return a bearer token, and 404 to every route not on the allow-list
+  (ADR 0011; this was a deny-list under Caddy). The overlay uses none of
+  them. Without that block, same-origin page JS could have called
+  `auth-refresh` and read a token out of the JSON body.
 - **Same-origin by construction.** No CORS, and SSE works.
 
 **It does not give us:**
@@ -85,4 +91,5 @@ reviewed project*.
   CORS on separate API origins, `<meta>` CSP, service workers and the
   `Host` header. Each has to be checked **against the dogfood site** (plan
   Phase 4). They are not solved in general.
-- `tls_insecure_skip_verify` must not be the default (assessment B1, S4).
+- `upstream.tls=insecure` (`C11N_UPSTREAM_TLS`; the old Caddy
+  `tls_insecure_skip_verify`) must not be the default (assessment B1, S4).

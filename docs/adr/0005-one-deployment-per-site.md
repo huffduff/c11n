@@ -1,7 +1,9 @@
 # ADR 0005: One k8s deployment per reviewed site; compose for dev only
 
-**Status:** Accepted 2026-11-25 (Tom); **revised 2026-11-26 (Tom)** — see
-"Revision" below. Tom's original three points:
+**Status:** Accepted 2026-11-25 (Tom); revised 2026-11-26 (Tom) — see
+"Revision 2026-11-26" below; **revised again 2026-12-03 (ADR 0011): one
+workload**, which supersedes the 2026-11-26 two-workload packaging. Tom's
+original three points:
 
 - "K8s for final destination, so 1 container per service is fine."
 - Cluster, ingress and domain: "All of this should be configurable."
@@ -14,10 +16,78 @@
 - `deploy/docker-compose.yml` stays as the **dev** environment only. It is
   not a supported production path.
 
-## Revision 2026-11-26 (Tom)
+## Revision 2026-12-03 (ADR 0011): one workload
 
-**Revised 2026-11-26 (Tom): Caddy and PocketBase run as separate workloads
-(Deployment + single-replica StatefulSet) with NetworkPolicy on by default.**
+**Revised 2026-12-03 (Tom, via ADR 0011): the proxy and PocketBase are one
+process again — not because the 2026-11-26 reasons were wrong, but because
+Caddy is gone.** One Go binary (`c11n`) embeds PocketBase as a library, so
+there is no second process to shape a workload around. This supersedes the
+2026-11-26 packaging, which is kept below as history.
+
+- **Everything about the target environment is a Helm value, with nothing
+  hardcoded.** Same list as before, minus the `caddy.*` replica/PDB and
+  image knobs:
+  - the hostname, `publicUrl`
+  - `ingressClassName` and ingress annotations
+  - TLS: a cert-manager `ClusterIssuer` name, an existing secret, or none
+    (TLS terminated upstream)
+  - the storage class and size
+  - resources, node selectors, tolerations and affinity for the one pod
+  - the upstream URL and TLS mode
+  - the bootstrap owner email
+  - the optional S3 backup target
+  - the optional SMTP settings
+  - the optional admin Ingress
+
+  The chart must work on k3s/Traefik and on ingress-nginx with no template
+  changes.
+- One Helm chart, `deploy/helm/c11n` (version 1.0.0 — a breaking values
+  change from the 0.x two-workload chart). One release per reviewed site.
+- **One workload:** a single-replica StatefulSet (`<fullname>`),
+  `replicas: 1` hardcoded, `podManagementPolicy: OrderedReady`, with
+  `volumeClaimTemplates` holding `pb_data` (claim
+  `pb-data-<fullname>-0`). The pod runs the one image and listens on 8080
+  (public) and 8090 (the raw PocketBase mux: admin UI, superuser API).
+  `persistentVolumeClaimRetentionPolicy: {whenDeleted: Retain, whenScaled:
+  Retain}` still means deleting the workload or uninstalling never deletes
+  the reviewed site's data.
+- **Three Services, all ClusterIP:** `<fullname>` (public 8080, the review
+  Ingress's backend), `<fullname>-admin` (8090, the admin Ingress's backend
+  when enabled), `<fullname>-headless` (governs the StatefulSet, carries no
+  traffic).
+- **One NetworkPolicy is on by default.** 8080 accepts only the ingress
+  controller's namespace (plus any operator-supplied pod selector or CIDRs).
+  8090 has a rule only when the admin Ingress is enabled; without that opt-in
+  nothing outside the pod can reach it. Egress is deliberately unrestricted:
+  the binary proxies to an arbitrary upstream and uploads to an arbitrary S3
+  endpoint.
+- **Probes test different halves.** Readiness is `/__c11n/auth/` on 8080, the
+  static sign-in page, which does not need the database — so the ingress
+  keeps serving a real page during a restart. Liveness is `/api/health` on
+  8090, PocketBase's own endpoint: a wedged database layer restarts the pod.
+  A startup probe gates liveness through the migration window.
+- Ingress with TLS terminates at the cluster. The public listener speaks
+  plain HTTP inside the pod.
+- Configuration comes from values and Secrets: upstream URL, public
+  hostname, SMTP, bootstrap owner email, S3 backup target.
+- The image is versioned as a whole: the overlay, sign-in page, hooks and
+  migrations are baked in, and there is no volume mount like compose uses.
+
+### What this gives up, honestly
+
+The 2026-11-26 revision existed to avoid "a proxy change restarts the
+database". With one binary, every deploy restarts the database: about 12
+seconds of sign-in unavailability measured on k3s during the packaging task
+(the old pod is deleted before the new one is ready). That is the accepted
+cost of Option C (ADR 0011); the same trade deletes an image, a workload and
+a NetworkPolicy, and removes the `networkPolicy.ingressNamespace` footgun's
+second half.
+
+## Superseded revision 2026-11-26 (Tom): two workloads
+
+**Superseded 2026-12-03 (ADR 0011).** Kept for the record: it was the
+packaging for five weeks, and its reasoning about pod shape still holds — it
+simply no longer applies when there is only one process.
 
 Tom's reasoning, in his words: *"sharing a pod isn't k8s best practice, and
 there's no immediate need for it."*
@@ -25,7 +95,7 @@ there's no immediate need for it."*
 The original packaging (one pod, two containers) is kept below as the
 **superseded** position, with the reasons it was dropped.
 
-## Packaging (revised 2026-11-26)
+## Superseded packaging (revised 2026-11-26)
 
 - **Everything about the target environment is a Helm value, with nothing
   hardcoded.** That covers:
@@ -102,20 +172,34 @@ Why it was dropped:
   ingress controller may not" was inexpressible while both shared a label set —
   port 8090 was effectively cluster-wide reachable.
 
-## Consequences
+## Consequences (2026-12-03)
 
 - No shared state between sites, which keeps client data separate by
   construction.
-- Upgrades are now asymmetric, and that is the gain: a caddy change rolls with
-  no outage; a pocketbase change restarts the database only (caddy keeps
-  serving the sign-in page, and gated routes 401/502 briefly). This replaces
-  "every upgrade is a short outage".
-- The chart is larger (two workload templates, three Services, two
-  NetworkPolicies) and has one more moving part to get wrong: the
-  `networkPolicy.ingressNamespace` must match where the ingress controller
-  runs, or the site 504s while every pod is Ready. That is documented in the
-  runbook and is exactly what `networkPolicy.enabled` is there to diagnose.
+- Every upgrade is a short, complete outage of the gated routes: the pod is
+  replaced, migrations run, PocketBase boots — about 12 seconds of sign-in
+  unavailability on k3s, with the sign-in page still served because readiness
+  does not depend on the database. "Restart the database to deploy" is the
+  price of one process.
+- The chart is smaller than the two-workload version: one StatefulSet
+  template, three Services, one NetworkPolicy, one image. What is left to get
+  wrong is the `networkPolicy.ingressNamespace` value (a 504 while the pod is
+  Ready) and, on a host-network ingress controller, the
+  `networkPolicy.additionalAllowedCidrs` set.
 - Enforcement is CNI-dependent; on a CNI without a policy controller the
-  policies are documentation, not a control.
+  policy is documentation, not a control.
 - The chart is verified on an ephemeral k3s cluster (closedcloud) before the
   dogfood deploy (plan Phase 5).
+
+## Consequences of the 2026-11-26 revision (superseded 2026-12-03)
+
+- Upgrades were asymmetric: a caddy change rolled with no outage; a
+  pocketbase change restarted the database only, with caddy still serving the
+  sign-in page. This replaced "every upgrade is a short outage" — and ADR
+  0011 put that back, deliberately.
+- The chart was larger (two workload templates, three Services, two
+  NetworkPolicies) and had one more moving part: the
+  `networkPolicy.ingressNamespace` value had to match where the ingress
+  controller runs, or the site 504'd while every pod was Ready.
+- Enforcement is CNI-dependent, as above.
+- Verified on an ephemeral k3s cluster before the dogfood deploy.

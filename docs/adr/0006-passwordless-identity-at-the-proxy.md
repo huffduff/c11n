@@ -21,6 +21,11 @@ working). Residual risk: a cookie on a lost or shared device stays valid
 until revoke or logout; it is httpOnly, so page scripts still can't read it.
 Built in Phase 6 task 6.9.
 
+**Amended 2026-12-03 (ADR 0011): the proxy is the c11n binary, and the gate
+runs in-process.** The identity model, routes, cookie and trust boundary are
+unchanged; the Caddy-specific mechanics below are corrected, with the
+`forward_auth` wording kept where it explains history.
+
 **MVP scope (Tom, 2026-11-25): copy-the-link only.**
 - `POST /api/c11n/invite` always returns the link. The inviter passes it on
   through Slack, email or similar.
@@ -57,7 +62,7 @@ Built in Phase 6 task 6.9.
    were invited**. Unknown emails get the same "check your inbox" response
    and no email, so the page doesn't reveal who is invited.
 
-### Mechanics (PocketBase hooks + Caddy)
+### Mechanics (PocketBase hooks + the c11n proxy)
 
 - `users.createRule = null`. Nobody can sign themselves up.
 - Password auth is disabled on `users`.
@@ -70,17 +75,19 @@ Built in Phase 6 task 6.9.
 - **Public auth paths** all sit under `/__c11n/auth/`. That prefix is the
   only one exempt from the gate:
   - `/__c11n/auth/` is the static sign-in page (also the "Continue" page).
-  - Caddy rewrites `/__c11n/auth/{claim,logout}` to the PocketBase hook
-    routes `/api/c11n/auth/{claim,logout}`. The old `/__c11n/auth/magic`
-    path is answered by Caddy itself with a static 302 to the sign-in page
-    (`reason=legacy`) and never reaches PocketBase: its request logger
-    stores the URL, so a hook route there kept the `?t=` token in `_logs`
-    (removed 2026-11-26). Links minted before this revision still explain
-    themselves, and an unfurler cannot spend them.
+  - The c11n proxy rewrites `/__c11n/auth/{claim,logout,renew}` to the
+    PocketBase hook routes `/api/c11n/auth/{…}`. The old
+    `/__c11n/auth/magic` path is answered by the proxy itself with a static
+    302 to the sign-in page (`reason=legacy`) and never reaches PocketBase:
+    its request logger stores the URL, so a hook route there kept the `?t=`
+    token in `_logs` (removed 2026-11-26). Links minted before this revision
+    still explain themselves, and an unfurler cannot spend them.
 - `POST /__c11n/auth/claim` takes `{t, next}` as JSON, checks the token hash,
   the expiry (72 h, `C11N_LINK_TTL_HOURS`, single use) and the user. It then
   issues a PocketBase auth token, sets **`c11n_session`**: `HttpOnly; Secure;
-  SameSite=Lax; Path=/`, lifetime 14 days (`C11N_SESSION_TTL_DAYS`), and
+  SameSite=Lax; Path=/`, lifetime 365 days by default
+  (`C11N_SESSION_TTL_DAYS`, 1..400; 14 days when this was written, changed by
+  the 2026-12-02 amendment), and
   answers `{redirect: "<same-origin path>"}`; the page navigates there.
   `next` must be a same-origin path (no control characters, no backslash,
   exactly one leading `/`, ≤ 2048 bytes).
@@ -96,16 +103,18 @@ Built in Phase 6 task 6.9.
   `Sec-Fetch-Site: same-origin`.
 - `POST /__c11n/auth/request` serves the "send me a new link" form,
   rate-limited per email and per IP. This is post-MVP; it needs SMTP.
-- `GET /api/c11n/session` is the `forward_auth` target. Caddy calls it on
-  the pod-internal PocketBase address; it is not a public path. It returns 200 with
-  `X-C11n-User` for a valid cookie. Otherwise it sends a 302 to the sign-in
-  page for HTML requests and a 401 for everything else.
-- **Caddy:**
-  - `forward_auth` covers **every** route (the reviewed site, `/__c11n/*`
+- `GET /api/c11n/session` is the gate's target. The in-process gate calls it
+  directly (it used to be Caddy's `forward_auth` subrequest); the session
+  hook is also on the `/__c11n/pb` allow-list only for the e2e gate-redirect
+  check, not for overlay use. It returns 200 with `X-C11n-User` for a valid
+  cookie. Otherwise it sends a 302 to the sign-in page for HTML requests and
+  a 401 for everything else.
+- **The proxy (the c11n binary's public listener):**
+  - The gate covers **every** route (the reviewed site, `/__c11n/*`
     and `/__c11n/pb/*`) except `/__c11n/auth/*`.
-  - For `/__c11n/pb/*` Caddy sets `header_up Authorization
-    {http.request.cookie.c11n_session}`. The PocketBase SDK in the overlay
-    never holds a token.
+  - For `/__c11n/pb/*` the proxy sets `Authorization` from the first
+    `c11n_session` cookie. The PocketBase SDK in the overlay never holds a
+    token.
   - Any client-sent `Authorization` header is overwritten.
 - The overlay drops the password login. `backend.me()` calls
   `GET /api/c11n/me`.
@@ -162,7 +171,11 @@ it from `identity.pb.js`.
   subrequest's status and only the headers named in `copy_headers`
   (`X-C11n-User`, `X-C11n-Role`); it does **not** relay the auth response's
   `Set-Cookie` to the browser. A renewal performed inside `/api/c11n/session`
-  would therefore be invisible to the client. The renewal route mints a fresh
+  would therefore have been invisible to the client. (ADR 0011 replaced
+  `forward_auth` with an in-process gate that *could* set the cookie on the
+  response it already writes; the route is kept for now so the session flow
+  does not change in the same phase. Folding renewal into the gate is a
+  separate decision.) The renewal route mints a fresh
   token with the full TTL and the same cookie flags (HttpOnly, SameSite=Lax,
   Path=/, and `Secure` unless `C11N_PUBLIC_URL` is explicitly `http://` —
   unset means Secure). Claim, renew and logout all take the flag from one

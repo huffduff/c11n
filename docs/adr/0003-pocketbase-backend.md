@@ -1,6 +1,9 @@
 # ADR 0003: PocketBase is the v1 backend
 
-**Status:** Accepted 2026-08-19 (Tom). Unchanged 2026-11-25.
+**Status:** Accepted 2026-08-19 (Tom). Unchanged 2026-11-25. **Amended
+2026-12-03 (ADR 0011):** PocketBase is now embedded as a Go library in the
+`c11n` binary instead of running as a separate binary. The choice of backend,
+the `C11nBackend` boundary and the pins are unchanged.
 
 ## Decision
 
@@ -11,7 +14,10 @@ a custom Go service later without touching the UI.
 
 Server-side behaviour (seq numbering, magic links, the session gate) is
 implemented as PocketBase JS hooks (`deploy/pocketbase/pb_hooks/`), not as
-a separate service.
+a separate service. Since ADR 0011 those hooks, and the JS migrations in
+`deploy/pocketbase/pb_migrations/`, are loaded by the `jsvm` plugin inside
+the `c11n` binary, unchanged. Porting them to Go is deferred; the goja
+hazards (the `$app.store()` rule) remain until then.
 
 ## Consequences
 

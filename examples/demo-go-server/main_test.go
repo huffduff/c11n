@@ -181,8 +181,8 @@ func TestGzipNegotiation(t *testing.T) {
 		t.Fatalf("Accept-Encoding gzip: decompressed %q", plain)
 	}
 
-	// No gzip advertised (what Caddy sends after header_up Accept-Encoding
-	// identity): plaintext, so the proxy's </head> replace can work.
+	// No gzip advertised (what the proxy sends as Accept-Encoding: identity):
+	// plaintext, so the proxy's </head> injection can work.
 	plainRec := get(t, h, "/", map[string]string{"Accept-Encoding": "identity"})
 	if enc := plainRec.Header().Get("Content-Encoding"); enc != "" {
 		t.Fatalf("Accept-Encoding identity: Content-Encoding %q, want none", enc)

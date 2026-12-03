@@ -4,7 +4,7 @@
 // `closedcloud` prints exactly one JSON document per command and this repo does
 // not depend on jq (it is not installed everywhere the scripts run):
 //
-//   closedcloud build . -t c11n-caddy:v1 > build.json
+//   closedcloud build . -t c11n:v1 > build.json
 //   repo=$(node scripts/cluster/json-get.mjs repository < build.json)
 //   tag=$(node scripts/cluster/json-get.mjs tag < build.json)
 //

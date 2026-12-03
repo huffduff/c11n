@@ -57,7 +57,7 @@ esac
 # The pinned upstream (realworld) lives with the other pins.
 # shellcheck source=scripts/tools.env
 . "$SCRIPT_DIR/tools.env"
-# The port Caddy proxies to, and the port preflight must guard.
+# The port the c11n proxy sends to, and the port preflight must guard.
 case "$FIXTURE" in
 go)
 	UPSTREAM_PORT="$GO_PORT"
@@ -170,7 +170,7 @@ port_in_use() {
 
 # preflight_ports: refuse to start on top of anything already listening. A
 # foreign listener would otherwise answer the health checks while our own
-# process died ("port in use"), and caddy would happily proxy it.
+# process died ("port in use"), and the proxy would happily serve it.
 #
 # Both demo fixture ports and the realworld upstream port are checked whichever
 # fixture was selected: switching C11N_FIXTURE between runs is normal, and a

@@ -150,6 +150,15 @@ if [ -n "$DEMO_DIGEST" ]; then
 fi
 
 # ---- 2. the demo upstream --------------------------------------------------
+# The namespace has to exist before the demo manifest (helm --create-namespace
+# comes later); creating it here also keeps this script inside the c11n-*
+# namespaces it is allowed to touch.
+if [ "$DRY_RUN" = 1 ]; then
+	printf '+ kubectl create namespace %s   # only if missing\n' "$NAMESPACE" >&2
+elif ! kubectl get namespace "$NAMESPACE" >/dev/null 2>&1; then
+	run kubectl create namespace "$NAMESPACE"
+fi
+
 demo_manifest="$OUT/demo-upstream.yaml"
 if [ "$DRY_RUN" = 1 ]; then
 	printf '+ sed s|__DEMO_IMAGE__|%s| scripts/cluster/demo-upstream.yaml | kubectl apply -n %s -f -\n' \

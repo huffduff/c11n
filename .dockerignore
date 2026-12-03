@@ -39,12 +39,10 @@ build
 *.swo
 .DS_Store
 
-# Docs and example sources no COPY names. examples/demo-vue/package.json and
-# examples/demo-go-server/go.mod ARE copied by the overlay stage's dependency
-# layer, so only the rest of those trees is excluded here.
+# Docs that no COPY names. The example trees stay in the context: the demo
+# upstream image (examples/demo-go-server/Dockerfile) builds examples/demo-vue,
+# and the overlay stage needs the workspace manifests.
 docs
-examples/demo-vue/src
-examples/demo-vue/public
 
 # Secrets and local env
 .env

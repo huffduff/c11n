@@ -64,7 +64,7 @@ func newHandler(files fs.FS) http.Handler {
 	// so e2e/specs/upstream-cookie.spec.ts can see exactly which request
 	// headers the upstream received, and can make the upstream try to plant a
 	// cookie. `?setcookie=1` emits two Set-Cookie headers, so the spec also
-	// proves Caddy's header_down replacement acts on each value of a
+	// proves the proxy's Set-Cookie rename acts on each value of a
 	// multi-valued Set-Cookie response.
 	mux.HandleFunc("/__echo", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -137,7 +137,7 @@ func (s *spa) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // withGzip compresses every response when the client accepts gzip. The point of
-// the fixture: if Caddy's `header_up Accept-Encoding identity` ever stopped
+// the fixture: if the proxy's `Accept-Encoding: identity` ever stopped
 // working, the HTML would arrive compressed and the `</head>` injection would
 // silently do nothing.
 func withGzip(next http.Handler) http.Handler {
@@ -169,7 +169,7 @@ type gzipWriter struct {
 }
 
 func (g *gzipWriter) WriteHeader(code int) {
-	// Content-Length describes the uncompressed body; let Caddy/Go compute the
+	// Content-Length describes the uncompressed body; let Go compute the
 	// compressed length by closing the stream.
 	g.Header().Del("Content-Length")
 	g.ResponseWriter.WriteHeader(code)

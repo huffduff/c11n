@@ -307,7 +307,7 @@ routerAdd("POST", "/api/c11n/invite", (e) => {
   e.app.save(invite)
 
   // C11N_PUBLIC_URL is what a human copies into Slack; without it, fall back to
-  // the origin this request came in on, which is right behind Caddy.
+  // the origin this request came in on, which is right behind the proxy.
   //
   // The token is in the FRAGMENT, not the query: a fragment is never sent to a
   // server, so neither PocketBase's request log nor the next page's Referer can
@@ -325,7 +325,7 @@ routerAdd("POST", "/api/c11n/invite", (e) => {
 })
 
 // ---- 3.4: POST /api/c11n/auth/claim — the single-use claim -----------------
-// Public (no auth): the token in the body is the credential. Caddy rewrites
+// Public (no auth): the token in the body is the credential. The proxy rewrites
 // /__c11n/auth/claim here; the route is also reachable under the /__c11n/pb
 // prefix for pod-internal callers.
 //
@@ -370,7 +370,7 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
   //      (curl, a server-side GET-forger) is refused.
   // The public origin is C11N_PUBLIC_URL when set (the same value the invite
   // link is built from); otherwise the Host this request arrived with, behind
-  // Caddy / the ingress.
+  // the proxy / the ingress.
   const contentType = String(e.request.header.get("Content-Type") || "").toLowerCase()
   // M-5: compare the MEDIA TYPE exactly. `indexOf("application/json") === 0`
   // also accepted `application/json-patch+json` (and any other `+json`
@@ -497,12 +497,12 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
 
 // ---- 3.6: session, me and logout ------------------------------------------
 // (The legacy `GET /api/c11n/auth/magic` route that used to sit here is GONE —
-// M-6. deploy/Caddyfile answers /__c11n/auth/magic itself with a static 302 to
+// M-6. The proxy answers /__c11n/auth/magic itself with a static 302 to
 // the sign-in page, so an old `?t=` link still explains itself but never
 // reaches PocketBase: its request logger stores the full URL, and the hook
 // route was writing the token into `_logs` on every open.)
-// GET  /api/c11n/session       — Caddy forward_auth target (pod-internal when
-//                                the gate lands in 3.8)
+// GET  /api/c11n/session       — the in-process gate's target (Caddy's
+//                                forward_auth target until ADR 0011)
 // GET  /api/c11n/me            — what the overlay calls instead of authRefresh
 // POST /api/c11n/auth/logout   — clears the cookie
 //
@@ -513,16 +513,16 @@ routerAdd("POST", "/api/c11n/auth/claim", (e) => {
 // cookie would be a valid session for the proxy gate.
 routerAdd("GET", "/api/c11n/session", (e) => {
   // M-3: this route's answers (200, 401 and the 302 to the sign-in page) are
-  // relayed by Caddy's forward_auth, and a cached "you're signed in" answer
-  // must never be replayable after the session ends.
+  // relayed by the gate (Caddy's forward_auth until ADR 0011), and a cached
+  // "you're signed in" answer must never be replayable after the session ends.
   e.response.header().set("Cache-Control", "private, no-store")
 
   // Manual Cookie parsing: e.request.cookie(name) signals "not found" with an
   // error rather than null, which is awkward to tell apart from a bad token.
-  // M-2: the FIRST c11n_session wins and the rest are ignored, matching
-  // Caddy's {http.request.cookie.c11n_session} (Go's r.Cookie returns the
-  // first match). Iterating to the end let a page set a second cookie and
-  // choose which identity the gate validated.
+  // M-2: the FIRST c11n_session wins and the rest are ignored, matching the
+  // proxy's cookie rule (Caddy's {http.request.cookie.c11n_session} before
+  // ADR 0011; Go's r.Cookie returns the first match). Iterating to the end let
+  // a page set a second cookie and choose which identity the gate validated.
   const cookieHeader = e.request.header.get("Cookie") || ""
   let sessionToken = ""
   const parts = cookieHeader.split(";")
@@ -575,8 +575,9 @@ routerAdd("GET", "/api/c11n/session", (e) => {
     return e.json(401, { message: "no session" })
   }
 
-  // Caddy's forward_auth sets X-Forwarded-Uri to the ORIGINAL request URI; a
-  // direct call has no such header, so fall back to this request's own URI.
+  // The gate sets X-Forwarded-Uri to the ORIGINAL request URI (Caddy's
+  // forward_auth did before ADR 0011); a direct call has no such header, so
+  // fall back to this request's own URI.
   let originalUri = String(e.request.header.get("X-Forwarded-Uri") || "")
   if (!originalUri) {
     const rawQuery = String(e.request.url.rawQuery || "")
@@ -610,7 +611,7 @@ routerAdd("GET", "/api/c11n/me", (e) => {
   }
   if (!token) {
     // Same cookie the session route reads: the overlay's browser sends it.
-    // M-2: first match only, same as Caddy.
+    // M-2: first match only, same as the proxy gate.
     const cookieHeader = String(e.request.header.get("Cookie") || "")
     const parts = cookieHeader.split(";")
     for (let i = 0; i < parts.length; i++) {
@@ -739,10 +740,12 @@ routerAdd("POST", "/api/c11n/auth/logout", (e) => {
 
 // ---- 6.9: sliding sessions ------------------------------------------------
 // POST /api/c11n/auth/renew — issue a fresh full-lifetime token for a live
-// session. Why a route and not the proxy gate: Caddy's `forward_auth`
-// relays the auth subrequest's status and the headers named in `copy_headers`
-// (X-C11n-User / X-C11n-Role) but NOT its Set-Cookie, so a renewal performed
-// by `/api/c11n/session` would never reach the browser. The overlay calls this
+// session. Why a route and not the proxy gate: at the time, Caddy's
+// `forward_auth` relayed the auth subrequest's status and the headers named in
+// `copy_headers` (X-C11n-User / X-C11n-Role) but NOT its Set-Cookie, so a
+// renewal performed by `/api/c11n/session` would never reach the browser. ADR
+// 0011's in-process gate could relay it; the route stays for now so the session
+// flow does not change in the same phase. The overlay calls this
 // once per page load, only when `/api/c11n/me` said `renew: true`.
 //
 // Order matters: the token is VALIDATED first, so a revoked session (tokenKey

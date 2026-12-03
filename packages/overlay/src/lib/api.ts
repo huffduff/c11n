@@ -67,7 +67,7 @@ type AnyRecord = { [key: string]: any }
 export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
   // An in-memory auth store on purpose: the SDK's default LocalAuthStore
   // persists a token in localStorage, which is exactly the exposure ADR 0006
-  // removes. The SDK never authenticates here at all — Caddy turns the
+  // removes. The SDK never authenticates here at all — the proxy turns the
   // httpOnly c11n_session cookie into Authorization for /__c11n/pb/*.
   const pb = new PocketBase(baseUrl, new BaseAuthStore())
 
@@ -253,7 +253,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       const res = await fetch(`${baseUrl}/api/c11n/me`, {
         headers: { Accept: 'application/json' },
         // Same origin, and the cookie is HttpOnly: the browser attaches it and
-        // Caddy turns it into Authorization before PocketBase sees the request.
+        // the proxy turns it into Authorization before PocketBase sees the request.
         credentials: 'same-origin',
       })
       if (res.status === 401) {

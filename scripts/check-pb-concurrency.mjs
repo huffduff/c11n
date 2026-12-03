@@ -18,7 +18,8 @@
 //  2. RUNTIME. Boots the pinned PocketBase with the repo's real hooks and
 //     migrations on a free port and fires 10 endpoints — including
 //     `GET /api/c11n/session` with `Accept: text/html`, the unauthenticated
-//     Caddy forward_auth gate that every page view hits, and the 6.9 routes
+//     gate that every page view hits (Caddy's forward_auth subrequest until
+//     ADR 0011), and the 6.9 routes
 //     that require the shared session helpers (renew anonymous and with a
 //     session that is due, members) — 5 rounds x 100 concurrent. Asserts no
 //     5xx and that the process is still serving afterwards. On the unfixed

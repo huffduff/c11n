@@ -73,6 +73,10 @@ routerAdd("POST", "/api/c11n/errors", (e) => {
   const url = text("url", 1024);
   const ua = text("ua", 512);
   const version = text("version", 64);
+  // The overlay call site that reported the error ("api.request",
+  // "vue:render function"). Part of the signature: the same message from two
+  // different overlay paths is two findings, not one.
+  const context = text("context", 64);
 
   // Client-side batching sends one report with a count; a hostile body cannot
   // claim more than 1000 events in one request.
@@ -119,8 +123,8 @@ routerAdd("POST", "/api/c11n/errors", (e) => {
     return e.json(429, { message: "error report write limit reached; try again later" });
   }
 
-  // ---- identity of the error: sha256(message \n stack) --------------------
-  const signature = $security.sha256(message + "\n" + stack);
+  // ---- identity of the error: sha256(message \n stack \n context) ----------
+  const signature = $security.sha256(message + "\n" + stack + "\n" + context);
 
   const findBySignature = () => {
     try {
@@ -196,6 +200,7 @@ routerAdd("POST", "/api/c11n/errors", (e) => {
   record.set("url", url);
   record.set("ua", ua);
   record.set("version", version);
+  record.set("context", context);
   record.set("count", count);
   record.set("signature", signature);
   record.set("firstSeen", now);

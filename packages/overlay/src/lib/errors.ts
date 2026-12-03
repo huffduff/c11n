@@ -1,45 +1,53 @@
 /**
  * Overlay error beacon (6.8).
  *
- * The overlay runs inside somebody else's page; a thrown render or a failed
- * API call there is invisible to the team. This module reports ONLY failures
- * that belong to the overlay bundle:
+ * The overlay runs inside somebody else's page; a failed API call or a broken
+ * overlay component there is invisible to the team. This module reports ONLY
+ * failures the overlay itself knows about, by construction — never by
+ * inspecting a stack:
  *
- * - The TOP frame of the stack (or the throwing script the browser reports)
- *   must be the overlay bundle. An error thrown by the reviewed app is never
- *   sent — its message could contain anything the client typed, and watching
- *   another app's errors is not this product's business. That includes a
- *   mixed stack where overlay code calls an app-patched `fetch`: the throw
- *   site is app code, so it is dropped (privacy first), even though overlay
- *   code was on the way out.
- * - Explicit reports come from the overlay's own catch paths (the API guard),
- *   which are by construction overlay code; they get the same top-frame check
- *   when the stack names an http(s) script, so an app exception that merely
- *   passed through an overlay `catch` still stays local.
- * - Nothing app-side is forwarded verbatim: only frames that reference the
- *   overlay bundle are kept (one `<app frame omitted>` marker replaces all
- *   others), URLs in frames lose their query/fragment, and the message has
- *   query strings replaced with `?…`. Only the query/fragment is scrubbed:
- *   path segments (including hash-route paths such as `#/reset/:token`) are
- *   kept as identity, an accepted residual documented in ADR 0010. Script
- *   URLs can carry tokens.
+ * - explicit reports from the overlay's own `catch` blocks
+ *   (`api.ts` hands every server/network failure to `reportOverlayError` with
+ *   the call site as `context`);
+ * - Vue's `app.config.errorHandler` for the OVERLAY's own app instance
+ *   (`main.ts`). That handler only ever fires for overlay components, so it is
+ *   structurally attributed too.
  *
- * Frames are recognised in V8, JavaScriptCore and SpiderMonkey syntax. A
- * stack whose format we do not recognise at all is treated as private
- * (fail-safe): the beacon reports an error only when it can positively see
- * the overlay in it.
+ * There is no `window.onerror` / `unhandledrejection` listener: an error the
+ * reviewed app throws is never seen, whatever its stack says. A stack is only
+ * used to KEEP the frames that point at the overlay bundle — it never decides
+ * whether to report, so a misparsed frame can drop information but cannot leak
+ * app URLs. Every non-overlay frame (app script, CDN chunk, `eval`, prose) is
+ * dropped outright; no `<app frame omitted>` marker is emitted, and if no
+ * overlay frame survives, no stack is sent.
  *
- * Transport is a small client-side batch: identical message+stack pairs are
- * counted locally, flushed once after a short delay, and sent as one POST.
- * The server dedupes again (unique signature per user) so two tabs or two
- * flushes still collapse. Nothing here ever throws into the page: a failed
- * report is dropped, because the beacon must not become the error.
+ * CAVEAT (deliberate, documented in docs/architecture.md and ADR 0004): an
+ * overlay error that escapes every overlay `catch` and the Vue error handler
+ * is NOT reported. That includes an unhandled promise rejection in
+ * non-component overlay code and anything thrown from a `setTimeout`/event
+ * callback in the overlay. Catching those would require a global listener,
+ * which is exactly the stack-based attribution this design removes.
+ *
+ * Message scrubbing stays as it was: the query/fragment of any URL-shaped
+ * token is replaced with `?…`/`#…`. Path segments (including hash-route paths
+ * such as `#/reset/:token`) are kept as identity — an accepted residual
+ * documented in ADR 0010.
+ *
+ * Transport is a small client-side batch: identical message+stack+context
+ * triples are counted locally, flushed once after a short delay, and sent as
+ * one POST. The server dedupes again (unique signature per user) so two tabs
+ * or two flushes still collapse. Nothing here ever throws into the page: a
+ * failed report is dropped, because the beacon must not become the error.
  */
 import { beaconPageKey } from './url'
 import { OVERLAY_VERSION } from './version'
 
-/** The bundle Caddy serves and injects (deploy/Caddyfile). */
-const OVERLAY_MARKER = '/__c11n/overlay.js'
+/** The bundle Caddy serves and injects (deploy/Caddyfile). Compared as a URL
+ *  PATHNAME, exactly: query and fragment never matter, and a path that merely
+ *  contains or mentions the bundle path does not match. */
+const OVERLAY_PATH = '/__c11n/overlay.js'
+/** Base used to parse relative frame locations; never fetched. */
+const FRAME_BASE = 'http://c11n.invalid'
 /** Same-origin PocketBase route, behind the session gate. */
 const ENDPOINT = '/__c11n/pb/api/c11n/errors'
 /** Wait this long after the first queued error before flushing. */
@@ -48,26 +56,6 @@ const FLUSH_DELAY_MS = 2000
 const MAX_UNIQUE = 20
 /** Matches the route's per-request cap. */
 const MAX_COUNT = 1000
-/** Stands in for every stack frame outside the overlay bundle. */
-const APP_FRAME = '    at <app frame omitted>'
-
-/**
- * One stack frame line, in any of the three engines' formats:
- *
- * - V8 (Chromium, Node): `    at fn (url:line:col)`, `    at url:line:col`,
- *   `    at async fn (url:line:col)`, `    at <anonymous>:1:1`.
- * - JavaScriptCore / SpiderMonkey (Safari, Firefox): `fn@url:line:col`,
- *   `global code@url:1:1`, `eval code@url:1:1`, `module code@url:1:2`, and
- *   the anonymous `@url:1:2` (function name absent).
- *
- * A bare `@` prefix is not enough: a message line may contain an `@`
- * (`bob@customer.example`), and treating that as a frame is what made the
- * old detector keep app frames verbatim on Firefox/Safari. The named form
- * therefore requires `url:line(:col)` after the `@`, and the `global/eval/
- * module code` forms are matched explicitly (`[^\s()]*` cannot span the space
- * in `global code`, so they need their own alternative).
- */
-const FRAME_LINE = /^\s*(?:at\s|[^\s()]*@\S+:\d+(?::\d+)?\s*$|(?:global|eval|module) code@\S+)/
 
 /**
  * A URL followed by a query or fragment. Matched only when it looks like a
@@ -85,13 +73,13 @@ interface Pending {
   message: string
   stack: string
   url: string
+  context: string
   count: number
 }
 
 const pending = new Map<string, Pending>()
 let timer: ReturnType<typeof setTimeout> | null = null
 let flushing = false
-let installed = false
 
 function truncate(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value
@@ -102,121 +90,85 @@ function scrubText(text: string): string {
   return text.replace(URL_WITH_QUERY, (_all, base: string, sep: string) => `${base}${sep}…`)
 }
 
-/** The URL part of one stack frame (drops the `at fn (` wrapper and `:l:c`). */
-function frameLocation(frame: string): string {
-  const paren = /\(([^()]*)\)\s*$/.exec(frame)
-  let raw = paren ? paren[1] : frame.replace(/^\s*at\s+/, '').trim()
-  if (!paren && raw.includes('@')) raw = raw.slice(raw.lastIndexOf('@') + 1)
-  return raw.replace(/:\d+:\d+$/, '')
+/**
+ * The script location of one stack-frame line, in any engine's syntax:
+ *
+ * - V8/Chromium/Node: `    at fn (url:line:col)`, `    at url:line:col`,
+ *   `    at async fn (url:line:col)`;
+ * - JavaScriptCore/SpiderMonkey (Safari, Firefox): `fn@url:line:col`,
+ *   `global code@url:line:col`, `async* fn@url:line:col`, and the anonymous
+ *   `@url:line:col`.
+ *
+ * Returns null for anything that is not a frame (prose, a message header).
+ * The location is returned VERBATIM, query included, so the caller can strip
+ * it. Extraction is deliberately dumb: it only ever selects frames to KEEP,
+ * never decides attribution, so a misparse can only drop information.
+ */
+function frameLocation(line: string): string | null {
+  const m = /^(.*?)(?::\d+){1,2}\)?\s*$/.exec(line)
+  if (!m) return null
+  let head = m[1].trim()
+  const paren = head.lastIndexOf('(')
+  if (paren !== -1) head = head.slice(paren + 1)
+  else if (/^at\s/.test(head)) head = head.slice(3)
+  const at = head.lastIndexOf('@')
+  if (at !== -1) head = head.slice(at + 1)
+  head = head.trim()
+  return head === '' ? null : head
 }
 
-function isFrame(line: string): boolean {
-  return FRAME_LINE.test(line)
+/** The pathname of a frame location, or null when it cannot be parsed. */
+function framePathname(location: string): string | null {
+  try {
+    return new URL(location, FRAME_BASE).pathname
+  } catch {
+    return null
+  }
 }
 
-function isOverlayFrame(frame: string): boolean {
-  return frameLocation(frame).indexOf(OVERLAY_MARKER) !== -1
-}
-
-/** Top-most stack frame, or `''` when the stack carries none. */
-function topFrame(stack: string): string {
+/**
+ * Keep ONLY frames whose parsed URL pathname is the overlay bundle. Anything
+ * else — app scripts, CDN chunks, `eval`, a URL whose query merely mentions
+ * the bundle, prose — is dropped. Kept URLs lose their query and fragment (a
+ * cache-buster or a token) while keeping their `:line:col` position.
+ */
+function sanitizeStack(stack: string): string {
+  if (!stack) return ''
+  const out: string[] = []
   for (const line of stack.split('\n')) {
-    if (isFrame(line)) return line
+    const location = frameLocation(line)
+    if (!location) continue
+    if (framePathname(location) !== OVERLAY_PATH) continue
+    out.push(line.replace(location, location.replace(/[?#].*$/, '')))
+  }
+  return out.join('\n')
+}
+
+/** Message text for a thrown value of any shape. */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message || String(error)
+  if (typeof error === 'string') return error
+  if (error && typeof error === 'object') {
+    const value = error as { message?: unknown }
+    if (typeof value.message === 'string') return value.message
+  }
+  return error == null ? '' : String(error)
+}
+
+function stackOf(error: unknown): string {
+  if (error instanceof Error) return error.stack ?? ''
+  if (error && typeof error === 'object') {
+    const value = error as { stack?: unknown }
+    if (typeof value.stack === 'string') return value.stack
   }
   return ''
 }
 
-/** The script a report is attributed to: the browser's filename, else the
- *  stack's top frame. Falls back to `''` (unknown). */
-function reportSource(source: { filename?: string; stack?: string }): string {
-  const filename = (source.filename ?? '').trim()
-  if (filename) return filename
-  const top = topFrame(source.stack ?? '')
-  return top ? frameLocation(top) : ''
-}
-
-/** A window error/rejection: only a positive overlay match is reported. A
- *  throwing eval/inline script has no useful URL, and that is app code. */
-function eventFromOverlay(source: { filename?: string; stack?: string }): boolean {
-  const where = reportSource(source)
-  return where !== '' && where.indexOf(OVERLAY_MARKER) !== -1
-}
-
-/**
- * An explicit report comes from an overlay `catch`, so the caller is trusted
- * when it cannot be judged: no stack at all, or a stack from a local file (the
- * unit tests, `file://`). An http(s) script other than the bundle — including
- * `eval`/`<anonymous>` frames, whose stack has no URL at all — means the throw
- * happened in the app, and the report is dropped even though overlay code was
- * on the way out (privacy first).
- *
- * Fail-safe on an unrecognised format: when the stack is non-empty but NOT ONE
- * line is a frame we understand, we cannot say where the throw happened, so it
- * is treated as private unless the raw stack carries a positive overlay
- * marker. That is what keeps a future engine's new frame syntax from turning
- * into "report everything".
- */
-function explicitFromOverlay(stack: string | undefined): boolean {
-  const raw = stack ?? ''
-  if (!raw.trim()) return true
-  const top = topFrame(raw)
-  if (!top) return raw.indexOf(OVERLAY_MARKER) !== -1
-  const where = frameLocation(top)
-  if (where.indexOf(OVERLAY_MARKER) !== -1) return true
-  // A frame whose location is empty (`eval code@`, `@`) names no script; it
-  // is not evidence of the overlay, so it is evidence of the app.
-  if (!where) return raw.indexOf(OVERLAY_MARKER) !== -1
-  return /^(?:file:\/\/|\/)/i.test(where)
-}
-
-/**
- * Keep the overlay's own frames; drop every app frame behind one marker.
- *
- * The message is never parsed out of the stack — `queue` takes
- * `error.message` — so a multi-line message (whose continuation may itself
- * start with `at `) cannot be truncated here. Pre-frame lines of the stack are
- * carried along only until the first recognised frame.
- */
-function sanitizeStack(stack: string): string {
-  if (!stack) return ''
-  const lines = stack.split('\n')
-  const out: string[] = []
-  let dropped = false
-  let sawFrame = false
-  for (const line of lines) {
-    if (!isFrame(line)) {
-      // The header (message continuation lines) is kept until the first frame;
-      // anything after that is not ours.
-      if (!sawFrame) out.push(scrubText(line))
-      continue
-    }
-    sawFrame = true
-    if (isOverlayFrame(line)) {
-      // A retained URL can still carry a cache-buster or a token: strip it.
-      out.push(scrubFrameUrl(line))
-    } else {
-      dropped = true
-    }
-  }
-  if (dropped) out.push(APP_FRAME)
-  return out.join('\n')
-}
-
-/** Remove `?…`/`#…` from a retained frame, keeping its `:line:col` if any. */
-function scrubFrameUrl(frame: string): string {
-  const at = frame.search(/[?#]/)
-  if (at === -1) return frame
-  const head = frame.slice(0, at)
-  const tail = frame.slice(at)
-  const position = /:\d+:\d+(?=\)|$)/.exec(tail)
-  return position ? head + position[0] : head
-}
-
-function queue(message: string, stack: string): void {
-  const cleanMessage = scrubText(message)
+function queue(error: unknown, context: string): void {
+  const cleanMessage = scrubText(messageOf(error))
   if (!cleanMessage) return
-  const cleanStack = sanitizeStack(stack)
-  const key = cleanMessage + '\n' + cleanStack
+  const cleanStack = sanitizeStack(stackOf(error))
+  const key = cleanMessage + '\n' + cleanStack + '\n' + context
   const existing = pending.get(key)
   if (existing) {
     existing.count = Math.min(existing.count + 1, MAX_COUNT)
@@ -227,6 +179,7 @@ function queue(message: string, stack: string): void {
     message: truncate(cleanMessage, 1024),
     stack: truncate(cleanStack, 4096),
     url: truncate(beaconPageKey(), 1024),
+    context: truncate(context, 64),
     count: 1,
   })
   schedule()
@@ -262,6 +215,7 @@ async function flush(): Promise<void> {
               url: entry.url,
               ua: navigator.userAgent,
               version: OVERLAY_VERSION,
+              context: entry.context,
               count: entry.count,
             }),
           }).catch(() => {
@@ -280,57 +234,28 @@ async function flush(): Promise<void> {
 }
 
 /**
- * Report an error the overlay itself raised. `stack` defaults to the Error's
- * own stack. Safe to call from any catch block; it never throws.
+ * Report an error an overlay `catch` handled. `context` names the call site
+ * (e.g. `api.request`) so identical messages from different paths stay
+ * distinguishable. Safe to call from any catch block; it never throws.
  */
-export function reportOverlayError(error: unknown): void {
+export function reportOverlayError(error: unknown, context: string): void {
   try {
-    if (error instanceof Error) {
-      if (!explicitFromOverlay(error.stack)) return
-      queue(error.message || String(error), error.stack || '')
-      return
-    }
-    if (typeof error === 'string') {
-      queue(error, '')
-      return
-    }
-    if (error && typeof error === 'object') {
-      const value = error as { message?: unknown; stack?: unknown }
-      const message = typeof value.message === 'string' ? value.message : String(error)
-      const stack = typeof value.stack === 'string' ? value.stack : ''
-      if (!explicitFromOverlay(stack)) return
-      queue(message, stack)
-    }
+    queue(error, context)
   } catch {
     // The beacon must never break the page it reports from.
   }
 }
 
-/** Install the window listeners once, at overlay module init. */
-export function installErrorBeacon(): void {
-  if (installed) return
-  installed = true
+/**
+ * `app.config.errorHandler` for the OVERLAY's Vue instance (`main.ts`). Vue
+ * calls it only for errors raised inside overlay components, so no stack is
+ * consulted: the error is ours by construction. `info` is Vue's own tag
+ * ("render function", "setup function", …) and becomes part of `context`.
+ */
+export function handleOverlayVueError(error: unknown, _instance: unknown, info: string): void {
   try {
-    window.addEventListener('error', (event) => {
-      try {
-        const err = event.error instanceof Error ? event.error : null
-        if (!eventFromOverlay({ filename: event.filename, stack: err?.stack })) return
-        queue(event.message || err?.message || 'overlay error', err?.stack || '')
-      } catch {
-        // ignore
-      }
-    })
-    window.addEventListener('unhandledrejection', (event) => {
-      try {
-        const reason = event.reason
-        const err = reason instanceof Error ? reason : null
-        if (!err || !eventFromOverlay({ stack: err.stack })) return
-        queue(err.message || 'unhandled rejection', err.stack || '')
-      } catch {
-        // ignore
-      }
-    })
+    queue(error, info ? `vue:${info}` : 'vue')
   } catch {
-    // No window (tests) or listeners denied: nothing to install.
+    // As above: reporting must never be the thing that breaks the render.
   }
 }

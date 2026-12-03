@@ -140,6 +140,24 @@ Other limits, in the same spirit as the DOM-mutation bookkeeping above:
   ring; the dispatcher keeps a `pointerout` case for engines that also
   dispatch it outward.
 
+### Error beacon attribution (6.8)
+
+The overlay reports only errors it handled itself, and says so structurally:
+its own `catch` blocks call `reportOverlayError(err, context)`, and its Vue
+instance (`createApp` in `main.ts`) gets an `app.config.errorHandler`. Both
+are overlay code by construction, so a stack never decides whether an error is
+ours — it only filters which frames are sent (pathname exactly
+`/__c11n/overlay.js`). There is deliberately no `window.onerror` /
+`unhandledrejection` listener: that would see the reviewed page's errors and
+require stack heuristics to tell them apart, which is fragile in every engine
+and can leak app URLs when it guesses wrong.
+
+The cost is accepted and visible: an overlay failure that escapes both the
+catches and the Vue handler — an unhandled promise rejection in non-component
+overlay code, a throw from a `setTimeout`/event callback — is not reported.
+The API guard covers the failures operators actually triage (5xx and network),
+and Vue covers rendering.
+
 ## Known limits
 
 - **iframes are not tracked.** The ring and the pins follow elements in the

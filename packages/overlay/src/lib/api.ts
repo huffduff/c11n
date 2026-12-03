@@ -139,7 +139,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       noteUnauthorized(status)
       // 6.8: overlay failures an operator can act on are server faults and
       // dead links, not a user's invalid input. 4xx stays out of the beacon.
-      if (status === 0 || status >= 500) reportOverlayError(err)
+      if (status === 0 || status >= 500) reportOverlayError(err, 'api.request')
       throw err
     }
   }
@@ -187,7 +187,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     noteUnauthorized(res.status)
     const err = new Error(message || `Request failed (${res.status})`) as Error & { status?: number }
     err.status = res.status
-    if (res.status >= 500) reportOverlayError(err)
+    if (res.status >= 500) reportOverlayError(err, 'api.identity')
     throw err
   }
 

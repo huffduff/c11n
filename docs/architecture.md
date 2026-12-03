@@ -236,27 +236,38 @@ Key mechanics:
 - **Positioning:** [`@floating-ui/dom`](https://floating-ui.com/) for
   composer/popover placement; pins reposition on scroll/resize/mutation via a
   rAF-throttled observer.
-- **Error beacon (6.8):** the overlay reports only ITS OWN failures. Window
-  `error`/`unhandledrejection` handlers keep a report only when the TOP frame
-  (throwing script) is `/__c11n/overlay.js`; an app frame at the top is never
-  reported, even when overlay code was on the way out, and the API guard
-  reports 5xx/network failures explicitly. Frames are recognised in all three
-  engines' syntax (V8 `at fn (url:l:c)`, WebKit/Firefox `fn@url:l:c`,
-  `global/eval code@…`); a stack in no recognised format is treated as
-  private, so a future engine cannot turn into "report everything". The
-  payload is sanitized client-side: the page key is `pathname` + a router
-  fragment only (never a query or a `#t=`/`#access_token=` fragment), only
-  overlay stack frames are kept (one `<app frame omitted>` marker replaces the
-  rest), and URLs lose their query. Only query strings and fragments are
+- **Error beacon (6.8):** the overlay reports only ITS OWN failures, attributed
+  structurally rather than by parsing stacks. Two sources, both overlay code by
+  construction: explicit `reportOverlayError(err, context)` calls from the
+  overlay's own `catch` blocks (the API guard reports 5xx/network failures;
+  `context` is the call site, e.g. `api.request`), and Vue's
+  `app.config.errorHandler` on the overlay's own `createApp` instance
+  (`main.ts`), which only fires for overlay components. There is no
+  `window.onerror`/`unhandledrejection` listener: an error the reviewed page
+  throws is never seen, so a host error cannot be reported whatever its stack
+  says. The stack that IS sent is filtered down to frames whose parsed URL
+  **pathname** is exactly `/__c11n/overlay.js` (query and fragment stripped;
+  V8 `at fn (url:l:c)` and WebKit/Firefox `fn@url:l:c` alike). Every other
+  frame — app script, CDN chunk, `eval`, a URL that merely mentions the bundle
+  in its query, prose — is dropped outright, with no `<app frame omitted>`
+  marker; if none survive, no stack is sent. Because the stack never decides
+  attribution, a misparse can lose detail but cannot leak an app URL.
+  **Caveat:** an overlay error that escapes every overlay `catch` and the Vue
+  handler — an unhandled promise rejection in non-component overlay code, a
+  throw from a `setTimeout`/event callback — is NOT reported. Catching it would
+  reintroduce a global listener and stack heuristics.
+  The payload carries message, page key (`pathname` + a router fragment only,
+  never a query or a `#t=`/`#access_token=` fragment), overlay version,
+  `context`, and the filtered stack. Only query strings and fragments are
   scrubbed, never path segments: a token in a hash-route path
   (`#/reset/:token`) is stored as the page key and in `overlay_errors.url`,
   visible to owner/team — an accepted residual (ADR 0010), with per-site
   redaction regexes as planned future work.
-  Reports are batched client-side (identical message+stack counted), POSTed to
-  `/api/c11n/errors` (same-origin JSON), deduped server-side by a unique
-  `(user, signature)` row with an atomic `count` increment (clamped at 1e9),
-  capped at 20 new signatures and 60 writes per user per minute. WebKit is
-  exercised by the `<fixture>-webkit` Playwright project, which runs the
+  Reports are batched client-side (identical message+stack+context counted),
+  POSTed to `/api/c11n/errors` (same-origin JSON), deduped server-side by a
+  unique `(user, signature)` row with an atomic `count` increment (clamped at
+  1e9), capped at 20 new signatures and 60 writes per user per minute. WebKit
+  is exercised by the `<fixture>-webkit` Playwright project, which runs the
   mobile and error-beacon specs under `devices['iPhone 13']`.
   Rows live in `overlay_errors`, readable by owner/team only (ADR 0008).
 

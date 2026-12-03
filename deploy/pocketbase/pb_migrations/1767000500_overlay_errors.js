@@ -4,10 +4,11 @@
 //
 // The overlay is injected into somebody else's page and runs in a shadow root;
 // when it breaks there is no console the team is looking at. This collection is
-// where the overlay reports its own failures (window.onerror / unhandled
-// rejection whose filename or stack is the overlay bundle, plus explicit
-// reports from its API guard). It is never a place to collect the REVIEWED
-// app's errors — the client-side reporter filters those out (privacy).
+// where the overlay reports its own failures — by construction, never by
+// inspecting a stack: explicit reports from its API catch blocks and Vue's
+// errorHandler for the overlay's own components (there is no window
+// error/unhandledrejection listener). It is never a place to collect the
+// REVIEWED app's errors — those are never seen at all (privacy).
 //
 // Rules (ADR 0008):
 // - list/view: owner + team only, and never a disabled account. A client — the
@@ -46,6 +47,8 @@ migrate(
         { type: "text", name: "url", max: 1024 },
         { type: "text", name: "ua", max: 512 },
         { type: "text", name: "version", max: 64 },
+        // The overlay call site that reported ("api.request", "vue:render").
+        { type: "text", name: "context", max: 64 },
         { type: "number", name: "count", required: true, min: 1, max: 2147483647 },
         { type: "date", name: "firstSeen", required: true },
         { type: "date", name: "lastSeen", required: true },

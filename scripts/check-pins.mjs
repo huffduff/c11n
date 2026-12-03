@@ -227,22 +227,39 @@ function codeLines(text) {
     check(/^\d+\.\d+\.\d+$/.test(String(dep)), `overlay SDK is an exact version (got ${dep})`)
     // Server and SDK are versioned together: the SDK CHANGELOG says which
     // server API a release targets (0.27.x added `pb.sql.run` for the 0.39
-    // API, 0.28.0 added `pb.logs.truncate` for 0.40). Keep the pairs here so
-    // a server bump cannot land without the matching SDK in the same PR.
+    // API, 0.28.0 added `pb.logs.truncate` for 0.40). The pairing is EXACT,
+    // patch included: "0.28" would let 0.28.0 and 0.28.2 drift, and the SDK's
+    // realtime filter semantics are what the overlay depends on. Keep the
+    // pairs here so a server bump cannot land without the matching SDK.
     const server = envValue('POCKETBASE_VERSION')
     const serverMinor = server.split('.').slice(0, 2).join('.')
-    const sdkMinor = String(dep).split('.').slice(0, 2).join('.')
-    const SERVER_TO_SDK_MINOR = {
-      '0.39': '0.27',
-      '0.40': '0.28',
+    const SERVER_TO_SDK_EXACT = {
+      '0.39': '0.27.3',
+      '0.40': '0.28.2',
     }
     check(
-      Object.hasOwn(SERVER_TO_SDK_MINOR, serverMinor),
+      Object.hasOwn(SERVER_TO_SDK_EXACT, serverMinor),
       `the pinned server minor is one with a known SDK mapping (got ${serverMinor})`,
     )
     check(
-      SERVER_TO_SDK_MINOR[serverMinor] === sdkMinor,
-      `overlay SDK minor ${sdkMinor} matches server ${serverMinor} (expected ${SERVER_TO_SDK_MINOR[serverMinor]})`,
+      SERVER_TO_SDK_EXACT[serverMinor] === dep,
+      `overlay SDK ${dep} is the exact release paired with server ${server} (expected ${SERVER_TO_SDK_EXACT[serverMinor] ?? 'a known mapping'})`,
+    )
+  }
+
+  // The e2e suite mints tokens and calls PocketBase's API with the SDK too; a
+  // different SDK there would exercise a path the overlay never ships.
+  let e2e
+  try {
+    e2e = JSON.parse(read('e2e/package.json'))
+  } catch (err) {
+    failures.push(`e2e/package.json is not JSON: ${err.message}`)
+  }
+  if (e2e && pkg) {
+    const pin = e2e.devDependencies?.pocketbase
+    check(
+      pin === pkg.dependencies?.pocketbase,
+      `e2e SDK pin ${pin} equals the overlay pin ${pkg.dependencies?.pocketbase}`,
     )
   }
 }

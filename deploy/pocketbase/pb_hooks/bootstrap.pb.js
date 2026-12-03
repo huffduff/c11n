@@ -8,8 +8,9 @@
 // and mint one copy-link invite for it, then PRINT THE LINK TO THE LOG so the
 // operator can read it with `kubectl logs` (or .stack/pocketbase.log locally).
 //
-// Why this is a router middleware and not a boot hook (all three verified on
-// 0.40.6, two of them the hard way):
+// Why this is a router middleware and not a boot hook (found on 0.39.11, still
+// true on 0.40.6 — plugins/jsvm/binds.go still excludes OnServe; two of the
+// three were found the hard way):
 //
 //  1. There is no JS `onServe`. plugins/jsvm/binds.go binds every app `On*`
 //     hook EXCEPT OnServe ("excludeHooks := []string{\"OnServe\"}"), so a

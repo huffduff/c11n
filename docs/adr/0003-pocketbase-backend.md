@@ -31,9 +31,10 @@ a separate service.
   `packages/overlay/package.json`). The mapping comes from the SDK's
   CHANGELOG: 0.28.x is the client for the 0.40 server API (`pb.logs.truncate`
   arrived in 0.28.0 "for the new endpoint in the upcoming PocketBase
-  v0.40.0"), 0.27.x targeted 0.39, and 0.29.0 moves on to 0.41. A server bump
-  moves the SDK in the same PR, never separately; `scripts/check-pins.mjs`
-  (CI: `npm run check:pins`) encodes the 0.40 <-> 0.28 minor pairing and fails
-  if they drift.
+  v0.40.0") and 0.27.x targeted 0.39. No SDK release beyond 0.28.2 has a
+  changelog entry or tag as of this ADR, so no 0.41 pairing is claimed. A
+  server bump moves the SDK in the same PR, never separately;
+  `scripts/check-pins.mjs` (CI: `npm run check:pins`) encodes the exact
+  server-minor -> SDK-release pairing (0.40 -> 0.28.2) and fails if they drift.
 - Backups use PocketBase's built-in backup API, sent to S3-compatible
   storage (plan Phase 5).

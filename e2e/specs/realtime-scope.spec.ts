@@ -33,7 +33,7 @@ if (typeof (globalThis as { EventSource?: unknown }).EventSource === 'undefined'
  * This spec is at the SDK level (Node, not the overlay), because the overlay
  * hardcodes the `default` project slug and cannot render a second project. It
  * is also the experiment that decides whether relation filters work for
- * realtime on PocketBase 0.39.x at all.
+ * realtime on PocketBase 0.39.11 at all (they do; re-checked on 0.40.6).
  */
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 

@@ -4,11 +4,14 @@
 //
 // The overlay is injected into somebody else's page and runs in a shadow root;
 // when it breaks there is no console the team is looking at. This collection is
-// where the overlay reports its own failures — by construction, never by
-// inspecting a stack: explicit reports from its API catch blocks and Vue's
-// errorHandler for the overlay's own components (there is no window
-// error/unhandledrejection listener). It is never a place to collect the
-// REVIEWED app's errors — those are never seen at all (privacy).
+// where the overlay reports failures that reach its own code — never by
+// inspecting a stack or with a global listener: explicit reports from its API
+// catch blocks and Vue's errorHandler for the overlay's own app (there is no
+// window error/unhandledrejection listener, so no host error is ever attributed
+// to the overlay globally). It is never a place to collect the REVIEWED app's
+// own errors — an exception only shows up here if it passed through an overlay
+// catch or the overlay app's error handler (privacy: its message is
+// query/fragment scrubbed and only overlay stack frames are stored).
 //
 // Rules (ADR 0008):
 // - list/view: owner + team only, and never a disabled account. A client — the

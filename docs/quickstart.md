@@ -45,10 +45,12 @@ C11N_OWNER_EMAIL=you@example.com
 C11N_PUBLIC_URL=http://localhost:8080
 ```
 
-The session cookie's `Secure` flag follows that origin's scheme: an https
-`C11N_PUBLIC_URL` sets it, plain http does not. The local stack is http, so its
-cookie is not Secure — Chromium would accept either on `localhost`, WebKit
-(hence the WebKit e2e project) only accepts the matching one.
+The session cookie's `Secure` flag is Secure by default: only an explicit
+`http://` `C11N_PUBLIC_URL` turns it off (unset, empty and https all keep it).
+The local stack is http, so its cookie is not Secure — Chromium would accept
+either on `localhost`, WebKit (hence the WebKit e2e project) only accepts the
+matching one. That is why the stack sets this http URL explicitly rather than
+leaving it empty.
 
 ---
 

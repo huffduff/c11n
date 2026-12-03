@@ -3,23 +3,27 @@
  *
  * The overlay runs inside somebody else's page; a failed API call or a broken
  * overlay component there is invisible to the team. This module reports ONLY
- * failures the overlay itself knows about, by construction — never by
- * inspecting a stack:
+ * failures that reach overlay code — never by inspecting a stack:
  *
- * - explicit reports from the overlay's own `catch` blocks
- *   (`api.ts` hands every server/network failure to `reportOverlayError` with
- *   the call site as `context`);
+ * - explicit reports from the overlay's own `catch` blocks (`api.ts` hands
+ *   every 5xx and network failure to `reportOverlayError` with the call site
+ *   as `context`; a 4xx is the user's answer, not an overlay bug, so it stays
+ *   out);
  * - Vue's `app.config.errorHandler` for the OVERLAY's own app instance
- *   (`main.ts`). That handler only ever fires for overlay components, so it is
- *   structurally attributed too.
+ *   (`main.ts`), which Vue calls for errors raised while that instance
+ *   renders, so it is structurally attributed too.
  *
- * There is no `window.onerror` / `unhandledrejection` listener: an error the
- * reviewed app throws is never seen, whatever its stack says. A stack is only
- * used to KEEP the frames that point at the overlay bundle — it never decides
- * whether to report, so a misparsed frame can drop information but cannot leak
- * app URLs. Every non-overlay frame (app script, CDN chunk, `eval`, prose) is
- * dropped outright; no `<app frame omitted>` marker is emitted, and if no
- * overlay frame survives, no stack is sent.
+ * There is no `window.onerror` / `unhandledrejection` listener: no host error
+ * is ever ATTRIBUTED to the overlay by a global listener. What IS reported is
+ * anything that passes through an overlay `catch` block or the overlay app's
+ * Vue `errorHandler` — an app-patched `fetch` the overlay calls, a host
+ * callback the overlay invokes, a component that throws while the overlay
+ * renders — with its message (query/fragment scrubbed) and only overlay-bundle
+ * stack frames. The stack is used to KEEP the frames that point at the overlay
+ * bundle and never decides whether to report, so a misparsed frame can drop
+ * information but cannot leak app URLs. Every non-overlay frame (app script,
+ * CDN chunk, `eval`, prose) is dropped outright; no `<app frame omitted>`
+ * marker is emitted, and if no overlay frame survives, no stack is sent.
  *
  * CAVEAT (deliberate, documented in docs/architecture.md and ADR 0004): an
  * overlay error that escapes every overlay `catch` and the Vue error handler
@@ -58,16 +62,20 @@ const MAX_UNIQUE = 20
 const MAX_COUNT = 1000
 
 /**
- * A URL followed by a query or fragment. Matched only when it looks like a
- * URL (scheme:// or a leading `/`), so prose like "why? because" survives.
+ * A token that looks like a path or URL followed by a query or fragment: the
+ * `?`/`#` is preceded by something containing `/` or `.` (a scheme, a host, a
+ * relative API path such as `api/orders`, a filename). Prose like
+ * "why? because" contains neither, so it survives, and a bare `#t=…` with no
+ * path in front of it is not a URL and is left alone.
  *
  * This is the ONLY scrubbing applied to free text: the query/fragment of a
- * URL-shaped token is replaced with `?…`/`#…`. Path segments are never
- * rewritten (that needs site knowledge — see ADR 0010's residual), so a
- * token that lives in a route path or a hash route (`/#/reset/SECRET`) is
- * stored as-is in a message, a page key or a comment's page key.
+ * URL-shaped token — absolute or relative, with or without a leading slash —
+ * is replaced with `?…`/`#…`. Path segments are never rewritten (that needs
+ * site knowledge — see ADR 0010's residual), so a token that lives in a route
+ * path or a hash route (`/#/reset/SECRET`) is stored as-is in a message, a
+ * page key or a comment's page key.
  */
-const URL_WITH_QUERY = /((?:[a-z][a-z0-9+.-]*:\/\/|\/)[^\s?#)"]*)([?#])[^\s)"]+/gi
+const URL_WITH_QUERY = /([^\s?#)"]*[./][^\s?#)"]*)([?#])[^\s)"]+/g
 
 interface Pending {
   message: string
@@ -85,7 +93,7 @@ function truncate(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value
 }
 
-/** Replace the query/fragment of any URL in free text with `?…` / `#…`. */
+/** Replace the query/fragment of any URL-shaped token in free text with `?…` / `#…`. */
 function scrubText(text: string): string {
   return text.replace(URL_WITH_QUERY, (_all, base: string, sep: string) => `${base}${sep}…`)
 }

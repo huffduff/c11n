@@ -137,6 +137,7 @@ const guards = [
   { name: 'missing owner.email', args: ['--set', 'owner.email='], expect: 'owner.email is required' },
   { name: 'missing host', args: ['--set', 'host='], expect: 'host is required' },
   { name: 'existingSecret without secretName', args: ['--set', 'tls.mode=existingSecret', '--set', 'tls.secretName='], expect: 'tls.secretName is required' },
+  { name: 'tls.mode=none without publicUrl', args: ['--set', 'tls.mode=none', '--set', 'publicUrl='], expect: 'set publicUrl explicitly' },
   { name: 'unknown tls.mode', args: ['--set', 'tls.mode=whatever'], expect: 'tls.mode must be' },
   { name: 'insecure upstream.tls on plain http', args: ['--set', 'upstream.url=http://app.internal', '--set', 'upstream.tls=insecure'], expect: 'needs an https:// upstream.url' },
   // Credentials: each of these renders a Deployment with a secretKeyRef to a
@@ -211,6 +212,23 @@ for (const guard of guards) {
   check(failed && message.includes(guard.expect), `guard: ${guard.name} fails the render`, failed ? res.stderr : res.stderr.slice(0, 1500) || '<render succeeded>')
 }
 
+// tls.mode=none is the one mode where the chart cannot know the public scheme
+// (there is no TLS block, and TLS may terminate anywhere in front). It must
+// refuse to guess - the session cookie's Secure flag follows publicUrl - and
+// both explicit answers must render: https for a deployment behind a
+// TLS-terminating proxy, http for a local/test stack.
+for (const publicUrl of ['https://reviews.example', 'http://127.0.0.1:18080']) {
+  const res = helm([
+    'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
+    '--set', 'tls.mode=none', '--set', `publicUrl=${publicUrl}`,
+  ])
+  check(
+    res.status === 0 && /C11N_PUBLIC_URL/.test(res.stdout) && res.stdout.includes(publicUrl),
+    `guard: tls.mode=none renders with publicUrl=${publicUrl} (cookie Secure follows it)`,
+    res.status !== 0 ? res.stderr : 'C11N_PUBLIC_URL missing from the render',
+  )
+}
+
 // ---- invariants a values file must not be able to break ---------------------
 // The single-writer rule is the one safety property of this chart that a
 // well-meaning `--set` could quietly destroy (two pods, one SQLite file). It is
@@ -263,9 +281,9 @@ for (const guard of guards) {
 
 // ---- per-workload config checksums ------------------------------------------
 // A checksum over the whole .Values restarts BOTH pods for any change. The
-// checksum has to cover only what its workload consumes, or a publicUrl/cookie
-// edit (PocketBase-only) rolls the proxy for nothing - the port-forward in
-// front of it dies and every in-flight request is dropped.
+// checksum has to cover only what its workload consumes, or a publicUrl edit
+// (PocketBase-only) rolls the proxy for nothing - the port-forward in front of
+// it dies and every in-flight request is dropped.
 {
   const checksumOf = (text, suffix) => {
     const doc = documents(text).find(

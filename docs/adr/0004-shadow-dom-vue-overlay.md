@@ -142,15 +142,20 @@ Other limits, in the same spirit as the DOM-mutation bookkeeping above:
 
 ### Error beacon attribution (6.8)
 
-The overlay reports only errors it handled itself, and says so structurally:
-its own `catch` blocks call `reportOverlayError(err, context)`, and its Vue
-instance (`createApp` in `main.ts`) gets an `app.config.errorHandler`. Both
-are overlay code by construction, so a stack never decides whether an error is
-ours — it only filters which frames are sent (pathname exactly
-`/__c11n/overlay.js`). There is deliberately no `window.onerror` /
-`unhandledrejection` listener: that would see the reviewed page's errors and
-require stack heuristics to tell them apart, which is fragile in every engine
-and can leak app URLs when it guesses wrong.
+The overlay reports only errors that reach its own code, and says so
+structurally: its own `catch` blocks call `reportOverlayError(err, context)`,
+and its Vue instance (`createApp` in `main.ts`) gets an
+`app.config.errorHandler`. Both are overlay code by construction, so a stack
+never decides whether an error is ours — it only filters which frames are sent
+(pathname exactly `/__c11n/overlay.js`). There is deliberately no
+`window.onerror` / `unhandledrejection` listener, so no host error is ever
+attributed to the overlay by a global listener: that would see the reviewed
+page's errors and require stack heuristics to tell them apart, which is fragile
+in every engine and can leak app URLs when it guesses wrong. An exception that
+DOES pass through an overlay catch block or the overlay app's error handler —
+an app-patched `fetch` the overlay calls, a host callback the overlay invokes —
+is reported, with its message (query/fragment scrubbed) and overlay-only stack
+frames.
 
 The cost is accepted and visible: an overlay failure that escapes both the
 catches and the Vue handler — an unhandled promise rejection in non-component

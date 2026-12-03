@@ -13,9 +13,10 @@
 //      ~365d, invite expiresAt ~72h) and prints a stdout warning for each bad
 //      knob;
 //   2. with valid values (7 days / 5 hours) those values are honoured;
-//   3. the session cookie's `Secure` flag follows C11N_PUBLIC_URL's scheme:
-//      https sets it, plain http does not (a forced flag is what broke WebKit
-//      sign-in on the plain-http e2e stack).
+//   3. the session cookie's `Secure` flag is Secure by DEFAULT and only an
+//      explicit `http://` public URL turns it off: unset and https leave it
+//      Secure; plain http does not (a forced flag is what broke WebKit sign-in
+//      on the plain-http e2e stack, which sets that http URL explicitly).
 //
 // Usage: node scripts/check-env-validation.mjs [--keep] [--port 28196]
 //   POCKETBASE_BIN overrides the binary; otherwise .tools/pocketbase, else
@@ -123,19 +124,30 @@ async function stop() {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000)
 
+/**
+ * Environment for a scratch server. `null` means UNSET (removed from the
+ * inherited env), so a case can prove the "C11N_PUBLIC_URL missing" default
+ * even when the developer's shell exports one.
+ */
+function serverEnv(extra) {
+  const merged = { ...process.env }
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === null) delete merged[key]
+    else merged[key] = value
+  }
+  return merged
+}
+
 /** Boot once with `env`, mint+claim an invite, return what the server decided. */
 async function bootAndMeasure(label, env, dirs, origin) {
   console.log(`\n${label}: ${JSON.stringify(env)}`)
-  await run(resolvePocketbase(), ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs], {
-    ...process.env,
-    ...env,
-  })
+  await run(resolvePocketbase(), ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs], serverEnv(env))
 
   const logPath = path.join(SCRATCH, 'pb.log')
   fs.writeFileSync(logPath, '')
   server = spawn(resolvePocketbase(), ['serve', `--http=127.0.0.1:${PORT}`, ...dirs], {
     stdio: ['ignore', fs.openSync(logPath, 'a'), fs.openSync(logPath, 'a')],
-    env: { ...process.env, ...env },
+    env: serverEnv(env),
   })
   await waitHealthy(30_000)
 
@@ -227,6 +239,20 @@ async function main() {
   check(Math.abs(valid.inviteHours - 5) < 0.5, `invite TTL is 5h (got ${valid.inviteHours}h)`)
   check(!valid.stdout.includes('ignoring C11N_SESSION_TTL_DAYS'), 'no warning for a valid session TTL')
   check(!valid.secure, 'a plain-http public URL does not set the cookie Secure')
+
+  // 3. no public URL at all: Secure is the safe default, not an opt-in. A
+  //    deployment that forgets C11N_PUBLIC_URL must not hand out a year-long
+  //    bearer over whatever transport it happens to be on.
+  fs.rmSync(path.join(SCRATCH, 'pb_data'), { recursive: true, force: true })
+  fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
+  const unset = await bootAndMeasure(
+    'unset public URL (default Secure)',
+    { C11N_SESSION_TTL_DAYS: '7', C11N_LINK_TTL_HOURS: '5', C11N_PUBLIC_URL: null },
+    dirs,
+    httpOrigin,
+  )
+  check(unset.secure, 'an unset public URL still sets the cookie Secure')
+  check(unset.stdout.includes('C11N_PUBLIC_URL') === false, 'an unset public URL emits no warning')
 }
 
 try {

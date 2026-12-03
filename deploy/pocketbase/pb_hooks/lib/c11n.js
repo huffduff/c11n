@@ -47,15 +47,17 @@ const safeNext = (raw) => {
 // renewal that dropped Secure would silently downgrade a year-long bearer).
 // Returns the token so the caller can log nothing but the id.
 //
-// `Secure` follows the ACTUAL public scheme: `C11N_PUBLIC_URL` is the origin a
-// browser uses, so an https there means the cookie is Secure. It is never
-// forced on plain http. Chromium treats http://127.0.0.1 (and localhost) as a
-// secure context and stores a Secure cookie there anyway; WebKit does not, so
-// a forced flag silently broke every sign-in in the WebKit e2e project while
-// Chromium passed. Production (https public URL) keeps Secure.
+// `Secure` is the DEFAULT and only an explicitly plain-http public origin turns
+// it off: unset, empty, unparseable and https all keep Secure. A deployment
+// that forgets to set `C11N_PUBLIC_URL` therefore gets the safe flag, not a
+// year-long bearer token that rides plain http. Chromium treats
+// http://127.0.0.1 (and localhost) as a secure context and stores a Secure
+// cookie there anyway; WebKit does not, so forcing the flag unconditionally
+// silently broke every sign-in in the WebKit e2e project while Chromium
+// passed. That is why the http test stack sets an explicit http URL.
 const sessionCookieSecure = () => {
   const publicUrl = ($os.getenv("C11N_PUBLIC_URL") || "").trim()
-  return /^https:\/\//i.test(publicUrl)
+  return !/^http:\/\//i.test(publicUrl)
 }
 
 const setSessionCookie = (e, user, ttlDays) => {

@@ -42,6 +42,9 @@ caddy_modules() {
 }
 
 # caddy_is_good <binary>: right version AND every module in CADDY_PLUGINS.
+# Module matching is an exact LINE compare: `caddy list-modules` prints one
+# module name per line, and a substring test would accept a different module
+# whose name contains a required one.
 caddy_is_good() {
 	local bin="$1" modules mod version
 	[ -x "$bin" ] || return 1
@@ -52,10 +55,12 @@ caddy_is_good() {
 	esac
 	modules="$(caddy_modules "$bin")"
 	for mod in $CADDY_PLUGINS; do
-		case "$modules" in
-		*"$mod"*) ;;
-		*) return 1 ;;
-		esac
+		# `grep -Fx`: fixed string, whole line. A here-string, not a pipe, so
+		# `set -o pipefail` cannot turn an early-exit grep into a SIGPIPE
+		# failure of the (long-lived) producer.
+		if ! grep -Fxq -- "$mod" <<<"$modules"; then
+			return 1
+		fi
 	done
 	return 0
 }

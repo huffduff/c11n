@@ -140,7 +140,7 @@ jobs:
       - name: Tools cache signature
         id: tools-signature
         run: |
-          signature="$(sed -n 's/^CADDY_VERSION=//p;s/^REPLACE_RESPONSE_REF=//p;s/^CADDY_PLUGINS=//p' scripts/tools.env | tr '\n' '-')"
+          signature="$(sed -n 's/^CADDY_VERSION=//p;s/^REPLACE_RESPONSE_REF=//p;s/^CADDY_PLUGINS=//p' scripts/tools.env | tr -d '"' | tr '\n' '-')"
           echo "caddy=$signature" >> "$GITHUB_OUTPUT"
           echo "caddy build signature: $signature"
 
@@ -232,10 +232,10 @@ jobs:
         run: npm ci
 
       # Chromium runs every spec; WebKit runs the mobile (6.7) and error-beacon
-      # (6.8) projects, which is the engine the client's phones actually use
-      # and the one whose stack syntax the beacon parses. `--with-deps` needs
-      # root and a working EGL display: the CI runner has both, a WSL dev box
-      # without root has neither, so WebKit specs are CI-verified.
+      # (6.8) projects, which is the engine the client's phones actually use.
+      # `--with-deps` needs root and a working EGL display: the CI runner has
+      # both, a WSL dev box without root has neither, so WebKit specs are
+      # CI-verified.
       - name: Install Chromium and WebKit
         run: npx -w e2e playwright install --with-deps chromium webkit
 

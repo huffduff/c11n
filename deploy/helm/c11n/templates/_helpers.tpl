@@ -57,9 +57,11 @@ so an unset (or empty) component block means "use the top-level value".
 {{/*
 The origin invite links are built from and the session cookie's Secure flag
 follows. Explicit publicUrl wins. Otherwise the scheme is https, except with
-tls.mode=none: no TLS block means the cluster itself speaks plain http, so the
-default origin is http://<host> (set publicUrl explicitly if TLS terminates in
-front of the cluster).
+tls.mode=none: there is no TLS block, so caddy itself speaks plain http and the
+admin ingress URL is http://<adminHost>. That fallback is NOT allowed to invent
+the PUBLIC origin — `c11n.validate` fails a tls.mode=none render that has no
+publicUrl, because the session cookie's Secure flag follows that origin's
+scheme and guessing http would silently downgrade a production deployment.
 */}}
 {{- define "c11n.scheme" -}}
 {{- if eq .Values.tls.mode "none" -}}http{{- else -}}https{{- end -}}
@@ -137,6 +139,9 @@ Ingress templates call them too so a bad set never renders a half-chart.
 {{- if not .Values.tls.secretName -}}
 {{- fail "c11n: tls.secretName is required when tls.mode=existingSecret" -}}
 {{- end -}}
+{{- end -}}
+{{- if and (eq .Values.tls.mode "none") (not .Values.publicUrl) -}}
+{{- fail "c11n: tls.mode=none means TLS terminates in front of the cluster (or there is none): set publicUrl explicitly, e.g. https://<host> — the session cookie's Secure flag follows its scheme" -}}
 {{- end -}}
 {{- if not (has .Values.upstream.tls (list "verify" "insecure")) -}}
 {{- fail (printf "c11n: upstream.tls must be verify or insecure (got %q)" .Values.upstream.tls) -}}

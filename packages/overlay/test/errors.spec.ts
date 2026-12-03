@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * 6.8 client side, structural attribution: only errors the overlay itself
- * handles are reported — from its own catch blocks and from Vue's errorHandler
- * for the overlay's app. There is no window listener, so a host error is never
- * seen; a stack is only filtered down to overlay-bundle frames, never used to
- * decide whether to report. Identical reports collapse, and nothing thrown
- * while reporting escapes.
+ * 6.8 client side, structural attribution: only errors that reach the overlay
+ * are reported — from its own catch blocks and from Vue's errorHandler for the
+ * overlay's app. There is no window listener, so no host error is ATTRIBUTED to
+ * the overlay globally; an exception that passes through an overlay catch or
+ * the overlay's errorHandler is reported, with overlay-only stack frames. A
+ * stack never decides whether to report. Identical reports collapse, and
+ * nothing thrown while reporting escapes.
  */
 const ORIGIN = 'http://127.0.0.1:18080'
 const OVERLAY = `${ORIGIN}/__c11n/overlay.js`
@@ -133,9 +134,9 @@ describe('overlay error beacon (structural attribution)', () => {
 
   it('never reports a host-app error thrown anywhere', async () => {
     // A throwing script, a rejected promise, an inline throw: no listener
-    // exists that could even see them, whatever the filename says. jsdom
-    // surfaces an uncaught error event on its own; this local listener only
-    // silences that test-runner noise and is not the beacon's.
+    // exists that could attribute them to the overlay, whatever the filename
+    // says. jsdom surfaces an uncaught error event on its own; this local
+    // listener only silences that test-runner noise and is not the beacon's.
     const swallow = (event: Event) => event.preventDefault()
     window.addEventListener('error', swallow)
     window.dispatchEvent(
@@ -222,6 +223,23 @@ describe('overlay error beacon (structural attribution)', () => {
     expect(body.message).toContain('checkout?…')
     expect(JSON.stringify(body)).not.toContain('SECRET')
     expect(JSON.stringify(body)).not.toContain('email=')
+  })
+
+  it('scrubs the query/fragment of a RELATIVE path token in a message', async () => {
+    beacon.reportOverlayError(new Error('failed: api/orders?token=abc'), 'api.request')
+    beacon.reportOverlayError(new Error('see https://x/y#t=abc'), 'api.request')
+    await flush()
+    const messages = sentBodies().map((b) => b.message)
+    expect(messages).toContain('failed: api/orders?…')
+    expect(messages).toContain('see https://x/y#…')
+    expect(messages.join(' ')).not.toContain('token=abc')
+    expect(messages.join(' ')).not.toContain('t=abc')
+  })
+
+  it('leaves prose that merely contains a question mark alone', async () => {
+    beacon.reportOverlayError(new Error('why? because the host said so'), 'api.request')
+    await flush()
+    expect(sentBody().message).toBe('why? because the host said so')
   })
 
   it('never throws, even for values that are not errors', async () => {

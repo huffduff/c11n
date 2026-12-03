@@ -99,12 +99,12 @@ Where the environment differs, it is a value — nothing is hardcoded:
 |---|---|
 | hostname / origin in invite links | `host`, `publicUrl` (default `https://<host>`) |
 | ingress class and extra annotations | `ingress.className`, `ingress.annotations` |
-| TLS | `tls.mode`: `certManager` (+`tls.issuer`), `existingSecret` (+`tls.secretName`), `none` |
+| TLS | `tls.mode`: `certManager` (+`tls.issuer`), `existingSecret` (+`tls.secretName`), `none` (requires `publicUrl`) |
 | admin UI TLS | `adminIngress.tls.secretName` (default `<adminHost>-tls`, never the review host's Secret) |
 | storage | `persistence.storageClass` (empty = cluster default), `persistence.size` |
 | sizing / placement | `resources.caddy`, `resources.pocketbase`, `nodeSelector`, `tolerations`, `affinity` |
 | the reviewed site | `upstream.url`, `upstream.tls` (`verify`\|`insecure`) |
-| identity | `owner.email`, `session.ttlDays`, `invite.ttlHours`, `invite.ratePerHour` (the cookie's `Secure` follows `publicUrl`'s scheme) |
+| identity | `owner.email`, `session.ttlDays`, `invite.ttlHours`, `invite.ratePerHour` (the cookie is Secure unless `publicUrl` is an explicit http URL) |
 | backups | `backup.cron`, `backup.keep`, `backup.s3.*` |
 | mail (inert until post-MVP) | `smtp.*` |
 | admin UI exposure | `adminIngress.enabled` (default false), `adminIngress.host` |
@@ -363,12 +363,14 @@ Symptom: the sign-in page works, the claim appears to succeed, and the next page
 sends you straight back.
 
 1. **Plain http with a public URL that says https.** The cookie is Secure
-   exactly when `C11N_PUBLIC_URL` is https. If the deployment's public URL says
-   `https://` but the origin reviewers actually visit is plain http, the browser
-   stores nothing: every request arrives anonymous, so every page redirects to
-   sign-in. Check the scheme in `publicUrl`. Browsers exempt `localhost` and
-   `127.0.0.1` from the Secure rule (Chromium; WebKit does not, which is why a
-   mismatched flag shows up as "WebKit only" sign-in failure).
+   unless `C11N_PUBLIC_URL` is an explicit `http://` URL (unset defaults to
+   Secure). If the deployment's public URL says `https://` but the origin
+   reviewers actually visit is plain http, the browser stores nothing: every
+   request arrives anonymous, so every page redirects to sign-in. Check the
+   scheme in `publicUrl`. Browsers exempt `localhost` and `127.0.0.1` from the
+   Secure rule (Chromium; WebKit does not, which is why a mismatched flag shows
+   up as "WebKit only" sign-in failure). A `tls.mode=none` render refuses to
+   start without `publicUrl`, precisely so this cannot be guessed wrong.
 2. **`publicUrl` does not match the origin users visit.** Invite links are
    absolute; a link minted for `https://a.example.com` used on
    `http://b.example.com` has a mismatched `Origin` and the claim is refused

@@ -236,16 +236,21 @@ Key mechanics:
 - **Positioning:** [`@floating-ui/dom`](https://floating-ui.com/) for
   composer/popover placement; pins reposition on scroll/resize/mutation via a
   rAF-throttled observer.
-- **Error beacon (6.8):** the overlay reports only ITS OWN failures, attributed
-  structurally rather than by parsing stacks. Two sources, both overlay code by
-  construction: explicit `reportOverlayError(err, context)` calls from the
-  overlay's own `catch` blocks (the API guard reports 5xx/network failures;
-  `context` is the call site, e.g. `api.request`), and Vue's
+- **Error beacon (6.8):** the overlay reports only failures that reach ITS OWN
+  code, attributed structurally rather than by parsing stacks. Two sources,
+  both overlay code by construction: explicit `reportOverlayError(err, context)`
+  calls from the overlay's own `catch` blocks (the API guard reports 5xx/network
+  failures — a 4xx is the user's answer, not an overlay bug — with `context` as
+  the call site, e.g. `api.request`), and Vue's
   `app.config.errorHandler` on the overlay's own `createApp` instance
-  (`main.ts`), which only fires for overlay components. There is no
-  `window.onerror`/`unhandledrejection` listener: an error the reviewed page
-  throws is never seen, so a host error cannot be reported whatever its stack
-  says. The stack that IS sent is filtered down to frames whose parsed URL
+  (`main.ts`), which fires for errors raised while that instance renders. There
+  is no `window.onerror`/`unhandledrejection` listener, so no host error is
+  ever ATTRIBUTED to the overlay by a global listener. An exception that passes
+  through an overlay `catch` block or the overlay Vue app's error handler — an
+  app-patched `fetch` the overlay calls, a host callback the overlay invokes —
+  IS reported, with its message (query/fragment scrubbed) and only
+  overlay-bundle stack frames. The stack that IS sent is filtered down to
+  frames whose parsed URL
   **pathname** is exactly `/__c11n/overlay.js` (query and fragment stripped;
   V8 `at fn (url:l:c)` and WebKit/Firefox `fn@url:l:c` alike). Every other
   frame — app script, CDN chunk, `eval`, a URL that merely mentions the bundle

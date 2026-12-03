@@ -68,8 +68,7 @@ export default defineConfig({
   // is painted under the scrollbar) would be invisible in the test.
   //
   // Every fixture also gets a `-webkit` project: WebKit is the engine the
-  // client's phones actually run (6.7) and the one whose stack syntax the
-  // beacon had to learn (6.8, `fn@url:line:col`). It runs ONLY the mobile and
+  // client's phones actually run (6.7). It runs ONLY the mobile and
   // error-beacon specs — the two that assert on engine behaviour rather than
   // on demo-vue's DOM — with the `devices['iPhone 13']` descriptor. Chromium
   // keeps running both specs as well: Safari-only coverage would leave the

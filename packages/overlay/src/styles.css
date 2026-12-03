@@ -193,6 +193,31 @@
   background: #4f6df5;
 }
 
+/* The sidebar toggle had no base rule: it inherited the UA button style.
+   6.7 makes both toolbar controls real buttons; desktop keeps the compact
+   round shape, the mobile query grows it to a touch target. */
+.c11n-sidebar-toggle {
+  border: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  cursor: pointer;
+}
+
+.c11n-sidebar-toggle:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.c11n-sidebar-toggle.c11n-mode-on {
+  background: #4f6df5;
+}
+
 .c11n-badge {
   min-width: 18px;
   padding: 1px 5px;
@@ -750,4 +775,152 @@
   margin: 0;
   color: #a33;
   font-size: 12px;
+}
+
+/* --- 6.7 small screens ----------------------------------------------------
+   One breakpoint, matching MOBILE_BREAKPOINT in lib/layout.ts. The phone
+   layout is deliberately CSS-owned: the components only ask "mobile?" to skip
+   anchor positioning and feed the pin clamp the same geometry. */
+
+@media (max-width: 599.98px) {
+  /* Full-width pill, clear of the home indicator, every control a >=44px
+     touch target. The user name shrinks, never the buttons. */
+  .c11n-toolbar {
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    gap: 4px;
+    padding: 4px 8px;
+    max-width: none;
+  }
+
+  .c11n-toolbar .c11n-mode-toggle,
+  .c11n-toolbar .c11n-sidebar-toggle {
+    flex: 0 0 auto;
+    width: 44px;
+    height: 44px;
+    font-size: 20px;
+  }
+
+  .c11n-signout {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .c11n-logo {
+    flex: 0 0 auto;
+  }
+
+  .c11n-user {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The banner is a full-width bar under the notch; it may wrap, so a longer
+     status string never overflows 375px. */
+  .c11n-mode-banner {
+    top: env(safe-area-inset-top);
+    left: 8px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+    padding: 8px 10px;
+    white-space: normal;
+    text-align: center;
+    border-radius: 0 0 10px 10px;
+  }
+
+  /* Sidebar = bottom sheet, ending above the toolbar so the toolbar's ≡
+     (and sign-out) stay tappable while it is open. It scrolls internally. */
+  .c11n-sidebar {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    width: auto;
+    max-height: min(62vh, calc(100% - 80px));
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.25);
+    animation: c11n-sheet-in 0.2s ease-out;
+  }
+
+  .c11n-sidebar-header {
+    padding-top: 10px;
+  }
+
+  .c11n-sidebar-close {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 22px;
+  }
+
+  .c11n-sidebar-tab {
+    min-height: 44px;
+  }
+
+  .c11n-sidebar-row {
+    min-height: 44px;
+    padding: 10px 16px;
+  }
+
+  .c11n-sidebar-list {
+    overscroll-behavior: contain;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  /* Touch-sized pins: MOBILE_PIN_SIZE (lib/layout.ts) is the same edge the
+     clamp reserves, so the two cannot drift apart. */
+  .c11n-pin {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+
+  /* Composer and thread popover become bottom sheets, above the on-screen
+     keyboard (--c11n-kb-inset, set from visualViewport) and the safe area.
+     16px text stops iOS Safari zooming the page when a field is focused. */
+  .c11n-composer.c11n-mobile-panel,
+  .c11n-popover.c11n-mobile-panel {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    width: auto;
+    max-height: calc(100% - 96px - var(--c11n-kb-inset, 0px));
+    overflow-y: auto;
+    border-radius: 16px;
+  }
+
+  .c11n-composer.c11n-mobile-panel {
+    bottom: calc(var(--c11n-kb-inset, 0px) + 64px + env(safe-area-inset-bottom));
+  }
+
+  .c11n-popover.c11n-mobile-panel {
+    bottom: calc(var(--c11n-kb-inset, 0px) + 16px + env(safe-area-inset-bottom));
+  }
+
+  .c11n-mobile-panel .c11n-composer-text,
+  .c11n-mobile-panel .c11n-popover-reply-text,
+  .c11n-mobile-panel .c11n-edit-textarea {
+    font-size: 16px;
+  }
+
+  .c11n-mobile-panel .c11n-composer-actions .c11n-btn,
+  .c11n-mobile-panel .c11n-popover-actions .c11n-btn {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+}
+
+@keyframes c11n-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
 }

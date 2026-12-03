@@ -13,7 +13,8 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
 import { trackElements } from '../lib/tracker'
-import { clampPin, paintableViewport, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../lib/pins'
+import { clampPin, paintableViewport } from '../lib/pins'
+import { chromeInsets, pinSizeFor } from '../lib/layout'
 import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
 
@@ -110,11 +111,20 @@ function pinStyle(id: string): Record<string, string> {
   // The paintable viewport (not innerWidth, which includes the scrollbar
   // gutter, and not documentElement in quirks mode — see paintableViewport).
   const vp = paintableViewport(document)
+  // 6.7: on a phone the sidebar is a bottom sheet, not a 320px right panel —
+  // chromeInsets moves the reservation to the bottom and pinSizeFor returns
+  // the touch-sized edge the CSS paints.
+  const insets = chromeInsets({
+    viewportWidth: vp.width,
+    viewportHeight: vp.height,
+    sidebarOpen: store.sidebarOpen,
+  })
   const placement = clampPin(r, {
     viewportWidth: vp.width,
     viewportHeight: vp.height,
-    rightInset: store.sidebarOpen ? SIDEBAR_WIDTH : 0,
-    bottomInset: TOOLBAR_RESERVE,
+    pinSize: pinSizeFor(vp.width),
+    rightInset: insets.rightInset,
+    bottomInset: insets.bottomInset,
   })
   if (!placement) return { display: 'none' } // anchor scrolled fully out of view
   return { left: `${placement.left}px`, top: `${placement.top}px` }

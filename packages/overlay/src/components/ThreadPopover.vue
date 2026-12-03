@@ -16,6 +16,9 @@ import { canDelete, canResolve } from '../lib/permissions'
 import { isImeComposing } from '../lib/keys'
 import { resolveAnchor } from '../lib/anchor'
 import { formatAnchorContext } from '../lib/context'
+import { clampPanelPosition } from '../lib/layout'
+import { paintableViewport } from '../lib/pins'
+import { useIsMobileLayout, useKeyboardInset } from '../lib/viewport'
 import type { AnchorMeta } from '../lib/anchor'
 import type { CommentRec } from '../lib/types'
 
@@ -25,6 +28,8 @@ const store = useCommentsStore()
 const session = useSessionStore()
 const card = ref<HTMLElement | null>(null)
 const replyBody = ref('')
+const mobile = useIsMobileLayout()
+const keyboardInset = useKeyboardInset()
 
 // 6.6 edit/delete state. One editor at a time per thread: opening the comment
 // editor cancels a reply editor and vice versa, so the popover keeps a single
@@ -108,6 +113,12 @@ watch(
 
 async function position(c: CommentRec) {
   if (!card.value) return
+  // 6.7: on a phone the popover is a bottom sheet (CSS), not anchor-positioned.
+  if (mobile.value) {
+    card.value.style.left = ''
+    card.value.style.top = ''
+    return
+  }
   // Re-resolve rather than reaching into PinLayer internals — same ladder,
   // same element. Orphaned threads keep the default (stylesheet) position.
   const reference = resolveAnchor({ selector: c.selector, meta: c.anchorMeta ?? EMPTY_META })
@@ -117,11 +128,26 @@ async function position(c: CommentRec) {
     strategy: 'fixed',
     middleware: [offset(8), flip(), shift({ padding: 8 })],
   })
-  if (card.value) {
-    card.value.style.left = `${x}px`
-    card.value.style.top = `${y}px`
-  }
+  if (!card.value) return
+  const box = card.value.getBoundingClientRect()
+  const vp = paintableViewport(document)
+  const placed = clampPanelPosition(x, y, { width: box.width, height: box.height }, vp)
+  card.value.style.left = `${placed.x}px`
+  card.value.style.top = `${placed.y}px`
 }
+
+// Width changes while a thread is open: clear the desktop anchor position for
+// the mobile sheet, and re-measure when going back.
+watch(mobile, async (isMobile) => {
+  const c = comment.value
+  if (!c || !card.value) return
+  if (isMobile) {
+    card.value.style.left = ''
+    card.value.style.top = ''
+  } else {
+    await position(c)
+  }
+})
 
 function displayName(name?: string): string {
   return name || 'author'
@@ -275,7 +301,13 @@ function cancelReplyDelete() {
 </script>
 
 <template>
-  <div v-if="comment" ref="card" class="c11n-popover">
+  <div
+    v-if="comment"
+    ref="card"
+    class="c11n-popover"
+    :class="{ 'c11n-mobile-panel': mobile }"
+    :style="{ '--c11n-kb-inset': `${keyboardInset}px` }"
+  >
     <div class="c11n-popover-header">
       <span class="c11n-popover-author">
         <span v-if="comment.seq" class="c11n-popover-seq">#{{ comment.seq }}</span>

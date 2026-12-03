@@ -12,7 +12,8 @@ import { fixtureName } from './fixtures'
  *              (the production topology from ADR 0001)
  *   realworld  the Phase 4 target, mutoe/vue3-realworld-example-app @ the pin,
  *              via its own vite dev on :15175 (ADR 0009). Only
- *              specs/upstream-compat.spec.ts runs; the demo specs assert on
+ *              specs/upstream-compat.spec.ts and the fixture-agnostic
+ *              specs/mobile.spec.ts (6.7) run; the demo specs assert on
  *              demo-vue's DOM and would fail on their first locator.
  *
  * Selection for the realworld run is a `testMatch`, not a dozen `test.skip`s:
@@ -33,7 +34,7 @@ const fixture = fixtureName()
 // testMatch patterns are matched against each spec's ABSOLUTE path and get a
 // `**/` prefix when they lack one, so a bare 'upstream-compat.spec.ts' matches
 // that file under testDir without repeating './specs/'.
-const testMatch = fixture === 'realworld' ? ['upstream-compat.spec.ts'] : ['**/*.spec.ts']
+const testMatch = fixture === 'realworld' ? ['upstream-compat.spec.ts', 'mobile.spec.ts'] : ['**/*.spec.ts']
 
 // In external mode the origin is whatever the operator points at (normally a
 // port-forward of the cluster's Service). The default is the native stack.

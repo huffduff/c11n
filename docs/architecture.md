@@ -165,7 +165,7 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   upstream can neither read nor replace the session. It does get
   `X-C11n-User` and `X-C11n-Role`: an id and a role, no credential (ADR 0002).
 - **Public origin (`C11N_PUBLIC_URL`).** Every config surface sets it:
-  the Helm chart passes `c11n.publicUrl` (explicit `publicUrl`, else
+  the Helm chart passes `publicUrl` (explicit `publicUrl`, else
   `<scheme>://<host>`) into the pod, docker-compose defaults it to
   `http://localhost:8080`, and `scripts/stack.sh` to
   `http://127.0.0.1:$PUBLIC_PORT`. Same-origin JSON does not depend on it for

@@ -5,9 +5,9 @@ c11n is up for {{ .Values.host }}.
   owner:      {{ .Values.owner.email }}
 
 {{ if eq .Values.tls.mode "none" -}}
-TLS: terminated in front of the cluster (tls.mode=none). caddy speaks http.
-     publicUrl is required in this mode and is the browser-visible origin:
-     {{ include "c11n.publicUrl" . }}
+TLS: terminated in front of the cluster (tls.mode=none). The public listener
+     speaks http. publicUrl is required in this mode and is the browser-visible
+     origin: {{ include "c11n.publicUrl" . }}
      The session cookie is Secure unless that URL is an explicit http:// one.
 {{- else if eq .Values.tls.mode "existingSecret" -}}
 TLS: from the existing Secret {{ include "c11n.tlsSecretName" . }}.
@@ -15,36 +15,38 @@ TLS: from the existing Secret {{ include "c11n.tlsSecretName" . }}.
 TLS: cert-manager ({{ .Values.tls.issuer }}) -> Secret {{ include "c11n.tlsSecretName" . }}.
 {{- end }}
 
-Two workloads: Deployment {{ include "c11n.fullname" . }}-caddy (the proxy) and
-StatefulSet {{ include "c11n.fullname" . }}-pocketbase (the database, one pod).
+One workload: StatefulSet {{ include "c11n.fullname" . }} (one pod: PocketBase
+and the proxy in one binary, with pb_data on its own claim).
 
 1. THE OWNER SIGN-IN LINK
-   The first owner is created on PocketBase's FIRST HTTP REQUEST (its own
-   readiness probe triggers it), and the one-time link is printed to the
-   pocketbase container's stdout. It is in no other place - copy it now:
+   The first owner is created on the FIRST HTTP REQUEST the binary serves (the
+   startup probe triggers it), and the one-time link is printed to the
+   container's stdout. It is in no other place - copy it now:
 
-     kubectl logs statefulset/{{ include "c11n.fullname" . }}-pocketbase -c pocketbase | grep 'c11n bootstrap'
+     kubectl logs statefulset/{{ include "c11n.fullname" . }} -c c11n | grep 'c11n bootstrap'
 
-   The pod is {{ include "c11n.fullname" . }}-pocketbase-0 if you prefer to name
-   it. If it has already restarted, use --previous. The link is single use and
-   expires after {{ .Values.invite.ttlHours }}h; if it is lost, mint another
-   from an owner session (Invite in the overlay) - there is no email channel.
+   The pod is {{ include "c11n.fullname" . }}-0 if you prefer to name it. If it
+   has already restarted, use --previous. The link is single use and expires
+   after {{ .Values.invite.ttlHours }}h; if it is lost, mint another from an
+   owner session (Invite in the overlay) - there is no email channel.
 
 2. SIGN IN
    Open the link, click "Continue to review". Everyone else is invited from the
    overlay's sidebar by an owner or team member.
 
 3. POCKETBASE ADMIN UI (superuser)
-   Not on {{ .Values.host }} (Caddy answers 404). Port-forward the Service:
+   Not on {{ .Values.host }} (the public listener answers 404). Port-forward the
+   admin Service, which is the raw PocketBase mux on 8090:
 
-     kubectl port-forward svc/{{ include "c11n.fullname" . }}-pocketbase 8090:8090
+     kubectl port-forward svc/{{ include "c11n.fullname" . }}-admin 8090:8090
      # then http://127.0.0.1:8090/_/
 
-   A Service port-forward reaches the (single) pocketbase pod whatever it is
-   called. If your CNI filters port-forward traffic under the chart's
-   NetworkPolicy - unusual, but CNI-dependent - see docs/runbook.md section 9.
-   For a forward that must survive a rollout, use
-   scripts/cluster/port-forward.sh (it restarts kubectl with a 1 s backoff).
+   If your CNI filters port-forward traffic under the chart's NetworkPolicy -
+   unusual, but CNI-dependent - see docs/runbook.md section 9. To supervise the
+   superuser from the pod instead:
+
+     kubectl exec statefulset/{{ include "c11n.fullname" . }} -c c11n -- \
+       /usr/local/bin/c11n superuser upsert <email> <password> --dir=/pb/pb_data
 
 {{ if .Values.backup.cron -}}
 4. BACKUPS

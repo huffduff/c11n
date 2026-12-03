@@ -4,10 +4,11 @@
 # environments is here; the templates hardcode no host, class, issuer, storage
 # class, image or credential.
 #
-# Two workloads since the 2026-11-26 revision of ADR 0005: a stateless caddy
-# Deployment (the proxy) and a single-replica pocketbase StatefulSet (the data).
-# Both pods carry app.kubernetes.io/component, and the NetworkPolicies select
-# on it.
+# ONE workload: a single-replica StatefulSet running the c11n binary, which is
+# PocketBase (with the JS hooks and migrations) plus the public proxy, the
+# session gate and the overlay injection. It listens on 8080 (public, the
+# ingress backend) and on 8090 (the raw PocketBase mux: admin UI, superuser
+# API), which no review-host Ingress ever publishes.
 #
 # Minimum to install:
 #
@@ -52,18 +53,18 @@ tls:
   #                    there is none (a local/test setup). publicUrl is REQUIRED
   #                    here: set it to the origin browsers actually use (e.g.
   #                    https://reviews.example behind a TLS-terminating proxy,
-  #                    http://127.0.0.1:18080 for a local stack). The session
-  #                    cookie's Secure flag follows its scheme.
+  #                    http://127.0.0.1:28080 for a local port-forward). The
+  #                    session cookie's Secure flag follows its scheme.
   mode: certManager
   issuer: letsencrypt-prod
   secretName: ""
 
 # ---- the upstream under review --------------------------------------------
 upstream:
-  # REQUIRED. Reachable from the caddy pod. http:// or https://.
+  # REQUIRED. Reachable from the c11n pod. http:// or https://.
   url: ""
   # verify   - normal certificate verification (default)
-  # insecure - skip verification, for a self-signed https upstream. Caddy
+  # insecure - skip verification, for a self-signed https upstream. The binary
   #            rejects this for a plain-http upstream, so leave it at verify
   #            unless the upstream is https with a certificate we cannot check.
   tls: verify
@@ -71,8 +72,8 @@ upstream:
 # ---- identity (ADR 0006) ---------------------------------------------------
 owner:
   # REQUIRED. The first owner, created on the first request against a fresh
-  # database; its one-time sign-in link is printed to the pocketbase log
-  # (see NOTES.txt). Empty is refused at render time.
+  # database; its one-time sign-in link is printed to the c11n log (see
+  # NOTES.txt). Empty is refused at render time.
   email: ""
 
 session:
@@ -87,59 +88,19 @@ invite:
   # 1..10000). The server default is 30.
   ratePerHour: 30
 
-# ---- images and per-component settings -------------------------------------
-# Both images default to GHCR and to the chart's appVersion, so a release tag
-# installs the pair of images built for it (see .github/workflows/release.yml).
+# ---- the image --------------------------------------------------------------
+# Defaults to GHCR and to the chart's appVersion, so a release tag installs the
+# image built for it (see .github/workflows/release.yml).
 #
 # `digest` (optional) pins the exact image: when set it wins over `tag` and
 # renders `repository@digest`. The closedcloud install script uses it, because
 # a tag plus IfNotPresent is how a rebuilt image gets silently reused.
-caddy:
-  # The proxy is stateless: any replica count is correct and a rolling update
-  # needs no outage. Raise this (2+) so a node drain cannot 503 the site, and
-  # turn caddy.pdb on at the same time.
-  replicas: 1
-  image:
-    repository: ghcr.io/huffduff/c11n-caddy
-    # Empty = .Chart.AppVersion.
-    tag: ""
-    # e.g. sha256:6f1c… Empty = build the reference from repository + tag.
-    digest: ""
-  # Per-component overrides; empty ({}, []) = the top-level values below.
-  # Sizing the proxy separately from the database is the point of the split:
-  # caddy is CPU-cheap and memory-flat, pocketbase is neither.
-  resources: {}
-  #   resources:
-  #     requests: { cpu: 50m, memory: 64Mi }
-  #     limits: { memory: 256Mi }
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-  pdb:
-    # Off by default: a minAvailable 1 budget on a single-replica Deployment
-    # blocks every node drain (the pod can never be evicted). Turn it on with
-    # caddy.replicas >= 2.
-    enabled: false
-    minAvailable: 1
-    # Set this instead of minAvailable for a "lose at most N" budget.
-    maxUnavailable: ""
-
-pocketbase:
-  image:
-    repository: ghcr.io/huffduff/c11n-pocketbase
-    tag: ""
-    digest: ""
-  # Per-component overrides; empty = the top-level values below.
-  resources: {}
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-  # There is deliberately no `replicas` here: the StatefulSet's is hardcoded
-  # to 1. SQLite has a single writer, so a second pod against the same volume
-  # corrupts the review site's data. check-chart fails if a value ever moves it
-  # off 1.
-
 image:
+  repository: ghcr.io/huffduff/c11n
+  # Empty = .Chart.AppVersion.
+  tag: ""
+  # e.g. sha256:6f1c… Empty = build the reference from repository + tag.
+  digest: ""
   # Always IfNotPresent: a moving tag would silently re-pull a different image
   # into a running review site.
   pullPolicy: IfNotPresent
@@ -147,9 +108,9 @@ image:
 imagePullSecrets: []
 
 # ---- storage ---------------------------------------------------------------
-# The pocketbase StatefulSet's volumeClaimTemplate; the claim it creates is
-# pb-data-<fullname>-pocketbase-0. Both values are read when the claim is first
-# created: changing `size` later does NOT grow an existing volume (see
+# The StatefulSet's volumeClaimTemplate; the claim it creates is
+# pb-data-<fullname>-0. Both values are read when the claim is first created:
+# changing `size` later does NOT grow an existing volume (see
 # docs/runbook.md §5).
 persistence:
   # Empty = the cluster's default StorageClass.
@@ -160,23 +121,13 @@ persistence:
   storageClass: ""
   size: 10Gi
 
-# ---- placement and sizing (the defaults for BOTH workloads) ---------------
-# Override per component with caddy.resources / pocketbase.resources (and the
-# nodeSelector / tolerations / affinity equivalents): that is what to use when,
-# say, only the database needs more memory or a different node pool.
+# ---- placement and sizing ---------------------------------------------------
 resources:
-  caddy:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-  pocketbase:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      memory: 512Mi
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
 
 nodeSelector: {}
 tolerations: []
@@ -198,8 +149,8 @@ podAnnotations: {}
 # docs/runbook.md.
 backup:
   # Standard 5-field cron, e.g. "0 3 * * *" for 03:00 daily. Empty = off.
-  # Non-empty REQUIRES s3.bucket, s3.accessKey and s3.secretKey (the render
-  # fails with a message naming the missing value).
+  # Non-empty REQUIRES s3.bucket, s3.endpoint, s3.region, s3.accessKey and
+  # s3.secretKey (the render fails with a message naming the missing value).
   cron: ""
   # How many backups to keep in the bucket.
   keep: 14
@@ -234,14 +185,16 @@ smtp:
   authEnabled: true
 
 # ---- PocketBase admin UI ---------------------------------------------------
-# The admin UI is NOT on the review host (Caddy answers 404 for /__c11n/pb/_/*).
-# Leave this off and use the port-forward in NOTES.txt. Enabling it publishes
-# the superuser login on a real hostname: anyone who guesses the admin path can
-# brute-force it, so it needs its own TLS, IP allowlist or auth proxy. The
-# warning is repeated in the rendered object's annotation.
+# The admin UI is NOT on the review host (the public listener answers 404 for
+# /__c11n/pb/_/* and never proxies /_/). Leave this off and use the
+# port-forward in NOTES.txt. Enabling it publishes the superuser login on a real
+# hostname: anyone who guesses the admin path can brute-force it, so it needs
+# its own TLS, IP allowlist or auth proxy. The warning is repeated in the
+# rendered object's annotation.
 #
-# The Ingress points straight at the pocketbase Service (bypassing caddy), and
-# it is the only reason the NetworkPolicy opens 8090 to the ingress controller.
+# The Ingress points straight at the admin Service (port 8090), bypassing the
+# public listener and its gate; it is the only reason the NetworkPolicy opens
+# 8090 to the ingress controller.
 adminIngress:
   enabled: false
   host: ""
@@ -257,30 +210,30 @@ adminIngress:
     secretName: ""
 
 # ---- network policy --------------------------------------------------------
-# ON by default (2026-11-26 revision). The split gave each workload its own
-# port, so the policy is now two rules instead of a guess about one pod:
+# ON by default (2026-11-26 revision). ONE policy, two ports:
 #
-#   pocketbase:8090   only from caddy pods; plus the ingress controller's
-#                     namespace when adminIngress.enabled
-#   caddy:8080        only from the ingress controller's namespace, plus any
-#                     ingressPodSelector / additionalAllowedCidrs below
+#   8080  only from the ingress controller's namespace, plus any
+#         ingressPodSelector / additionalAllowedCidrs below
+#   8090  only from the ingress controller's namespace, and ONLY when
+#         adminIngress.enabled (otherwise the raw PocketBase mux is
+#         unreachable from outside the pod, by design)
 #
 # HOST-NETWORK INGRESS CONTROLLERS (k3s/closedcloud Traefik, some bare-metal
 # setups): if the controller runs with hostNetwork: true, its traffic reaches
 # the pod with the NODE's IP as the source and no namespaceSelector can match
 # it (a policy selects pods, and a host-network pod has no pod IP). The symptom
-# is a 502/504 from the ingress with both pods Ready; the fix is
+# is a 502/504 from the ingress with the pod Ready; the fix is
 # additionalAllowedCidrs set to the node CIDR or the nodes' InternalIPs (/32).
 # scripts/cluster/install-closedcloud.sh detects this and sets it.
 #
-# Egress is NOT restricted: caddy proxies to an arbitrary upstream and
-# pocketbase uploads to an arbitrary S3 endpoint.
+# Egress is NOT restricted: the binary proxies to an arbitrary upstream and
+# uploads to an arbitrary S3 endpoint.
 #
 # A wrong value here is an outage, not a hole: if the controller is not in
-# `ingressNamespace`, it cannot reach caddy and every request is a 504 while
-# both pods stay Ready (their probes are local). Enforcement is the CNI's job:
-# k3s ships a network-policy controller and enforces this out of the box; a CNI
-# without one ignores the object.
+# `ingressNamespace`, it cannot reach the pod and every request is a 504/502
+# while the pod stays Ready (its probes are local). Enforcement is the CNI's
+# job: k3s ships a network-policy controller and enforces this out of the box;
+# a CNI without one ignores the object.
 networkPolicy:
   enabled: true
   # Namespace the ingress controller runs in. k3s/Traefik: kube-system (the k3s
@@ -291,13 +244,13 @@ networkPolicy:
   #   ingressPodSelector: { app.kubernetes.io/name: traefik }
   # Empty = any pod in the namespace.
   ingressPodSelector: {}
-  # Optional extra sources for BOTH policies, as CIDRs. Needed when the
-  # ingress controller runs with hostNetwork: true (k3s/closedcloud Traefik,
-  # some bare-metal setups): it has no pod IP, so a namespaceSelector can never
-  # match it; the caddy policy blocks it and every request is a 502/504 with
-  # both pods Ready. The source address is CNI-dependent: on k3s/flannel it is
-  # the sending node's podCIDR network address (flannel.1) or .1 (cni0), NOT
-  # the InternalIP. Per node, list InternalIP/32, podCIDR-net/32, podCIDR-.1/32:
+  # Optional extra sources for BOTH ports, as CIDRs. Needed when the ingress
+  # controller runs with hostNetwork: true (k3s/closedcloud Traefik, some
+  # bare-metal setups): it has no pod IP, so a namespaceSelector can never
+  # match it; the policy blocks it and every request is a 502/504 with both
+  # pods Ready. The source address is CNI-dependent: on k3s/flannel it is the
+  # sending node's podCIDR network address (flannel.1) or .1 (cni0), NOT the
+  # InternalIP. Per node, list InternalIP/32, podCIDR-net/32, podCIDR-.1/32:
   #   additionalAllowedCidrs: [172.31.1.104/32, 10.42.1.0/32, 10.42.1.1/32]
   # Never the whole pod CIDR: that admits every pod. See runbook §9.
   # scripts/cluster/install-closedcloud.sh detects hostNetwork and fills this

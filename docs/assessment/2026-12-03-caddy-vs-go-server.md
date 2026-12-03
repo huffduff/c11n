@@ -313,9 +313,17 @@ app.OnServe().BindFunc(func(se *core.ServeEvent) error {
   json-v2-backed `encoding/json`. Setting the module's `go` directive to
   1.25.0 does not help. The same code built with **go1.26.0** works (and so
   does go1.25.0, PocketBase's own `go.mod` floor). The c11n binary therefore
-  has to pin a Go 1.26 toolchain (`toolchain go1.26.x` in `go.mod`, or the
-  asdf pin) until PocketBase supports 1.27. Root cause not dug into beyond the
-  stack trace.
+  would have to pin a Go 1.26 toolchain on 0.39.11.
+  **Re-tested with PocketBase v0.40.6 (the latest release; there is no
+  0.43.0) on go1.27.2: works.** v0.40.6's `go.mod` declares `go 1.27`, and
+  `Collection.UnmarshalJSON` now unmarshals into a locally declared
+  `type alias Collection`, which is the recursion fix. With all 17 repo
+  migrations applied and the hooks unchanged, every row in the table above
+  repeats on 0.40.6, and two comment creates through the prefix get `seq` 1
+  and 2 with `editedAt` empty (the seq and immutable hooks run). So the move
+  to one binary implies **bumping PocketBase to 0.40.x together with the JS
+  SDK** (0.28.x targets the 0.40 server, per ADR 0003), not pinning an older
+  Go. That bump is its own task, and the full e2e suite has to pass on it.
 - PocketBase's startup banner and first-run installer link print
   root-relative URLs (`/_/`, `/api/`), which are wrong on the public listener.
   This is cosmetic: we create superusers from the CLI or the bootstrap hook.

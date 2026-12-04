@@ -407,6 +407,17 @@ func TestPocketBaseSSEStreams(t *testing.T) {
 	h, _ := newRoutes(t, pb)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
+	// Release the parked handler on any exit path, including a t.Fatal from
+	// readLine: srv.Close blocks until the handler returns, and a failing
+	// test must not turn into a 10-minute timeout panic. Defers run LIFO, so
+	// this (registered after Close) runs first.
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 
 	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/__c11n/pb/api/realtime", nil)
 	req.Header.Set("Cookie", "c11n_session=live")

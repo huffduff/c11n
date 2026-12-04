@@ -353,14 +353,44 @@ func TestSSEStreams(t *testing.T) {
 	defer upstream.Close()
 	proxyServer := newProxyTo(t, upstream.URL)
 	defer proxyServer.Close()
+	// Release the parked handler on every exit path, so a failure's
+	// proxyServer.Close cannot block on it and turn into a timeout panic.
+	// Defers run LIFO: this, registered last, runs first.
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 
-	res := get(t, http.DefaultClient, proxyServer.URL+"/api/realtime", nil)
+	// A buffering regression delivers no headers at all; fail within 15s
+	// instead of hanging (get's client has no timeout by default).
+	res := get(t, &http.Client{Timeout: 15 * time.Second}, proxyServer.URL+"/api/realtime", nil)
 	reader := bufio.NewReader(res.Body)
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
+
+	readLine := func(what string) string {
+		t.Helper()
+		done := make(chan struct{})
+		var line string
+		var readErr error
+		go func() {
+			line, readErr = reader.ReadString('\n')
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			// Buffered bytes do not error: they simply never arrive.
+			t.Fatalf("%s: no SSE event within 5s (proxy buffered the stream)", what)
+		}
+		if readErr != nil {
+			t.Fatalf("%s: %v", what, readErr)
+		}
+		return line
 	}
-	if line != "data: one\n" {
+
+	if line := readLine("first event"); line != "data: one\n" {
 		t.Fatalf("first line = %q", line)
 	}
 	select {
@@ -370,8 +400,11 @@ func TestSSEStreams(t *testing.T) {
 		// received the line while the handler was still blocked on release.
 	}
 	close(release)
-	if _, err := reader.ReadString('\n'); err != nil {
-		t.Fatalf("second event: %v", err)
+	if line := readLine("event separator"); line != "\n" {
+		t.Fatalf("separator = %q", line)
+	}
+	if line := readLine("second event"); line != "data: two\n" {
+		t.Fatalf("second line = %q", line)
 	}
 }
 

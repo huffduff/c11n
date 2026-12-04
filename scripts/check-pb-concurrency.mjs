@@ -200,11 +200,12 @@ function structural() {
 
   // Packaging: the whole pb_hooks directory must be shipped, not just *.pb.js.
   console.log('structural: the image/stack ship pb_hooks/lib')
-  const dockerfile = fs.readFileSync(path.join(repoRoot, 'deploy/pocketbase/Dockerfile'), 'utf8')
-  ok(/^\s*COPY\b[^\n]*\spb_hooks\s*$/m.test(dockerfile) || /^\s*COPY\b[^\n]*\spb_hooks\s+\/pb\/pb_hooks\s*$/m.test(dockerfile),
-    'Dockerfile COPYs the pb_hooks directory (lib/ included)')
+  const dockerfile = fs.readFileSync(path.join(repoRoot, 'deploy/c11n/Dockerfile'), 'utf8')
+  ok(/^\s*COPY\b[^\n]*\sdeploy\/pocketbase\/pb_hooks\s+\/pb\/pb_hooks\/?\s*$/m.test(dockerfile),
+    'deploy/c11n/Dockerfile COPYs the whole pb_hooks directory (lib/ included)')
   const compose = fs.readFileSync(path.join(repoRoot, 'deploy/docker-compose.yml'), 'utf8')
-  ok(/\.\/pocketbase\/pb_hooks:\/pb\/pb_hooks/.test(compose), 'docker-compose mounts the pb_hooks directory')
+  ok(/source:\s*\.\/pocketbase\/pb_hooks\s*\n\s*target:\s*\/pb\/pb_hooks\s*$/m.test(compose) ||
+    /\.\/pocketbase\/pb_hooks:\/pb\/pb_hooks/.test(compose), 'docker-compose mounts the pb_hooks directory')
   const stack = fs.readFileSync(path.join(repoRoot, 'scripts/stack.sh'), 'utf8')
   ok(/cp -a "\$REPO_ROOT\/deploy\/pocketbase\/pb_hooks"/.test(stack), 'stack.sh copies the pb_hooks directory')
 }

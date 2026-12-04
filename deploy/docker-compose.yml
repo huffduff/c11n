@@ -32,14 +32,6 @@ services:
         source: ../packages/signin
         target: /srv/signin
         read_only: true
-      - type: bind
-        source: ./pocketbase/pb_hooks
-        target: /pb/pb_hooks
-        read_only: true
-      - type: bind
-        source: ./pocketbase/pb_migrations
-        target: /pb/pb_migrations
-        read_only: true
       - pb_data:/pb/pb_data
     environment:
       # The raw PocketBase listener must differ from --http's port. 0.0.0.0 so

@@ -4,7 +4,7 @@
 // Why this is a script and not a Playwright spec: the case it pins is a row
 // that predates the cap, and the public API cannot create one (the create hook
 // rejects it). It is a superuser write plus an author update on a scratch
-// PocketBase, with the real pb_hooks loaded — no browser, exit 1 on regression.
+// PocketBase, with the real hooks (compiled into the binary) — no browser, exit 1 on regression.
 //
 // The bug this guards (review round 1 of 6.4): the cap used to be a
 // `maxSize: 4096` on the json field. PocketBase validates the WHOLE record on
@@ -133,21 +133,9 @@ async function main() {
 
   fs.rmSync(SCRATCH, { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
-  const hooksDir = path.join(SCRATCH, 'pb_hooks')
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_hooks'), hooksDir, { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_migrations'), path.join(SCRATCH, 'pb_migrations'), {
-    recursive: true,
-  })
 
-  const dirs = [
-    '--dir',
-    path.join(SCRATCH, 'pb_data'),
-    '--migrationsDir',
-    path.join(SCRATCH, 'pb_migrations'),
-    '--hooksDir',
-    hooksDir,
-  ]
-  console.log(`booting ${pb} on :${PORT} with the real pb_hooks`)
+  const dirs = ['--dir', path.join(SCRATCH, 'pb_data')]
+  console.log(`booting ${pb} on :${PORT} with the compiled-in hooks`)
   await run(pb, ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs])
 
   const logPath = path.join(SCRATCH, 'pb.log')

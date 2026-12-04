@@ -4,7 +4,7 @@ import type { Role } from './types'
  * The ADR 0008 matrix, as far as the overlay uses it.
  *
  * These are UI guards only: the PocketBase rules enforce the same cells
- * (deploy/pocketbase/pb_migrations/1766000100_role_matrix.js), so hiding a
+ * (server/internal/migrations/migrations.go), so hiding a
  * button is a courtesy, never the access control. An unknown role is treated
  * as no role — the overlay must not assume a capability from a missing field.
  */

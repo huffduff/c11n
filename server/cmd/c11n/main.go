@@ -1,5 +1,5 @@
-// Command c11n is the single c11n binary: PocketBase (with the repo's JS hooks
-// and migrations) plus the public reverse proxy that used to be Caddy.
+// Command c11n is the single c11n binary: PocketBase (with c11n's hooks and
+// schema compiled in) plus the public reverse proxy that used to be Caddy.
 package main
 
 import (
@@ -16,10 +16,11 @@ import (
 
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/plugins/jsvm"
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 
 	"github.com/huffduff/c11n/server/internal/config"
+	"github.com/huffduff/c11n/server/internal/hooks"
+	_ "github.com/huffduff/c11n/server/internal/migrations" // registers the schema
 	"github.com/huffduff/c11n/server/internal/proxy"
 )
 
@@ -30,34 +31,15 @@ func main() {
 	// PocketBase version (cobra renders "c11n version <Version>").
 	app.RootCmd.Version = pocketBaseVersion()
 
-	var hooksDir string
-	app.RootCmd.PersistentFlags().StringVar(&hooksDir, "hooksDir", "", "the directory with the JS app hooks")
+	// Hooks and the schema are Go, compiled into the binary: no directories to
+	// ship or mount. The hooks read their C11N_* environment once, here.
+	hooks.Register(app, hooks.LoadConfig(os.Getenv, nil))
 
-	var hooksWatch bool
-	app.RootCmd.PersistentFlags().BoolVar(&hooksWatch, "hooksWatch", false, "auto restart the app on pb_hooks file change")
-
-	var hooksPool int
-	app.RootCmd.PersistentFlags().IntVar(&hooksPool, "hooksPool", 15, "the total prewarm goja.Runtime instances for the JS app hooks execution")
-
-	var migrationsDir string
-	app.RootCmd.PersistentFlags().StringVar(&migrationsDir, "migrationsDir", "", "the directory with the user defined migrations")
-
-	// Like examples/base: parse the flags before the plugins read their config,
-	// otherwise --hooksDir/--migrationsDir are still empty at jsvm.MustRegister.
-	app.RootCmd.ParseFlags(os.Args[1:])
-
-	// D3: hooks and migrations stay JS, loaded through jsvm.
-	jsvm.MustRegister(app, jsvm.Config{
-		MigrationsDir: migrationsDir,
-		HooksDir:      hooksDir,
-		HooksWatch:    hooksWatch,
-		HooksPoolSize: hooksPool,
-	})
-
+	// `migrate up/down/collections` for the schema in internal/migrations.
+	// Automigrate stays off: the schema is written by hand.
 	migratecmd.MustRegister(app, app.RootCmd, migratecmd.Config{
-		TemplateLang: migratecmd.TemplateLangJS,
+		TemplateLang: migratecmd.TemplateLangGo,
 		Automigrate:  false,
-		Dir:          migrationsDir,
 	})
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {

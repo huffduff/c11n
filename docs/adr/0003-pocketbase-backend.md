@@ -13,11 +13,12 @@ JS hooks and migrations. The overlay talks to it **only** through
 a custom Go service later without touching the UI.
 
 Server-side behaviour (seq numbering, magic links, the session gate) is
-implemented as PocketBase JS hooks (`deploy/pocketbase/pb_hooks/`), not as
-a separate service. Since ADR 0011 those hooks, and the JS migrations in
-`deploy/pocketbase/pb_migrations/`, are loaded by the `jsvm` plugin inside
-the `c11n` binary, unchanged. Porting them to Go is deferred; the goja
-hazards (the `$app.store()` rule) remain until then.
+implemented as PocketBase hooks, not as a separate service. They started as
+JS (`pb_hooks`/`pb_migrations`, loaded by the `jsvm` plugin). Since ADR 0011
+the binary carries them, and they have now been ported to Go
+(`server/internal/hooks`, `server/internal/migrations`) and compiled in, so
+there is no hooks or migrations directory to ship and the goja hazards (the
+`$app.store()` rule) are gone.
 
 ## Consequences
 

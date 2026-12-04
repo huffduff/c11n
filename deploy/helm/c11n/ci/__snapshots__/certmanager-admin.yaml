@@ -212,8 +212,6 @@ spec:
             - serve
             - --http=0.0.0.0:8080
             - --dir=/pb/pb_data
-            - --hooksDir=/pb/pb_hooks
-            - --migrationsDir=/pb/pb_migrations
           ports:
             - name: http
               containerPort: 8080
@@ -248,7 +246,7 @@ spec:
             - name: C11N_INVITE_RATE_PER_HOUR
               value: "30"
             # ---- scheduled backups (5.4) ----
-            # Read once, on the first request, by pb_hooks/settings.pb.js.
+            # Read once, at start-up, by the binary (server/internal/hooks/hooks.go).
             # Empty cron = the hook leaves PocketBase's settings alone.
             - name: C11N_BACKUP_CRON
               value: ""

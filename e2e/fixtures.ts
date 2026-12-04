@@ -68,7 +68,7 @@ export interface PbUser {
   id: string
   email: string
   name: string
-  /** Set by the server: 'client' by default (pb_hooks/identity.pb.js). */
+  /** Set by the server: 'client' by default (server/internal/hooks/records.go). */
   role?: Role
 }
 
@@ -173,7 +173,7 @@ export interface BootstrapInvite {
 }
 
 /**
- * The one-time owner invite that `pb_hooks/bootstrap.pb.js` prints on a fresh
+ * The one-time owner invite that the binary's bootstrap (server/internal/hooks) prints on a fresh
  * stack (task 3.2). Read from the log rather than from the database on
  * purpose: the log line is the only copy of the raw token, so a spec that
  * regexes it also proves the operator can actually find it.

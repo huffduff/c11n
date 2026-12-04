@@ -136,9 +136,9 @@ affinity: {}
 podAnnotations: {}
 
 # ---- scheduled S3 backups (PocketBase settings.backups) -------------------
-# Applied from these values by pb_hooks/settings.pb.js on the FIRST HTTP
-# REQUEST after the container starts (not at boot: PocketBase has no boot hook
-# whose schema is migrated). Disabled unless backup.cron is non-empty.
+# Applied from these values by the c11n binary (internal/hooks) once, at
+# start-up, after the schema is migrated. Disabled unless backup.cron is
+# non-empty.
 #
 # With backup values set, these values are the source of truth: a change made
 # in the admin UI's Settings → Backups page is REVERTED on the next pod start.
@@ -169,7 +169,7 @@ backup:
 # ---- SMTP (POST-MVP: inert) ------------------------------------------------
 # Wired into the environment for the day PocketBase sends invite mail, but
 # NOTHING reads these yet: invites are copy-the-link only (ADR 0006, MVP
-# scope). Setting them changes no behaviour. pb_hooks do not apply them.
+# scope). Setting them changes no behaviour: the binary does not apply them.
 # When enabled, smtp.host is required and smtp.password is required while
 # smtp.authEnabled is true (the render fails otherwise).
 smtp:

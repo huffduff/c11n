@@ -3,7 +3,7 @@
 //
 // Two different things are proven here, because they fail in different ways:
 //
-//  1. CONFIGURATION (5.4). pb_hooks/settings.pb.js applies settings.backups
+//  1. CONFIGURATION (5.4). the binary (server/internal/hooks) applies settings.backups
 //     from C11N_BACKUP_* on the first request. A scratch PocketBase boots with
 //     the real migrations and hooks, and the superuser settings API is asked
 //     what it actually stored: cron, keep, S3 bucket/endpoint/region and
@@ -150,11 +150,7 @@ function dirsFor(name) {
   const root = path.join(SCRATCH, name)
   return {
     root,
-    dirs: [
-      '--dir', path.join(root, 'pb_data'),
-      '--migrationsDir', path.join(root, 'pb_migrations'),
-      '--hooksDir', path.join(root, 'pb_hooks'),
-    ],
+    dirs: ['--dir', path.join(root, 'pb_data')],
   }
 }
 
@@ -162,8 +158,7 @@ async function boot(name, env) {
   const { root, dirs } = dirsFor(name)
   fs.rmSync(root, { recursive: true, force: true })
   fs.mkdirSync(path.join(root, 'pb_data'), { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_migrations'), path.join(root, 'pb_migrations'), { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_hooks'), path.join(root, 'pb_hooks'), { recursive: true })
+
 
   const fullEnv = { ...process.env, ...env }
   await run(resolvePocketbase(), ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs], fullEnv)

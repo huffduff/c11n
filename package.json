@@ -15,14 +15,13 @@
     "e2e:go": "C11N_FIXTURE=go npm test -w e2e",
     "e2e:realworld": "C11N_FIXTURE=realworld npm test -w e2e",
     "check:pins": "node scripts/check-pins.mjs",
-    "check:rule-floor": "node scripts/check-rule-floor.mjs",
-    "check:migrations": "node scripts/check-migrations.mjs",
+
     "check:anchor-meta": "node scripts/check-anchor-meta.mjs",
     "check:env": "node scripts/check-env-validation.mjs",
     "check:revoke-race": "node scripts/check-revoke-race.mjs",
     "check:chart": "node scripts/check-chart.mjs",
     "check:backups": "node scripts/check-backups.mjs",
-    "check:pb-concurrency": "node scripts/check-pb-concurrency.mjs",
+
     "check:error-beacon": "node scripts/check-error-beacon.mjs"
   }
 }

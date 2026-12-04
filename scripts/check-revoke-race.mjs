@@ -15,10 +15,7 @@
 // answered 200 again. The fix is targeted SQL for the lifecycle columns; this
 // check fails if a full-record save comes back to the renew path.
 //
-// PocketBase 0.40 does NOT crash on concurrent hook handlers — the crash that
-// once looked like a JSVM limit was a JS function stored in `$app.store()`
-// (see scripts/check-pb-concurrency.mjs). So this is a real HTTP race: N
-// iterations, each firing a revoke by the owner, several renewals with the
+// This is a real HTTP race: N iterations, each firing a revoke by the owner, several renewals with the
 // user's cookie, a claim of the user's unused link and a re-read in one tick.
 //
 // Usage: node scripts/check-revoke-race.mjs [--keep] [--port 28198] [--n 50]
@@ -254,13 +251,7 @@ function sawComment(state, commentId) {
 async function main() {
   fs.rmSync(SCRATCH, { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_migrations'), path.join(SCRATCH, 'pb_migrations'), { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_hooks'), path.join(SCRATCH, 'pb_hooks'), { recursive: true })
-  const dirs = [
-    '--dir', path.join(SCRATCH, 'pb_data'),
-    '--migrationsDir', path.join(SCRATCH, 'pb_migrations'),
-    '--hooksDir', path.join(SCRATCH, 'pb_hooks'),
-  ]
+  const dirs = ['--dir', path.join(SCRATCH, 'pb_data')]
 
   await run(resolvePocketbase(), ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs], process.env)
   const logPath = path.join(SCRATCH, 'pb.log')
@@ -304,18 +295,20 @@ async function main() {
   // The invariant that makes the race safe is targeted SQL, so assert it in
   // the source as well as by racing: a mutation that puts a full-record save
   // back into a lifecycle route fails here deterministically.
-  const hookSource = fs.readFileSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_hooks', 'identity.pb.js'), 'utf8')
-  const routeBody = (mark) => {
-    const start = hookSource.indexOf(mark)
+  const hookSource = fs.readFileSync(path.join(repoRoot, 'server', 'internal', 'hooks', 'identity.go'), 'utf8')
+  // A handler's body runs from its `func (h *Hooks) name(` line to the next
+  // top-level `func `.
+  const routeBody = (name) => {
+    const start = hookSource.indexOf(`func (h *Hooks) ${name}(`)
     if (start === -1) return ''
-    const end = hookSource.indexOf('routerAdd(', start + mark.length)
+    const end = hookSource.indexOf('\nfunc ', start + 1)
     return hookSource.slice(start, end === -1 ? hookSource.length : end)
   }
   const lifecycle = {
-    'claim': routeBody('routerAdd("POST", "/api/c11n/auth/claim"'),
-    'logout': routeBody('routerAdd("POST", "/api/c11n/auth/logout"'),
-    'renew': routeBody('routerAdd("POST", "/api/c11n/auth/renew"'),
-    'revoke': routeBody('routerAdd("POST", "/api/c11n/members/{id}/revoke"'),
+    'claim': routeBody('claim'),
+    'logout': routeBody('logout'),
+    'renew': routeBody('renew'),
+    'revoke': routeBody('revoke'),
   }
   for (const [name, body] of Object.entries(lifecycle)) {
     check(body.length > 0, `${name}: handler body found`)
@@ -324,12 +317,11 @@ async function main() {
     // matched too: `.save(` covers e.app.save, $app.save and a helper alias,
     // i.e. any full-record write on a users row.
     const code = stripLineComments(body)
-    const save = /\.save\s*\(/.exec(code)
-    check(save === null, `${name}: no full-record .save() (found ${save ? save[0] : 'none'})`)
-    check(!/\$app\.save\s*\(/.test(code), `${name}: no $app.save() either`)
+    const save = /\.Save\s*\(/.exec(code)
+    check(save === null, `${name}: no full-record .Save() (found ${save ? save[0] : 'none'})`)
   }
-  const inviteBody = routeBody('routerAdd("POST", "/api/c11n/invite"')
-  const inviteUserSaves = (inviteBody.match(/e\.app\.save\s*\(\s*target\s*\)/g) || []).length
+  const inviteBody = routeBody('invite')
+  const inviteUserSaves = (inviteBody.match(/e\.App\.Save\s*\(\s*target\s*\)/g) || []).length
   check(inviteUserSaves === 1, `invite saves a user only when creating one (found ${inviteUserSaves})`)
   check(
     /UPDATE users SET role = \{:role\}, verified = 1, disabled = 0/.test(inviteBody),

@@ -2,7 +2,7 @@
 
 One c11n release per reviewed site (ADR 0005). A release is **one workload** —
 a single-replica StatefulSet running the `c11n` binary, which is PocketBase
-(embedded as a library, with the JS hooks and migrations), the public proxy,
+(embedded as a library, with c11n's Go hooks and schema), the public proxy,
 the session gate and the overlay injection in one process — with `pb_data` on
 its own claim, fronted by one Ingress and closed by one NetworkPolicy that is
 on by default.
@@ -206,7 +206,7 @@ helm upgrade c11n deploy/helm/c11n -n <ns> --reuse-values \
 ### 5.1 Scheduled backups to S3 (optional, recommended)
 
 PocketBase's own backup machinery, configured from values and applied by
-`pb_hooks/settings.pb.js` on the first request:
+the c11n binary (`server/internal/hooks`) once, at start-up:
 
 ```yaml
 backup:
@@ -222,7 +222,7 @@ backup:
 ```
 
 - The access key and secret land in a chart-managed Secret, not in the pod spec;
-  the hook never logs either (only bucket/endpoint/region/cron/keep).
+  the binary never logs either (only bucket/endpoint/region/cron/keep).
 - These values are then the source of truth: the hook re-applies them on every
   pod start, so a change made on the admin UI's Backups page is **reverted by
   the next restart**. Change the values and `helm upgrade`.

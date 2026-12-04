@@ -3,8 +3,7 @@
 # not name is excluded, so an edit to a test or a log never invalidates a layer.
 #
 # Never exclude: package.json, package-lock.json, packages/overlay (built in the
-# image), packages/signin, server/ (the binary), or
-# deploy/pocketbase/pb_hooks and deploy/pocketbase/pb_migrations (baked in).
+# image), packages/signin, or server/ (the binary, hooks and schema included).
 
 # Dependencies and installs (rebuilt inside the image)
 node_modules

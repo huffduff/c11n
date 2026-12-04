@@ -188,17 +188,7 @@ async function bootAndMeasure(label, env, dirs, origin) {
 async function main() {
   fs.rmSync(SCRATCH, { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_migrations'), path.join(SCRATCH, 'pb_migrations'), {
-    recursive: true,
-  })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_hooks'), path.join(SCRATCH, 'pb_hooks'), {
-    recursive: true,
-  })
-  const dirs = [
-    '--dir', path.join(SCRATCH, 'pb_data'),
-    '--migrationsDir', path.join(SCRATCH, 'pb_migrations'),
-    '--hooksDir', path.join(SCRATCH, 'pb_hooks'),
-  ]
+  const dirs = ['--dir', path.join(SCRATCH, 'pb_data')]
 
   // 1. garbage in: the defaults, and a warning on stdout for each knob. The
   //    public URL is https, so the cookie must be Secure.

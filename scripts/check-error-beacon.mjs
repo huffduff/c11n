@@ -117,16 +117,8 @@ async function main() {
   const pb = resolvePocketbase()
   fs.rmSync(SCRATCH, { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_migrations'), path.join(SCRATCH, 'pb_migrations'), {
-    recursive: true,
-  })
-  fs.cpSync(path.join(repoRoot, 'deploy', 'pocketbase', 'pb_hooks'), path.join(SCRATCH, 'pb_hooks'), { recursive: true })
 
-  const dirs = [
-    '--dir', path.join(SCRATCH, 'pb_data'),
-    '--migrationsDir', path.join(SCRATCH, 'pb_migrations'),
-    '--hooksDir', path.join(SCRATCH, 'pb_hooks'),
-  ]
+  const dirs = ['--dir', path.join(SCRATCH, 'pb_data')]
   await run(pb, ['superuser', 'upsert', ADMIN.email, ADMIN.password, ...dirs])
   const logPath = path.join(SCRATCH, 'pb.log')
   server = spawn(pb, c11nServeArgs(dirs), {
@@ -146,13 +138,16 @@ async function main() {
   const indexes = (col.json?.indexes ?? []).map(String)
   check(indexes.length > 0, 'overlay_errors schema is readable')
   check(
-    indexes.some((i) => /UNIQUE INDEX idx_overlay_errors_signature ON overlay_errors \(user, signature\)/i.test(i)),
+    // PocketBase's Go AddIndex backtick-quotes names; accept either form.
+    indexes.some((i) =>
+      /UNIQUE INDEX [`"]?idx_overlay_errors_signature[`"]? ON [`"]?overlay_errors[`"]? \(user, signature\)/i.test(i),
+    ),
     '(user, signature) is UNIQUE',
   )
   check(!indexes.some((i) => i.includes('idx_overlay_errors_dedupe')), 'the old non-unique dedupe index is gone')
   const writesCol = await api('GET', '/api/collections/overlay_error_writes', { token: su })
   check(
-    (writesCol.json?.indexes ?? []).some((i) => /UNIQUE INDEX idx_overlay_error_writes_bucket/i.test(String(i))),
+    (writesCol.json?.indexes ?? []).some((i) => /UNIQUE INDEX [`"]?idx_overlay_error_writes_bucket/i.test(String(i))),
     'the write counter has a unique (user, minute) bucket',
   )
 

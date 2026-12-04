@@ -166,7 +166,7 @@ Sign-in helpers, all in `fixtures.ts`:
 - `bootstrapInviteLink()` — the owner's one-time link from the log.
 
 The bootstrap link is read from `.stack/c11n.log` (it is the only copy of
-the token; `pb_hooks/bootstrap.pb.js` logs it so an operator can find it with
+the token; the binary's bootstrap (`server/internal/hooks`) logs it so an operator can find it with
 `kubectl logs`). Env knobs the specs rely on, all with production defaults and
 overridden by `scripts/stack.sh` for the local stack:
 
@@ -214,7 +214,7 @@ their specs are plain specs, run every time:
 B2 (the seq hook) is fixed and covered by normal specs, including
 `10 parallel creates get unique seqs 1..10`; that one is the regression guard
 for the race, so run it with `--repeat-each=10 -g "10 parallel"` if you change
-`deploy/pocketbase/pb_hooks/comments.pb.js`.
+`server/internal/hooks/records.go`.
 
 ## Run one spec
 

@@ -557,11 +557,11 @@ test.describe('3.9 no password exists', () => {
  * Through the proxy that only needs the session cookie — no token, no password.
  *
  * The guard is two-layered on purpose:
- *   - `onRecordUpdateRequest` on `users` rejects any change to role/verified/
+ *   - `OnRecordUpdateRequest` on `users` rejects any change to role/verified/
  *     email unless the caller is a superuser (and caps `name` at 80 bytes);
- *   - migration 1764001100 floors `users.updateRule` with
- *     `@request.body.{role,email,verified}:isset = false`, so a deployment
- *     that ships migrations but forgets pb_hooks is still closed.
+ *   - the schema floors `users.updateRule` with
+ *     `@request.body.{role,email,verified,disabled}:isset = false`, so the
+ *     rule alone is closed even if a hook were missing.
  * A PATCH that does not mention those fields is untouched: the role default
  * hook and the overlay never write them.
  */

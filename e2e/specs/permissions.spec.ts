@@ -21,8 +21,8 @@ import {
  *   - the author could reassign `author` or move the comment to another
  *     project (the rule's author branch allows anything).
  *
- * Immutability now lives in `pb_hooks/immutable.pb.js`
- * (`onRecordUpdateRequest` → 400), and the rule is the plain
+ * Immutability now lives in `server/internal/hooks/records.go`
+ * (`OnRecordUpdateRequest` → 400), and the rule is the plain
  * "author may edit; anyone authenticated may resolve" shape. See ADR 0008.
  */
 const PASSWORD = 'password123456'

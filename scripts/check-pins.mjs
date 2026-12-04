@@ -102,8 +102,11 @@ check(
     // (static binary in a minimal runtime image) and both are cheap to assert.
     check(/CGO_ENABLED=0/.test(dockerfile), 'Dockerfile builds with CGO_ENABLED=0 (modernc sqlite, static binary)')
     check(/-trimpath/.test(dockerfile), 'Dockerfile builds with -trimpath')
-    check(/deploy\/pocketbase\/pb_hooks/.test(dockerfile) && /deploy\/pocketbase\/pb_migrations/.test(dockerfile),
-      'Dockerfile bakes in deploy/pocketbase/pb_hooks and pb_migrations')
+    // Hooks and the schema are Go, compiled into the binary: nothing to COPY,
+    // and no directory flag for the CMD to carry.
+    check(!/pb_hooks|pb_migrations|--hooksDir|--migrationsDir/.test(dockerfile),
+      'Dockerfile ships no pb_hooks/pb_migrations (hooks and schema are compiled in)')
+    check(!fs.existsSync(path.join(root, 'deploy/pocketbase')), 'deploy/pocketbase is gone (hooks and schema live in server/)')
     // No stale packaging: the caddy and pocketbase Dockerfiles are gone, and
     // the one image must not resurrect them by name.
     check(!/c11n-caddy|c11n-pocketbase|deploy\/(caddy|pocketbase)\/Dockerfile/.test(dockerfile),

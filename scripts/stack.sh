@@ -2,8 +2,8 @@
 # scripts/stack.sh up|down|status - the real c11n stack from native binaries.
 #
 # Starts the background services the e2e suite needs, without Docker:
-#   c11n       :18090  raw PocketBase mux (data, migrations and hooks copied
-#                      into $C11N_STACK_DIR; creds.json's pbUrl points here)
+#   c11n       :18090  raw PocketBase mux (data kept in
+#                      $C11N_STACK_DIR; creds.json's pbUrl points here)
 #              :18080  the public listener: gate, /__c11n/*, proxy, overlay
 #   upstream   :15173  (C11N_FIXTURE=vite, the default: demo-vue via vite dev)
 #              :15174  (C11N_FIXTURE=go: the built demo-vue served by
@@ -678,22 +678,19 @@ cmd_up() {
 	# Fresh state for the services, but keep pb_data across runs so the demo
 	# keeps its comments unless the caller removes the directory.
 	mkdir -p "$STATE_DIR/pb_data"
-	rm -rf "$STATE_DIR/pb_migrations" "$STATE_DIR/pb_hooks"
-	cp -a "$REPO_ROOT/deploy/pocketbase/pb_migrations" "$STATE_DIR/pb_migrations"
-	cp -a "$REPO_ROOT/deploy/pocketbase/pb_hooks" "$STATE_DIR/pb_hooks"
 
 	pw="$(openssl rand -hex 16 2>/dev/null ||
 		head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 	[ -n "$pw" ] || die "could not generate a superuser password"
 
-	# Phase 3 identity (ADR 0006). `pb_hooks/bootstrap.pb.js` creates the first
-	# owner when the users collection has none, and prints a single-use invite
+	# Phase 3 identity (ADR 0006). The binary's bootstrap (server/internal/hooks)
+	# creates the first owner when the users collection has none, and prints a single-use invite
 	# link. The link lands in $STATE_DIR/c11n.log, which is where
 	# e2e/fixtures.ts (bootstrapInviteLink) reads it from — proving an operator
 	# can find it the same way. Both values can be overridden from the caller's
-	# environment; they are exported here so the hook, which runs inside BOTH
-	# children below (the upsert CLI boots the app with this hooks dir, then
-	# serve), sees them. The hook is a no-op once an owner exists, so re-running
+	# environment; they are exported here so the binary, which reads them in BOTH
+	# children below (the upsert CLI boots the app, then serve), sees them. The
+	# bootstrap is a no-op once an owner exists, so re-running
 	# `up` on an existing pb_data does not mint a second owner or link.
 	export C11N_OWNER_EMAIL="${C11N_OWNER_EMAIL-owner@c11n.test}"
 	# Explicit, not inherited-or-empty: the session cookie's Secure flag is the
@@ -708,8 +705,6 @@ cmd_up() {
 	log "c11n: upserting superuser $ADMIN_EMAIL"
 	if ! "$c11n" superuser upsert "$ADMIN_EMAIL" "$pw" \
 		--dir "$STATE_DIR/pb_data" \
-		--migrationsDir "$STATE_DIR/pb_migrations" \
-		--hooksDir "$STATE_DIR/pb_hooks" \
 		>>"$(log_file c11n)" 2>&1; then
 		log "---- $(log_file c11n) (tail) ----"
 		tail -n 40 "$(log_file c11n)" >&2 || true
@@ -739,9 +734,7 @@ cmd_up() {
 
 	start_service c11n "$c11n" serve \
 		--http "127.0.0.1:$PUBLIC_PORT" \
-		--dir "$STATE_DIR/pb_data" \
-		--migrationsDir "$STATE_DIR/pb_migrations" \
-		--hooksDir "$STATE_DIR/pb_hooks"
+		--dir "$STATE_DIR/pb_data"
 	wait_for c11n "http://127.0.0.1:$PB_PORT/api/health"
 
 	if [ "$FIXTURE" = go ]; then

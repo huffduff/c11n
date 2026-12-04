@@ -2,9 +2,10 @@
 #
 # The image is ONE Go binary (`c11n`) built from server/, plus the static
 # assets it serves: the overlay bundle (built from packages/overlay), the
-# sign-in page (packages/signin), and the PocketBase JS hooks and migrations
-# (deploy/pocketbase). There is no Caddy, no xcaddy, no separate PocketBase
-# release zip: PocketBase is a Go module compiled into the binary.
+# sign-in page (packages/signin). The PocketBase hooks and the schema are Go
+# (server/internal/hooks, server/internal/migrations) and compiled in. There is
+# no Caddy, no xcaddy, no separate PocketBase release zip: PocketBase is a Go
+# module compiled into the binary.
 #
 # BUILD CONTEXT IS THE REPO ROOT (the overlay is an npm workspace package):
 #
@@ -89,8 +90,6 @@ RUN apk add --no-cache ca-certificates tzdata \
 COPY --from=build --chmod=0755 /out/c11n /usr/local/bin/c11n
 COPY --from=overlay /src/packages/overlay/dist /srv/overlay
 COPY packages/signin /srv/signin
-COPY deploy/pocketbase/pb_hooks /pb/pb_hooks
-COPY deploy/pocketbase/pb_migrations /pb/pb_migrations
 
 # No file capabilities. The old Caddy image had cap_net_bind_service set on the
 # binary by its base image, and a pod with `capabilities.drop: [ALL]` failed with
@@ -119,4 +118,4 @@ EXPOSE 8080 8090
 # file not found in $PATH` crash-loop this chart hit on k3s before.
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/c11n"]
-CMD ["serve", "--http=0.0.0.0:8080", "--dir=/pb/pb_data", "--hooksDir=/pb/pb_hooks", "--migrationsDir=/pb/pb_migrations"]
+CMD ["serve", "--http=0.0.0.0:8080", "--dir=/pb/pb_data"]

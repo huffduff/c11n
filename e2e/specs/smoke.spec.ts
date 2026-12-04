@@ -102,13 +102,8 @@ test.describe('c11n env validation', () => {
   async function scratchDirs(): Promise<{ root: string; args: string[] }> {
     const root = fs.mkdtempSync(path.join(repoRoot, '.stack', 'c11n-env-'))
     const data = path.join(root, 'pb_data')
-    const migrations = path.join(root, 'pb_migrations')
-    const hooks = path.join(root, 'pb_hooks')
-    for (const dir of [data, migrations, hooks]) fs.mkdirSync(dir, { recursive: true })
-    return {
-      root,
-      args: ['--dir', data, '--migrationsDir', migrations, '--hooksDir', hooks],
-    }
+    fs.mkdirSync(data, { recursive: true })
+    return { root, args: ['--dir', data] }
   }
 
   /** Valid defaults for every knob except the one under test. */

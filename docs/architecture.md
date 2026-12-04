@@ -60,31 +60,26 @@ process.
 ### 2. PocketBase (backend, v1, embedded)
 
 PocketBase, compiled into the `c11n` binary as a Go library (ADR 0011),
-provides SQLite storage, admin UI, realtime SSE subscriptions and JS hooks —
-including the identity hooks in `pb_hooks/identity.pb.js` that mint
-magic-link sessions. The JS hooks and JS migrations are loaded through
-`jsvm`, unchanged. Password auth on `users` is off. Schema lives as JS
-migrations in `deploy/pocketbase/pb_migrations/` (schema-as-code).
+provides SQLite storage, admin UI and realtime SSE subscriptions. c11n's own
+behaviour on top of it is plain Go, compiled into the same binary:
 
-**Hook rule: `$app.store()` holds primitives only.** PocketBase runs each hook
-handler on a pooled goja Runtime, while `$app.store()` is shared by the whole
-process. A JS *function* value put there was compiled on the loader's Runtime,
-so every concurrent request that calls it executes bytecode on that one
-Runtime — two requests writing the same goja maps. Go then aborts the process
-with `fatal error: concurrent map writes` (unrecoverable; the hook cannot catch
-it). This was real: ~100 concurrent unauthenticated `GET /api/c11n/session`
-requests (at the time the Caddy `forward_auth` gate every page view hit)
-killed PocketBase. ADR 0011 removed the HTTP hop and the fan-out, but every
-page view still runs the hook in-process, so the rule stands. Shared *code*
-therefore lives in `pb_hooks/lib/*.js` and is `require()`d **inside** the
-handler, which compiles it on that request's own
-Runtime; only numbers, strings and booleans go into the store.
-`scripts/check-pb-concurrency.mjs` enforces both the structural rule (parses
-every `$app.store().set()` value) and the runtime one (a 100-wide burst against
-9 routes — including renewal and the member list — with no 5xx and the process
-still alive). PocketBase loads only `*.pb.js` as hooks, so
-`lib/` is inert until required, and the image/compose/stack all ship the whole
-`pb_hooks` directory.
+- `server/internal/hooks` — the identity routes that mint magic-link sessions
+  (`identity.go`), the comment/reply guards and the `seq` counter
+  (`records.go`), the error beacon (`errors.go`), and the first-owner bootstrap
+  and backup settings (`hooks.go`). Its `C11N_*` environment is read once at
+  start-up (`config.go`).
+- `server/internal/migrations` — the schema as code, one migration in its final
+  state (the project is greenfield, so there is no history to replay).
+
+There is no hooks or migrations directory to ship, mount or point a flag at.
+Password auth on `users` is off.
+
+The routes and the bootstrap/backup steps hang off `OnServe`, which runs after
+the migrations are applied, so the schema is guaranteed to exist. (The earlier
+JS hooks had no `onServe` and did this work from first-request middleware.)
+The old goja constraints — per-handler runtimes, `$app.store()` holding
+primitives only, helpers `require()`d inside each handler — are gone with it,
+and so is the concurrent-map-writes crash class they guarded against.
 
 Collections:
 
@@ -100,14 +95,14 @@ deliberate — the number is a stable reference reviewers quote ("#7"), not a
 dense index, and renumbering on delete would silently change every reference
 after it. Replies are deleted with their comment (the relation is
 `cascadeDelete`); deleting a single reply leaves the thread. `editedAt` is
-server-owned by `pb_hooks/immutable.pb.js`: forced empty on create and stamped
+server-owned by `internal/hooks/records.go`: forced empty on create and stamped
 only when `body` actually changes, so resolve, reopen and triage do not wear an
 "(edited)" badge. A client-sent value is ignored — the hook restores the stored
 one when the body did not change — and the `comments` non-author branch of the
 update rule refuses the field outright (404), so an owner resolving someone
 else's thread cannot forge it either.
 
-API rules: per the ADR 0008 matrix as built in migration `1766000100` —
+API rules: per the ADR 0008 matrix as built in `internal/migrations` —
 `owner`/`team` resolve any comment and `owner` deletes any, `client` creates and
 manages its own, `agent` is API-only (the session route answers 403 to an HTML
 document request for that role). Editing and deleting a reply is its author's
@@ -119,17 +114,14 @@ raw `userAgent`, captured once when the comment is created (6.4). The thread
 popover renders a one-line summary (`1280×720 @2x · Chrome 131 / macOS`) with
 the raw UA in its title. Screenshots stay deferred (ADR 0004).
 
-The 4 KB cap on `anchorMeta` is enforced **at create only**, by a
-`pb_hooks/immutable.pb.js` request hook; the field's `maxSize` stays at the
-50 KB the init migration gave it. It cannot be a `maxSize`: PocketBase
+The 4 KB cap on `anchorMeta` is enforced **at create only**, by a request hook
+in `internal/hooks/records.go`; the field's `maxSize` stays at 50 KB. It cannot be a `maxSize`: PocketBase
 validates the whole record on every save, so shrinking the field would make
 any pre-existing row with a larger anchorMeta permanently un-updatable through
 the API — even for a superuser. The field is immutable after create, so an
 update never needs to re-check its size (scripts/check-anchor-meta.mjs seeds
 such a legacy row and resolves it). Both this cap and the `editedAt` create
-guard live only in the hooks: a deployment that ships the migrations but not
-`pb_hooks/` accepts an oversized anchorMeta and a client-claimed `editedAt` —
-the rule strings cannot enforce either.
+guard live only in the hooks; the rule strings cannot enforce either.
 
 **Swap escape hatch:** the overlay talks to the backend exclusively through
 the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing
@@ -175,9 +167,9 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   `Origin`). A wrong value therefore breaks only clients that omit
   `Sec-Fetch-Site` — curl scripts, some native/proxy clients — by comparing
   their `Origin` against the wrong origin; a correct value keeps those working
-  too. The PocketBase JSVM request header map has no `Host`, so the
-  `scheme://host` fallback cannot reconstruct the public origin behind the
-  proxy; setting it explicitly is what makes the non-browser path work.
+  too. Without it the check falls back to `scheme://host` as the request
+  arrived, which behind the proxy is the listener's own view, not the public
+  origin; setting it explicitly is what makes the non-browser path work.
 - **Cacheability.** `/__c11n/auth/*`, `/__c11n/pb/*` and the gate's answers
   are `Cache-Control: private, no-store`.
 - **Sign-out** posts `/__c11n/auth/logout`, which clears the cookie *and*
@@ -208,9 +200,9 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   caller's own streams. Its unused invite links are spent, and
   claim/renewal refuse it until a re-invite clears the flag with another
   targeted update. `disabled` is also in the rules of `comments`, `replies` and
-  `projects` (migration `1767000400`), so a deploy without `pb_hooks` still
-  refuses a revoked token, and the invite/members/revoke routes refuse a
-  disabled caller themselves. Owner manages team/client/agent, team manages
+  `projects`, so the data plane refuses a revoked token even if a hook were
+  missing, and the invite/members/revoke routes refuse a disabled caller
+  themselves. Owner manages team/client/agent, team manages
   clients, owners are not revocable (nor demotable through the invite route)
   and nobody revokes themselves (ADR 0008).
 - **Targeted updates and `users.updated`.** The identity lifecycle writes

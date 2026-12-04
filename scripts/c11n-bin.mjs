@@ -28,7 +28,7 @@ export function c11nBin(repoRoot) {
 
 /**
  * Arguments for `c11n serve`: the throwaway public listener plus whatever
- * `--dir/--migrationsDir/--hooksDir` the caller passes.
+ * `--dir` the caller passes.
  */
 export function c11nServeArgs(dirs = []) {
   return ['serve', '--http=127.0.0.1:0', ...dirs]

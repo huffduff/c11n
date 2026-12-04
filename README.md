@@ -29,11 +29,12 @@ Same-origin by construction: no CORS, no third-party cookies, SSE just works.
 ## Repo layout
 
 - `server/` — the `c11n` Go binary: config, proxy, session gate, injection,
-  static files, PocketBase embedded
+  static files, PocketBase embedded, and c11n's hooks and schema as Go
+  (`internal/hooks`, `internal/migrations`)
 - `packages/overlay/` — Vue 3 overlay, built as a single IIFE bundle
 - `packages/signin/` — the static sign-in page at `/__c11n/auth/`
-- `deploy/` — the one image (`deploy/c11n`), Docker Compose (dev), the Helm
-  chart, and the PocketBase JS hooks and migrations
+- `deploy/` — the one image (`deploy/c11n`), Docker Compose (dev) and the Helm
+  chart
 - `examples/demo-vue/` — demo Vue Router app to review
 - `docs/` — [architecture](docs/architecture.md), [quickstart](docs/quickstart.md)
 

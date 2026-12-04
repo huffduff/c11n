@@ -6,57 +6,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/plugins/jsvm"
+
+	"github.com/huffduff/c11n/server/internal/hooks"
+	_ "github.com/huffduff/c11n/server/internal/migrations"
 )
 
-// The integration test boots a real embedded PocketBase with the REPO's JS
-// hooks and migrations. That is the point: the gate, the token block and the
-// allow-list are exercised against the actual /api/c11n/session hook, not a
-// stub.
-// repoPath resolves a path relative to the repository root. It is derived from
-// this file's location (server/internal/proxy/integration_test.go), not from a
-// hard-coded ../../../deploy: the latter breaks in a worktree or when the test
-// is copied. Walking up to the directory that holds go.mod and taking its
-// parent keeps copies working too.
-func repoPath(parts ...string) string {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return filepath.Join(parts...)
-	}
-	dir := filepath.Dir(file)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			// dir is the server module root; the repo root is its parent.
-			return filepath.Join(append([]string{filepath.Dir(dir)}, parts...)...)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return filepath.Join(parts...)
-		}
-		dir = parent
-	}
-}
-
+// The integration test boots a real embedded PocketBase with c11n's Go hooks
+// and schema. That is the point: the gate, the token block and the allow-list
+// are exercised against the actual /api/c11n/session route, not a stub.
 func startRepoPocketBase(t *testing.T) (*pocketbase.PocketBase, http.Handler) {
 	t.Helper()
 
 	dataDir := t.TempDir()
-	hooksDir := repoPath("deploy", "pocketbase", "pb_hooks")
-	migrationsDir := repoPath("deploy", "pocketbase", "pb_migrations")
-	for _, dir := range []string{hooksDir, migrationsDir} {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			t.Fatalf("repo asset %s: %v", dir, err)
-		}
-	}
 
 	app := pocketbase.NewWithConfig(pocketbase.Config{DefaultDataDir: dataDir})
 	app.RootCmd.SetArgs([]string{
@@ -64,11 +31,7 @@ func startRepoPocketBase(t *testing.T) (*pocketbase.PocketBase, http.Handler) {
 		"--http", "127.0.0.1:0",
 		"--dir", dataDir,
 	})
-	jsvm.MustRegister(app, jsvm.Config{
-		HooksDir:      hooksDir,
-		MigrationsDir: migrationsDir,
-		HooksWatch:    false,
-	})
+	hooks.Register(app, hooks.LoadConfig(func(string) string { return "" }, func(string, ...any) {}))
 
 	type started struct {
 		handler http.Handler

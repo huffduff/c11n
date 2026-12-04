@@ -40,12 +40,17 @@ export function c11nServeArgs(dirs = []) {
  * other knob cannot accidentally unset the ones serve requires.
  */
 export function c11nServeEnv(repoRoot, adminPort, extra = process.env) {
+  // The checks never fetch the overlay, but `serve` requires the directory to
+  // exist. Use an empty scratch dir rather than packages/overlay/dist: CI runs
+  // these checks before the overlay is built, and they must not depend on it.
+  const overlayDir = path.join(repoRoot, '.stack', 'check-overlay')
+  fs.mkdirSync(overlayDir, { recursive: true })
   return {
     ...extra,
     C11N_ADMIN_ADDR: `127.0.0.1:${adminPort}`,
     C11N_UPSTREAM: 'http://127.0.0.1:9',
     C11N_UPSTREAM_TLS: 'verify',
-    C11N_OVERLAY_DIR: path.join(repoRoot, 'packages', 'overlay', 'dist'),
+    C11N_OVERLAY_DIR: overlayDir,
     C11N_SIGNIN_DIR: path.join(repoRoot, 'packages', 'signin'),
   }
 }

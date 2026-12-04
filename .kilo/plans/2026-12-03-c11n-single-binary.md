@@ -75,4 +75,51 @@ Full controller run of every leg on `main` (065918b), 2026-12-03:
 
 ## Results
 
-(filled in by the controller after each task)
+- **T1** (770aede, c09165e): controller re-ran every leg on c09165e. All non-e2e legs PASS. e2e:
+  vite 228/4 failed/18 skipped, go 234/4/12, realworld 12/1 — the identical webkit-only set as the
+  baseline; no chromium regression. Review: REQUEST_CHANGES (check-pins lost the exact-SDK assertion,
+  e2e pin unchecked) → fixed in 3066eb0.
+- **T2a** (a72b9e9..ab4ed1b, bce692d tidy): `server/` binary. Controller: gofmt/vet/test -race green.
+  Security review round 1: no gate bypass found (path-trick matrix, absolute-form, CONNECT, OPTIONS);
+  REQUEST_CHANGES for: realtime subscribe POST missing from the allow-list (live comments dead, no e2e
+  covered it), HTML-unaware injection marker scan, 206 injected, client X-Forwarded-Proto reaching hooks,
+  multi-line Cookie collapsed, symlinks escaping static roots, a no-op SSE test.
+- **T2b** (3066eb0, 26be2b5, 66f8f88): stack/check scripts/e2e on the binary; Caddyfile deleted; new
+  proxy-injection spec. Subagent e2e: vite 235/4/18, go 241/4/12, realworld 12/1 (webkit-only failures).
+  Fixed the realtime POST allow-list gap found by its own e2e run.
+- **Review round 1 fixes** (68e5d3f, 968c03b, a6e9173): HTML-aware streaming state machine, 206 guard,
+  X-Forwarded scrub at the edge, multi-line Cookie, symlink containment, SSE test fails instead of
+  hanging, empty 403/404 bodies, realtime-through-proxy e2e. Subagent e2e: vite 236/4/18, go 242/4/12,
+  realworld 12/1 (webkit-only).
+- **T3** (7bd9cdb..9fadc77, merged dd96c3e): one image, compose, chart 1.0.0 (one StatefulSet, 3
+  Services, 1 NetworkPolicy), CI server job, release one image, cluster scripts. Local: helm lint,
+  check:chart, kubeconform, check:pins 19/19, image-context, actionlint. Cluster (k3s arm64): pod Ready,
+  uid 65532, read-only rootfs, 0 restarts, Traefik serves sign-in 200 / gates `/` 401, PVC Retain
+  proven, roll = ~12 s sign-in unavailability. External e2e (chromium go): 222 passed / 1 failed / 30
+  skipped — sessions.spec.ts:41 (2 pins vs 1), passes locally → root-cause task.
+- **Cluster-only failure** (91dec34): test race, not a product bug — the spec counted pins before the
+  overlay's list load painted (toolbar renders first), plus a rarer seed-before-subscribe race. Proven
+  with a 10 ms pin sampler + network log; one list GET, one subscribe POST, distinct seqs (no duplicate
+  delivery). Spec now uses its own path, waits for the settled count and the subscribe 204. 10/10
+  repeats on the cluster and locally.
+- **T4 docs** (4c49ecb..0e2756d, merged 9c4f669): ADR 0011, amendments 0002/0003/0005/0006, architecture,
+  runbook, quickstart, README, comment sweep.
+- **Review round 2**: APPROVED; follow-ups fixed (67da0eb, e16ef24): SSE tests fail in 5-15 s instead of
+  hanging, dotfiles behind symlinks 404, EOF inside an unfinished token closes the construct first,
+  inject reader reuses its buffer and keeps scanned bytes on error. No third round was needed.
+- **Controller fix** (92f4fdd): check:pb-concurrency still read the deleted deploy/pocketbase/Dockerfile
+  (T3 never ran it; T2b ran before T3).
+
+### Final controller verification (e16ef24 + 92f4fdd)
+
+- PASS: npm ci, check:pins, typecheck, build, unit (363), fetch-tools, server go vet + go test -race,
+  go fixture tests, all eight `check:*` (pb-concurrency re-run on 92f4fdd), helm lint, check:chart,
+  kubeconform, image-context, actionlint.
+- e2e chromium (local native stack): vite 236 passed / 18 skipped, go 242 / 12, realworld 12; the only
+  local failures are the 9 webkit launch failures (host libs).
+- e2e webkit (WebKit in a Playwright `run-server` pod on the cluster, `PW_TEST_CONNECT_EXPOSE_NETWORK=
+  <loopback>` tunnelling to the local stack): vite 4/4, go 4/4, realworld 1/1.
+- Cluster (k3s arm64, image `c11n@sha256:178616b6…` from e16ef24, NetworkPolicy on): external e2e
+  chromium 224 passed / 30 skipped (external-mode skips) / 0 failed; webkit 4/4.
+- Known limit seen on the long-lived cluster DB: `/api/c11n/members` caps at 500 rows (ADR 0006,
+  accepted); after many full runs the members spec can miss a fresh user. Pruned test users once.

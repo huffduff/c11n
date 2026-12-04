@@ -59,6 +59,12 @@ type reader struct {
 	hold []byte // bytes that may still become a marker / end a construct
 	// name is the current tag name, lowercased.
 	name []byte
+	// buf is the reusable read scratch; Read allocates it once per reader
+	// instead of 32 KiB per call.
+	buf []byte
+	// pending is a non-EOF source error held back until the bytes already
+	// scanned have been delivered.
+	pending error
 
 	st       state
 	quote    byte   // active attribute quote inside stTag, 0 when none
@@ -73,30 +79,45 @@ type reader struct {
 }
 
 func (r *reader) Read(p []byte) (int, error) {
+	if r.buf == nil {
+		r.buf = make([]byte, 32*1024)
+	}
 	for len(r.out) == 0 {
+		if r.pending != nil {
+			err := r.pending
+			r.pending = nil
+			return 0, err
+		}
 		if r.injected {
 			// Past the injection point: pass every later byte straight
 			// through, unchanged.
 			return r.src.Read(p)
 		}
 		if r.eof {
-			// No marker appeared: append at the end (an empty body gets
-			// the script too).
+			// No marker appeared: close whatever construct the body was
+			// truncated inside, so the script is parsed as a tag, then
+			// append it (an empty body gets the script too).
+			r.closeAtEOF()
 			r.flushHold()
 			r.out = append(r.out, Script...)
 			r.injected = true
 			break
 		}
 
-		tmp := make([]byte, 32*1024)
-		n, err := r.src.Read(tmp)
+		n, err := r.src.Read(r.buf)
 		if n > 0 {
-			r.scan(tmp[:n])
+			r.scan(r.buf[:n])
 		}
-		if err == io.EOF {
+		switch {
+		case err == io.EOF:
 			r.eof = true
-		} else if err != nil {
-			return 0, err
+		case err != nil:
+			// Hold the error back: the bytes just scanned must reach the
+			// caller first, or a truncated body would be dropped.
+			if len(r.out) == 0 {
+				return 0, err
+			}
+			r.pending = err
 		}
 	}
 
@@ -118,6 +139,54 @@ func (r *reader) scan(data []byte) {
 func (r *reader) flushHold() {
 	r.out = append(r.out, r.hold...)
 	r.hold = nil
+}
+
+// closeAtEOF emits the minimal closer for whatever construct the body was
+// truncated inside, so the injected <script> tag is parsed as a tag instead of
+// being appended to an unterminated comment, attribute value, tag or raw-text
+// element (which would leave the overlay unloaded).
+func (r *reader) closeAtEOF() {
+	switch r.st {
+	case stData:
+		return
+	case stComment:
+		// The hold is the tail of the comment body; close the comment.
+		r.flushHold()
+		r.out = append(r.out, '-', '-', '>')
+	case stRaw:
+		end := "</" + r.rawName
+		r.flushHold()
+		if r.rawMatch == len(end) {
+			// "</name" is already pending: it only lacks its terminator.
+			r.out = append(r.out, '>')
+			return
+		}
+		r.out = append(r.out, end...)
+		r.out = append(r.out, '>')
+	case stTag:
+		r.flushHold()
+		if r.quote != 0 {
+			// Close the open attribute value first.
+			r.out = append(r.out, r.quote)
+		}
+		r.out = append(r.out, '>')
+		if r.afterRaw != "" {
+			// A raw-text start tag was cut short: close the element too, or
+			// the script would still be inside its text.
+			r.out = append(r.out, "</"...)
+			r.out = append(r.out, r.afterRaw...)
+			r.out = append(r.out, '>')
+			r.afterRaw = ""
+		}
+	case stBogus:
+		// <!doctype ...>, <?...>: only '>' is missing.
+		r.out = append(r.out, '>')
+	default:
+		// stLt, stBang, stDash1, stStartName, stEndName: a tag name in
+		// progress; '>' completes it.
+		r.flushHold()
+		r.out = append(r.out, '>')
+	}
 }
 
 func (r *reader) inject() {

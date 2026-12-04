@@ -151,6 +151,26 @@ func TestSymlinkEscapingRootIs404(t *testing.T) {
 	}
 }
 
+func TestSymlinkToDotfileIs404(t *testing.T) {
+	h, root := newHandler(t)
+	if err := os.Symlink(filepath.Join(root, ".env"), filepath.Join(root, "public.txt")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	// A directory symlink whose resolved path crosses a dot directory.
+	if err := os.Symlink(filepath.Join(root, "nested", ".git"), filepath.Join(root, "gitdir")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	for _, target := range []string{"/p/public.txt", "/p/gitdir/config"} {
+		rec := serve(h, http.MethodGet, target)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s = %d %q, want 404: the resolved path is a dotfile", target, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "SECRET") || strings.Contains(rec.Body.String(), "git") {
+			t.Errorf("%s leaked dotfile content: %q", target, rec.Body.String())
+		}
+	}
+}
+
 func TestSymlinkInsideRootIsServed(t *testing.T) {
 	h, root := newHandler(t)
 	if err := os.Symlink(filepath.Join(root, "app.js"), filepath.Join(root, "alias.js")); err != nil {

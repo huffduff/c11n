@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestMarkerPositions(t *testing.T) {
 		{
 			name: "unterminated comment swallows markers",
 			in:   "<html><!-- </head>",
-			want: "<html><!-- </head>" + Script,
+			want: "<html><!-- </head>-->" + Script,
 		},
 		{
 			// </head> inside a JS string is not an end tag; injecting there
@@ -190,11 +191,89 @@ func TestMarkerPositions(t *testing.T) {
 	}
 }
 
+// TestEOFClosesOpenConstruct: a body truncated mid-token must not swallow the
+// injected tag. The state machine emits the minimal closer ('-->', a quote +
+// '>', '>', or the raw-text end tag) before the script so the parser sees a
+// real tag at the end.
+func TestEOFClosesOpenConstruct(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"unclosed head end tag", "<html><head></head", "<html><head></head>" + Script},
+		{"unclosed comment", "<!-- x", "<!-- x-->" + Script},
+		{"unclosed double quoted attribute", `<meta content="x`, `<meta content="x">` + Script},
+		{"unclosed single quoted attribute", `<div title='x`, `<div title='x'>` + Script},
+		{"unclosed tag", "<div class=x", "<div class=x>" + Script},
+		{"unclosed bogus comment", "<?php echo 1", "<?php echo 1>" + Script},
+		{"unclosed doctype", "<!doctype html", "<!doctype html>" + Script},
+		{"unclosed script", "<script>var x=1", "<script>var x=1</script>" + Script},
+		{"unclosed style", "<style>a{}", "<style>a{}</style>" + Script},
+		{"unclosed textarea", "<textarea>x", "<textarea>x</textarea>" + Script},
+		{"unclosed title", "<title>x", "<title>x</title>" + Script},
+		{"unclosed raw text end tag", "<script>x</scr", "<script>x</scr</script>" + Script},
+		{"unclosed raw text start tag", `<script src="x`, `<script src="x"></script>` + Script},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := run(t, strings.NewReader(tc.in)); got != tc.want {
+				t.Errorf("got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReadErrorKeepsScannedBytes: a source that fails after a partial body must
+// still deliver the bytes already transformed, with the error on a later call.
+func TestReadErrorKeepsScannedBytes(t *testing.T) {
+	boom := errors.New("boom")
+	src := &errReader{data: []byte("<html><head></head><body>x"), err: boom}
+	body, err := io.ReadAll(NewReader(src))
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	want := "<html><head>" + Script + "</head><body>x"
+	if string(body) != want {
+		t.Fatalf("body = %q\nwant %q", body, want)
+	}
+}
+
+func TestReadErrorWithoutData(t *testing.T) {
+	boom := errors.New("boom")
+	if _, err := io.ReadAll(NewReader(&errReader{err: boom})); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+}
+
+// errReader yields data, then fails with err (not io.EOF).
+type errReader struct {
+	data []byte
+	err  error
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	if len(e.data) > 0 {
+		n := copy(p, e.data)
+		e.data = e.data[n:]
+		if len(e.data) == 0 {
+			// Deliver the last chunk with the error, as readers commonly do.
+			return n, e.err
+		}
+		return n, nil
+	}
+	return 0, e.err
+}
+
 // TestEverySplitPosition feeds each document in two writes at every possible
 // byte boundary: a marker split across reads must still be found, and the
 // output must be identical to the single-read result.
 func TestEverySplitPosition(t *testing.T) {
 	docs := []string{
+		"<html><head></head",
+		"<!-- x",
+		`<meta content="x`,
+		"<div class=x",
+		"<script>var x=1",
+		"<script>x</scr",
 		"<html><head><title>x</title></head><body>hi</body></html>",
 		"<HTML><HEAD></HEAD><BODY>x</BODY></HTML>",
 		"<html><head><body>x</body></head></html>",

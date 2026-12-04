@@ -57,12 +57,10 @@ func (h *Handler) ServeAt(w http.ResponseWriter, r *http.Request, prefix string)
 		// `/prefix/` itself: serve index.html (never a listing).
 		clean = "/index.html"
 	}
-	for _, seg := range strings.Split(clean, "/") {
-		if strings.HasPrefix(seg, ".") {
-			// .env, .git, and anything else hidden is never public.
-			http.NotFound(w, r)
-			return
-		}
+	if hasDotSegment(clean) {
+		// .env, .git, and anything else hidden is never public.
+		http.NotFound(w, r)
+		return
 	}
 
 	full := filepath.Join(h.root, filepath.FromSlash(clean))
@@ -89,6 +87,14 @@ func (h *Handler) ServeAt(w http.ResponseWriter, r *http.Request, prefix string)
 		http.NotFound(w, r)
 		return
 	}
+	// The URL segments were checked above, but a symlink can resolve to a
+	// dotfile or into a dot directory (public.txt -> .env, gitdir ->
+	// nested/.git). Re-check what is actually served, relative to the root.
+	rel, relErr := filepath.Rel(h.root, real)
+	if relErr != nil || real == h.root || hasDotSegment(filepath.ToSlash(rel)) {
+		http.NotFound(w, r)
+		return
+	}
 	info, err = os.Stat(real)
 	if err != nil || info.IsDir() {
 		http.NotFound(w, r)
@@ -112,4 +118,15 @@ func containedIn(root, target string) bool {
 		return true
 	}
 	return strings.HasPrefix(target, root+string(filepath.Separator))
+}
+
+// hasDotSegment reports whether any "/"-separated segment starts with '.', so
+// dotfiles and dot directories are never served.
+func hasDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }

@@ -7,7 +7,7 @@ import { EXTERNAL, GO_PORT, createUser, fixtureName, sessionCookie, signInAs } f
  *   go   the built demo-vue served by examples/demo-go-server (Go, production)
  *   vite the demo-vue dev server (today's local dev)
  *
- * Everything here goes through Caddy on :18080, exactly like a reviewer's
+ * Everything here goes through the c11n proxy on :18080, exactly like a reviewer's
  * browser. The fixture-specific specs skip on the other run, so both
  * topologies report the whole suite with the same suite of markers.
  */
@@ -25,7 +25,7 @@ test.describe('go-served production topology', () => {
     await signInAs(page)
     // No client-side navigation first: this is a cold request for a route the
     // static bundle has no file for, so it can only work if the Go server
-    // falls back to index.html and Caddy rewrites that response.
+    // falls back to index.html and the proxy rewrites that response.
     await page.goto('/pricing')
 
     await expect(page.locator('#pricing-title')).toBeVisible()
@@ -42,7 +42,7 @@ test.describe('go-served production topology', () => {
     await signInAs(page)
 
     // The home view fetches /api/ping; "api: go" means the browser reached
-    // the Go API on the same origin via Caddy, not that the page guessed.
+    // the Go API on the same origin via the proxy, not that the page guessed.
     await expect(page.locator('[data-testid=api-ping]')).toHaveText(/api:\s*go/)
   })
 
@@ -51,7 +51,7 @@ test.describe('go-served production topology', () => {
     // only in the local stack. In external mode the deployment's upstream is
     // inside the cluster, so only the through-the-proxy half can run.
     test.skip(EXTERNAL, 'the upstream port is not reachable in external mode')
-    // Caddy sends `header_up Accept-Encoding identity` upstream precisely
+    // the proxy sends `header_up Accept-Encoding identity` upstream precisely
     // because a compressed body would make the `</head>` replace silently do
     // nothing. The fixture gzips whenever it is asked to, so this request
     // fails (no overlay tag) if that header ever stops being sent.

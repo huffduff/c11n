@@ -5,12 +5,13 @@ no build step: `index.html` and `signin.css` are the whole thing.
 
 ## This directory is PUBLIC
 
-`C11N_SIGNIN_DIR` is mounted straight into Caddy's `file_server` under
-`/__c11n/auth/*`, and that route is deliberately outside the session gate:
-an unauthenticated visitor is exactly who the page is for. **Everything in
-this directory is served to anonymous visitors.** Put nothing here that you
-would not publish — no source maps, no `.env`, no notes, no build output.
-That includes this README: `/__c11n/auth/README.md` is reachable.
+`C11N_SIGNIN_DIR` is served by the c11n binary at `/__c11n/auth/*` (its
+built-in static handler, not a config file), and that route is deliberately
+outside the session gate: an unauthenticated visitor is exactly who the page
+is for. **Everything in this directory is served to anonymous visitors.** Put
+nothing here that you would not publish — no source maps, no `.env`, no notes,
+no build output. That includes this README: `/__c11n/auth/README.md` is
+reachable.
 
 ## How it works
 
@@ -24,8 +25,8 @@ That includes this README: `/__c11n/auth/README.md` is reachable.
   cookie. A GET never claims anything, so link unfurlers (Slackbot, Outlook
   Safe Links) cannot burn an invite.
 - Every response from `/__c11n/auth/*` carries `Cache-Control: private,
-  no-store` (set in `deploy/Caddyfile`); do not rely on the file server's
-  defaults if you add a route.
+  no-store` (set by the proxy's route table in `server/internal/proxy/routes.go`);
+  do not rely on the static handler's defaults if you add a route.
 
 ## Reasons
 

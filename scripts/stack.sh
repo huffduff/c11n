@@ -2,14 +2,15 @@
 # scripts/stack.sh up|down|status - the real c11n stack from native binaries.
 #
 # Starts the background services the e2e suite needs, without Docker:
-#   pocketbase :18090  (data, migrations and hooks copied into $C11N_STACK_DIR)
+#   c11n       :18090  raw PocketBase mux (data, migrations and hooks copied
+#                      into $C11N_STACK_DIR; creds.json's pbUrl points here)
+#              :18080  the public listener: gate, /__c11n/*, proxy, overlay
 #   upstream   :15173  (C11N_FIXTURE=vite, the default: demo-vue via vite dev)
 #              :15174  (C11N_FIXTURE=go: the built demo-vue served by
 #                       examples/demo-go-server, the production topology)
 #              :15175  (C11N_FIXTURE=realworld: the Phase 4 target,
 #                       mutoe/vue3-realworld-example-app @ REALWORLD_REF via
 #                       vite dev, from an unmodified checkout)
-#   caddy      :18080  (deploy/Caddyfile via C11N_* env overrides)
 #
 # The demo fixtures exist because the dogfood app is served by Vite in dev and
 # by a Go backend in production (ADR 0001). The proxy has to be proven in front
@@ -17,8 +18,8 @@
 # realworld fixture runs the compatibility probe against a third-party app
 # (ADR 0009) and never the demo specs.
 #
-# Binaries resolve through scripts/tools-lib.sh: $CADDY_BIN / $POCKETBASE_BIN
-# when set, else .tools/ (run scripts/fetch-tools.sh first).
+# Binaries resolve through scripts/tools-lib.sh: $C11N_BIN when set, else
+# .tools/c11n (run scripts/fetch-tools.sh first).
 #
 # State ($C11N_STACK_DIR, default <repo>/.stack, gitignored):
 #   <svc>.log      service stdout/stderr
@@ -44,7 +45,7 @@ DEMO_PORT=15173
 GO_PORT=15174
 # Keep in sync with REALWORLD_PORT in e2e/fixtures.ts.
 REALWORLD_PORT=15175
-CADDY_PORT=18080
+PUBLIC_PORT=18080
 FIXTURE="${C11N_FIXTURE:-vite}"
 case "$FIXTURE" in
 vite | go | realworld) ;;
@@ -56,7 +57,7 @@ esac
 # The pinned upstream (realworld) lives with the other pins.
 # shellcheck source=scripts/tools.env
 . "$SCRIPT_DIR/tools.env"
-# The port Caddy proxies to, and the port preflight must guard.
+# The port the c11n proxy sends to, and the port preflight must guard.
 case "$FIXTURE" in
 go)
 	UPSTREAM_PORT="$GO_PORT"
@@ -78,7 +79,7 @@ VITE_BIN="$REPO_ROOT/node_modules/.bin/vite"
 GO_SERVER_DIR="$REPO_ROOT/examples/demo-go-server"
 GO_BIN="$STATE_DIR/demo-go-server"
 ADMIN_EMAIL="e2e-admin@c11n.test"
-SERVICES="pocketbase demo caddy"
+SERVICES="c11n demo"
 START_TIMEOUT="${C11N_STACK_TIMEOUT:-30}"
 # Set to 1 only once `up` has every service healthy; the EXIT trap reads it.
 C11N_UP_OK=0
@@ -122,8 +123,7 @@ pgid_of() {
 # an unrelated `vite` on this box can never match.
 service_markers() {
 	case "$1" in
-	pocketbase) printf '%s\n' 'pocketbase serve' ;;
-	caddy) printf '%s\n' 'caddy run' ;;
+	c11n) printf '%s\n' 'c11n serve' ;;
 	demo)
 		printf '%s\n' "--port $DEMO_PORT" "--port $REALWORLD_PORT" \
 			"$GO_BIN --addr 127.0.0.1:$GO_PORT"
@@ -170,20 +170,20 @@ port_in_use() {
 
 # preflight_ports: refuse to start on top of anything already listening. A
 # foreign listener would otherwise answer the health checks while our own
-# process died ("port in use"), and caddy would happily proxy it.
+# process died ("port in use"), and the proxy would happily serve it.
 #
 # Both demo fixture ports and the realworld upstream port are checked whichever
 # fixture was selected: switching C11N_FIXTURE between runs is normal, and a
 # stack left behind by another fixture still owns its upstream port.
 preflight_ports() {
 	local port name busy=""
-	for port in "$PB_PORT" "$DEMO_PORT" "$GO_PORT" "$REALWORLD_PORT" "$CADDY_PORT"; do
+	for port in "$PB_PORT" "$DEMO_PORT" "$GO_PORT" "$REALWORLD_PORT" "$PUBLIC_PORT"; do
 		case "$port" in
-		"$PB_PORT") name=pocketbase ;;
+		"$PB_PORT") name="c11n admin (raw PocketBase)" ;;
 		"$DEMO_PORT") name="demo upstream (vite fixture)" ;;
 		"$GO_PORT") name="demo upstream (go fixture)" ;;
 		"$REALWORLD_PORT") name="realworld upstream (realworld fixture)" ;;
-		*) name=caddy ;;
+		*) name="c11n public proxy" ;;
 		esac
 		if port_in_use "$port"; then
 			log "error: port $port ($name) is already in use by another process"
@@ -192,7 +192,7 @@ preflight_ports() {
 	done
 	if [ -n "$busy" ]; then
 		log "refusing to start: those ports belong to a process that is not this stack"
-		log "  inspect the owner with: ss -ltnp | grep -E ':($PB_PORT|$DEMO_PORT|$GO_PORT|$REALWORLD_PORT|$CADDY_PORT)\\b'"
+		log "  inspect the owner with: ss -ltnp | grep -E ':($PB_PORT|$DEMO_PORT|$GO_PORT|$REALWORLD_PORT|$PUBLIC_PORT)\\b'"
 		log "  or stop a previous stack with: scripts/stack.sh down"
 		exit 1
 	fi
@@ -625,7 +625,7 @@ start_realworld_upstream() {
 }
 
 cmd_up() {
-	local svc pid pw pb caddy running
+	local svc pid pw c11n running
 	running="$(running_services | tr '\n' ' ')"
 	if [ -n "${running// /}" ]; then
 		die "stack already running (${running% }); run 'scripts/stack.sh down' first"
@@ -673,12 +673,11 @@ cmd_up() {
 	C11N_UP_OK=0
 	trap up_cleanup EXIT
 
-	pb="$(pocketbase_bin)"
-	caddy="$(caddy_bin)"
+	c11n="$(c11n_bin)"
 
 	# Fresh state for the services, but keep pb_data across runs so the demo
 	# keeps its comments unless the caller removes the directory.
-	mkdir -p "$STATE_DIR/pb_data" "$STATE_DIR/caddy/data" "$STATE_DIR/caddy/config"
+	mkdir -p "$STATE_DIR/pb_data"
 	rm -rf "$STATE_DIR/pb_migrations" "$STATE_DIR/pb_hooks"
 	cp -a "$REPO_ROOT/deploy/pocketbase/pb_migrations" "$STATE_DIR/pb_migrations"
 	cp -a "$REPO_ROOT/deploy/pocketbase/pb_hooks" "$STATE_DIR/pb_hooks"
@@ -689,7 +688,7 @@ cmd_up() {
 
 	# Phase 3 identity (ADR 0006). `pb_hooks/bootstrap.pb.js` creates the first
 	# owner when the users collection has none, and prints a single-use invite
-	# link. The link lands in $STATE_DIR/pocketbase.log, which is where
+	# link. The link lands in $STATE_DIR/c11n.log, which is where
 	# e2e/fixtures.ts (bootstrapInviteLink) reads it from — proving an operator
 	# can find it the same way. Both values can be overridden from the caller's
 	# environment; they are exported here so the hook, which runs inside BOTH
@@ -701,20 +700,20 @@ cmd_up() {
 	# DEFAULT and only an explicit http:// public URL turns it off. The stack is
 	# plain http, so leaving this unset would mint Secure cookies that WebKit
 	# silently refuses, and every WebKit sign-in would fail.
-	export C11N_PUBLIC_URL="${C11N_PUBLIC_URL-http://127.0.0.1:$CADDY_PORT}"
+	export C11N_PUBLIC_URL="${C11N_PUBLIC_URL-http://127.0.0.1:$PUBLIC_PORT}"
 
 	# Bootstrap before serve: the CLI applies migrations and writes the
 	# superuser while it holds the database exclusively. Doing it against a
 	# running serve hits the same SQLite file from a second process.
-	log "pocketbase: upserting superuser $ADMIN_EMAIL"
-	if ! "$pb" superuser upsert "$ADMIN_EMAIL" "$pw" \
+	log "c11n: upserting superuser $ADMIN_EMAIL"
+	if ! "$c11n" superuser upsert "$ADMIN_EMAIL" "$pw" \
 		--dir "$STATE_DIR/pb_data" \
 		--migrationsDir "$STATE_DIR/pb_migrations" \
 		--hooksDir "$STATE_DIR/pb_hooks" \
-		>>"$(log_file pocketbase)" 2>&1; then
-		log "---- $(log_file pocketbase) (tail) ----"
-		tail -n 40 "$(log_file pocketbase)" >&2 || true
-		die "pocketbase superuser upsert failed"
+		>>"$(log_file c11n)" 2>&1; then
+		log "---- $(log_file c11n) (tail) ----"
+		tail -n 40 "$(log_file c11n)" >&2 || true
+		die "c11n superuser upsert failed"
 	fi
 
 	# umask 077 in a subshell: the file is never briefly world-readable, which
@@ -722,16 +721,28 @@ cmd_up() {
 	(
 		umask 077
 		printf '{"email":"%s","password":"%s","pbUrl":"http://127.0.0.1:%s","baseUrl":"http://127.0.0.1:%s"}\n' \
-			"$ADMIN_EMAIL" "$pw" "$PB_PORT" "$CADDY_PORT" >"$STATE_DIR/creds.json"
+			"$ADMIN_EMAIL" "$pw" "$PB_PORT" "$PUBLIC_PORT" >"$STATE_DIR/creds.json"
 	)
 	chmod 600 "$STATE_DIR/creds.json"
 
-	start_service pocketbase "$pb" serve \
-		--http "127.0.0.1:$PB_PORT" \
+	# One process, two listeners: --http is the public proxy (the old Caddy
+	# :18080 role) and C11N_ADMIN_ADDR is the raw PocketBase mux (the old stock
+	# :18090 role). The upstream may start after this: serve only validates it,
+	# and the proxy connects per request.
+	export C11N_ADMIN_ADDR="127.0.0.1:$PB_PORT"
+	export C11N_UPSTREAM="$UPSTREAM_URL"
+	# Always "verify": the upstream is plain http (see the guard in up), and an
+	# empty value would make the binary read it as set.
+	export C11N_UPSTREAM_TLS="verify"
+	export C11N_OVERLAY_DIR="$REPO_ROOT/packages/overlay/dist"
+	export C11N_SIGNIN_DIR="$REPO_ROOT/packages/signin"
+
+	start_service c11n "$c11n" serve \
+		--http "127.0.0.1:$PUBLIC_PORT" \
 		--dir "$STATE_DIR/pb_data" \
 		--migrationsDir "$STATE_DIR/pb_migrations" \
 		--hooksDir "$STATE_DIR/pb_hooks"
-	wait_for pocketbase "http://127.0.0.1:$PB_PORT/api/health"
+	wait_for c11n "http://127.0.0.1:$PB_PORT/api/health"
 
 	if [ "$FIXTURE" = go ]; then
 		start_service demo "$GO_BIN" \
@@ -747,28 +758,13 @@ cmd_up() {
 	fi
 	wait_for demo "$UPSTREAM_URL/"
 
-	(
-		export C11N_LISTEN=":$CADDY_PORT"
-		export C11N_PB_ADDR="127.0.0.1:$PB_PORT"
-		export C11N_OVERLAY_DIR="$REPO_ROOT/packages/overlay/dist"
-		export C11N_SIGNIN_DIR="$REPO_ROOT/packages/signin"
-		export C11N_UPSTREAM="$UPSTREAM_URL"
-		# Always "verify": the upstream is plain http (see the guard in up), and
-		# an empty value would make Caddy read it as set.
-		export C11N_UPSTREAM_TLS="verify"
-		export XDG_DATA_HOME="$STATE_DIR/caddy/data"
-		export XDG_CONFIG_HOME="$STATE_DIR/caddy/config"
-		start_service caddy "$caddy" run \
-			--config "$REPO_ROOT/deploy/Caddyfile" \
-			--adapter caddyfile
-	)
 	# The sign-in page, not /__c11n/pb/api/health: everything but
 	# /__c11n/auth/* is behind the session gate (3.8), so a health check there
 	# would (correctly) answer 401 and this would never come up.
-	wait_for caddy "http://127.0.0.1:$CADDY_PORT/__c11n/auth/"
+	wait_for c11n "http://127.0.0.1:$PUBLIC_PORT/__c11n/auth/"
 
-	log "caddy:      http://127.0.0.1:$CADDY_PORT (overlay + proxied PocketBase)"
-	log "pocketbase: http://127.0.0.1:$PB_PORT (admin: /_/)"
+	log "c11n:       http://127.0.0.1:$PUBLIC_PORT (overlay + proxied PocketBase)"
+	log "c11n admin: http://127.0.0.1:$PB_PORT (raw PocketBase, /_/)"
 	log "upstream:   $UPSTREAM_URL ($FIXTURE fixture)"
 	log "credentials: $STATE_DIR/creds.json (superuser $ADMIN_EMAIL)"
 	if [ "$FIXTURE" = realworld ]; then
@@ -831,7 +827,7 @@ stop_service() {
 
 cmd_down() {
 	local svc
-	for svc in caddy demo pocketbase; do
+	for svc in c11n demo; do
 		stop_service "$svc"
 	done
 	log "stack is down"

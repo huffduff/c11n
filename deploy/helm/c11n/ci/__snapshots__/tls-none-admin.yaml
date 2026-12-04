@@ -3,76 +3,24 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: c11n-pocketbase
+  name: c11n
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: pocketbase
-  annotations:
-    c11n.io/why: >-
-      Only caddy pods (and the ingress controller, when the admin Ingress is
-      enabled) may reach PocketBase on 8090. PocketBase has no business being
-      reachable from every pod in the cluster.
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: c11n
-      app.kubernetes.io/instance: c11n
-      app.kubernetes.io/component: pocketbase
-  policyTypes:
-    - Ingress
-  ingress:
-    # (a) the proxy. A bare podSelector means "in THIS namespace", which is
-    # what makes this safe: another release's caddy pods carry a different
-    # app.kubernetes.io/instance and never match.
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: c11n
-              app.kubernetes.io/instance: c11n
-              app.kubernetes.io/component: caddy
-      ports:
-        - protocol: TCP
-          port: 8090
-    # The admin Ingress (an explicit opt-in) publishes the superuser UI: it
-    # comes in through the ingress controller, so the controller's namespace
-    # needs 8090 too. Without adminIngress this rule does not exist, so the
-    # controller cannot reach PocketBase on any port.
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: "kube-system"
-      ports:
-        - protocol: TCP
-          port: 8090
-
----
-# Source: c11n/templates/networkpolicy.yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: c11n-caddy
-  labels:
-    helm.sh/chart: "c11n-0.1.0"
-    app.kubernetes.io/name: c11n
-    app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: caddy
   annotations:
     c11n.io/why: >-
       The review origin answers only the ingress controller (plus any CIDR or
-      pod selector the operator adds). Egress is unrestricted on purpose: the
-      proxy has to reach the reviewed upstream and PocketBase.
+      pod selector the operator adds); the raw PocketBase mux (8090) answers
+      only when the admin Ingress is enabled. Egress is unrestricted on
+      purpose: the binary has to reach the reviewed upstream and S3.
 spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: c11n
       app.kubernetes.io/instance: c11n
-      app.kubernetes.io/component: caddy
   policyTypes:
     - Ingress
   ingress:
@@ -83,26 +31,35 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    # The admin Ingress (an explicit opt-in) publishes the superuser UI: it
+    # comes in through the ingress controller, so the controller's namespace
+    # needs 8090 too. Without adminIngress this rule does not exist, so the
+    # controller cannot reach the admin Service on any port.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "kube-system"
+      ports:
+        - protocol: TCP
+          port: 8090
 
 ---
 # Source: c11n/templates/service.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: c11n-caddy
+  name: c11n
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: caddy
 spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/component: caddy
   ports:
     - name: http
       port: 8080
@@ -114,29 +71,27 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: c11n-pocketbase
+  name: c11n-admin
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: pocketbase
   annotations:
     c11n.io/internal: >-
-      Cluster-internal. Caddy reaches it as c11n-pocketbase:8090 and the
-      optional admin Ingress points at it; the NetworkPolicy is what limits who
-      may dial it.
+      Cluster-internal. The raw PocketBase mux (admin UI, superuser API); the
+      NetworkPolicy is what keeps it off the review host. Reach it with
+      "kubectl port-forward svc/c11n-admin 8090:8090".
 spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/component: pocketbase
   ports:
-    - name: pb
+    - name: admin
       port: 8090
-      targetPort: pb
+      targetPort: admin
       protocol: TCP
 
 ---
@@ -144,197 +99,53 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: c11n-pocketbase-headless
+  name: c11n-headless
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: pocketbase
 spec:
   # Governs the StatefulSet: pod 0 gets <pod>.<service>.<ns>.svc. No traffic
   # goes through it (a headless Service resolves to pod IPs and nothing else),
-  # which is why caddy addresses the ClusterIP Service above instead.
+  # which is why the admin Service above exists for the admin Ingress.
   type: ClusterIP
   clusterIP: None
   selector:
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/component: pocketbase
   ports:
-    - name: pb
+    - name: admin
       port: 8090
-      targetPort: pb
+      targetPort: admin
       protocol: TCP
 
 ---
-# Source: c11n/templates/caddy-deployment.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: c11n-caddy
-  labels:
-    helm.sh/chart: "c11n-0.1.0"
-    app.kubernetes.io/name: c11n
-    app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: caddy
-spec:
-  # caddy.replicas, default 1. Anything above 1 is safe (the pods share nothing)
-  # and is how a review site survives a node drain without an ingress 503.
-  replicas: 1
-  # RollingUpdate with maxUnavailable 0: a new pod must be Ready before the old
-  # one goes. maxSurge 1 keeps the rollout inside one extra pod, so a
-  # single-replica site still rolls (readiness only needs the ungated sign-in
-  # page, not PocketBase).
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: c11n
-      app.kubernetes.io/instance: c11n
-      app.kubernetes.io/component: caddy
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: c11n
-        app.kubernetes.io/instance: c11n
-        app.kubernetes.io/component: caddy
-      annotations:
-        checksum/config: 2ef1837abaf92af07a5a324880dbbbeff7519a990609868472b7ad6e84573abc
-    spec:
-      # Nothing in this pod talks to the Kubernetes API, so it has no token to
-      # misuse if a container is compromised.
-      automountServiceAccountToken: false
-      # Same pod security as before the split. No fsGroup: the pod's volumes are
-      # emptyDirs the kubelet already creates writable for the running uid, and
-      # there is no data volume here to group-own (pocketbase sets fsGroup).
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: caddy
-          image: "ghcr.io/huffduff/c11n-caddy:0.1.0"
-          imagePullPolicy: IfNotPresent
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-          # The entrypoint is named, not inherited. Kubernetes replaces the
-          # image CMD with `args`, so the binary has to be a `command`: args
-          # alone would make the kubelet exec `run`. Absolute path on purpose;
-          # nothing here depends on the image's PATH or WORKDIR.
-          command:
-            - /usr/bin/caddy
-          args:
-            - run
-            - --config
-            - /etc/caddy/Caddyfile
-            - --adapter
-            - caddyfile
-          ports:
-            - name: http
-              containerPort: 8080
-              protocol: TCP
-          env:
-            # A Service hop now, not loopback: PocketBase is its own workload.
-            # <fullname>-pocketbase resolves in this namespace and is the only
-            # source the pocketbase NetworkPolicy lets 8090 through for.
-            - name: C11N_PB_ADDR
-              value: "c11n-pocketbase:8090"
-            - name: C11N_UPSTREAM
-              value: "http://demo:15174"
-            - name: C11N_UPSTREAM_TLS
-              value: "verify"
-            # C11N_LISTEN, C11N_OVERLAY_DIR and C11N_SIGNIN_DIR are baked into
-            # the image (:8080, /srv/overlay, /srv/signin) because the Caddyfile
-            # and the assets ship together.
-          # /__c11n/auth/ is the one route with no session gate in front of it
-          # (it is the static sign-in page), so it answers even while PocketBase
-          # is down - which is what stops this Deployment's rollout from
-          # deadlocking on its own gate. /__c11n/overlay.js returns 401 without
-          # a session, so it cannot be a probe.
-          readinessProbe:
-            httpGet:
-              path: /__c11n/auth/
-              port: http
-            initialDelaySeconds: 2
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
-          livenessProbe:
-            httpGet:
-              path: /__c11n/auth/
-              port: http
-            initialDelaySeconds: 10
-            periodSeconds: 20
-            timeoutSeconds: 5
-            failureThreshold: 3
-          resources:
-            limits:
-              memory: 128Mi
-            requests:
-              cpu: 10m
-              memory: 32Mi
-          volumeMounts:
-            # readOnlyRootFilesystem: Caddy still writes its autosave config
-            # and any on-disk state under XDG_CONFIG_HOME/XDG_DATA_HOME
-            # (/config, /data - set in the image), plus temp files in /tmp.
-            - name: caddy-config
-              mountPath: /config
-            - name: caddy-data
-              mountPath: /data
-            - name: tmp
-              mountPath: /tmp
-      # No pb-data volume and no PVC here: the reviewed site's database belongs
-      # to the pocketbase StatefulSet's volumeClaimTemplate. check-chart asserts
-      # that this Deployment never mounts it.
-      volumes:
-        - name: caddy-config
-          emptyDir: {}
-        - name: caddy-data
-          emptyDir: {}
-        - name: tmp
-          emptyDir: {}
-
----
-# Source: c11n/templates/pocketbase-statefulset.yaml
+# Source: c11n/templates/statefulset.yaml
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: c11n-pocketbase
+  name: c11n
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: pocketbase
 spec:
-  # HARDCODED, NOT A VALUE - do not expose this as one. PocketBase is SQLite:
-  # a single writer. Two pods on one volume corrupt it; two pods on two volumes
-  # are two different review sites. One reviewed site = one release = one
-  # pocketbase pod (ADR 0005). check-chart asserts that no values file can move
-  # this off 1.
+  # HARDCODED, NOT A VALUE - do not expose this as one. SQLite has a single
+  # writer: two pods on one volume corrupt it; two pods on two volumes are two
+  # different review sites. One reviewed site = one release = one pod (ADR
+  # 0005). check-chart asserts that no values file can move this off 1.
   replicas: 1
   # OrderedReady is the StatefulSet default and is spelled out because it is
-  # load-bearing: pod 0 is created, becomes Ready, and only then would pod 1 be
-  # (there is never a pod 1 - see replicas above).
+  # load-bearing: pod 0 is created and must become Ready before any other
+  # would be (there is never another - see replicas above).
   podManagementPolicy: OrderedReady
   # The headless Service that gives the pod its stable DNS name
-  # (<pod>.<service>.<ns>.svc). PocketBase does not need it to serve, but a
-  # StatefulSet requires a governing Service and caddy's Service is not it.
-  serviceName: c11n-pocketbase-headless
+  # (<pod>.<service>.<ns>.svc).
+  serviceName: c11n-headless
   # Retain / Retain: scaling this (which would be a mistake) and deleting the
   # StatefulSet (which `helm uninstall` does) both leave pb_data's claim and
   # volume behind. Deleting the data is then one explicit `kubectl delete pvc`,
@@ -346,21 +157,20 @@ spec:
     matchLabels:
       app.kubernetes.io/name: c11n
       app.kubernetes.io/instance: c11n
-      app.kubernetes.io/component: pocketbase
   template:
     metadata:
       labels:
         app.kubernetes.io/name: c11n
         app.kubernetes.io/instance: c11n
-        app.kubernetes.io/component: pocketbase
       annotations:
-        checksum/config: 9485d2c8dee6983e42b8b59fd94c2146dfe691ef7fd34080ef3100c00242aebd
+        checksum/config: f226e0caefb5bc8b1ca97820f45045e00ecddd4cf553d6bcc24755c2264c8f9e
     spec:
-      # Nothing in this pod talks to the Kubernetes API.
+      # Nothing in this pod talks to the Kubernetes API, so it has no token to
+      # misuse if the container is compromised.
       automountServiceAccountToken: false
-      # Both images run as 65532 (see their Dockerfiles). Numeric ids because
-      # runAsNonRoot cannot verify a named user; fsGroup makes the volume
-      # writable for pocketbase without a chown.
+      # The image runs as 65532 (see deploy/c11n/Dockerfile); the ids are
+      # numeric because runAsNonRoot cannot verify a named user. fsGroup makes
+      # the PVC writable without a chown.
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -370,8 +180,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: pocketbase
-          image: "ghcr.io/huffduff/c11n-pocketbase:0.1.0"
+        - name: c11n
+          image: "ghcr.io/huffduff/c11n:1.0.0"
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -382,27 +192,43 @@ spec:
           # Explicit command AND args, never args alone: Kubernetes REPLACES
           # the image CMD with `args`, so args without a command leave the
           # kubelet exec'ing the first arg ("exec: \"serve\": executable file
-          # not found in $PATH", found on k3s). The absolute path also makes the
-          # pod independent of the image's ENTRYPOINT, PATH and WORKDIR, and the
-          # dirs are spelled out so a base image whose CMD drifts cannot move
-          # where the data lives.
+          # not found in $PATH", found on k3s before). The absolute path also
+          # makes the pod independent of the image's ENTRYPOINT, PATH and
+          # WORKDIR, and the dirs are spelled out so a drifting image CMD
+          # cannot move where the data lives.
           command:
-            - /pb/pocketbase
+            - /usr/local/bin/c11n
           args:
             - serve
-            - --http=0.0.0.0:8090
+            - --http=0.0.0.0:8080
             - --dir=/pb/pb_data
-            - --migrationsDir=/pb/pb_migrations
             - --hooksDir=/pb/pb_hooks
+            - --migrationsDir=/pb/pb_migrations
           ports:
-            - name: pb
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
               containerPort: 8090
               protocol: TCP
           env:
+            # ---- the proxy ----
+            - name: C11N_UPSTREAM
+              value: "http://demo:15174"
+            - name: C11N_UPSTREAM_TLS
+              value: "verify"
+            # The raw PocketBase listener. MUST differ from --http (8080): the
+            # binary fails start-up otherwise. 0.0.0.0 so the admin Service can
+            # reach it; the NetworkPolicy is what keeps it off the review host.
+            - name: C11N_ADMIN_ADDR
+              value: "0.0.0.0:8090"
+            # C11N_OVERLAY_DIR and C11N_SIGNIN_DIR are baked into the image
+            # (/srv/overlay, /srv/signin) because the assets ship with it.
             # ---- identity (ADR 0006) ----
             - name: C11N_OWNER_EMAIL
               value: "owner@c11n.test"
-            # Invite links are absolute: this is the origin they point at.
+            # Invite links are absolute: this is the origin they point at, and
+            # the session cookie's Secure flag follows its scheme.
             - name: C11N_PUBLIC_URL
               value: "http://c11n.closedcloud.test"
             - name: C11N_SESSION_TTL_DAYS
@@ -423,38 +249,56 @@ spec:
             # Wired now so turning on mail later is a values change.
             - name: TZ
               value: UTC
-          # /api/health answers as soon as the HTTP server is up. On a FRESH
-          # database the pending migrations run at boot first, so the startup
-          # probe is generous: it is the migration window, not a hang.
+          # Two probes, both gate-free, and they deliberately test DIFFERENT
+          # things:
           #
-          # These probes ARE the owner bootstrap: the first request creates the
-          # owner and prints its link (NOTES.txt, runbook section 2). Caddy's
-          # forward_auth also issues requests, so a restart with a probe that
-          # never fired still bootstraps on the first page view.
+          #   readiness /__c11n/auth/ on 8080 - the static sign-in page, the one
+          #     public route with no session gate in front of it. It answers as
+          #     soon as the public listener is bound, even while migrations run
+          #     or the database is briefly unavailable, so the ingress keeps
+          #     serving a real page instead of a 503 during a restart. Readiness
+          #     must NOT require PocketBase: that would make a rolling restart a
+          #     user-visible outage of a page that needs no database.
+          #
+          #   liveness /api/health on 8090 - the raw PocketBase mux, i.e. the
+          #     half that owns SQLite. A process whose database layer is wedged
+          #     cannot recover by itself, so that is exactly what should restart
+          #     it. `/api/health` is PocketBase's own health endpoint and is not
+          #     reachable through the public listener, so it cannot be confused
+          #     with a review-host route.
+          #
+          # The startupProbe gates the liveness probe while the first boot
+          # applies migrations (generous: this is the migration window, not a
+          # hang). Its first request is also what creates the first owner and
+          # prints the one-time link (NOTES.txt, runbook section 2).
           startupProbe:
             httpGet:
               path: /api/health
-              port: pb
+              port: admin
             periodSeconds: 2
             timeoutSeconds: 2
             failureThreshold: 60
           readinessProbe:
             httpGet:
-              path: /api/health
-              port: pb
-            periodSeconds: 10
-            timeoutSeconds: 3
+              path: /__c11n/auth/
+              port: http
+            # Short period on purpose: with one pod, the only availability gap
+            # of an upgrade is the time from "new pod serving" to "Ready", so a
+            # 10 s probe period would add up to ten seconds of 503s to every
+            # roll. The probe is a static-file GET.
+            periodSeconds: 3
+            timeoutSeconds: 2
             failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /api/health
-              port: pb
+              port: admin
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3
           resources:
             limits:
-              memory: 256Mi
+              memory: 320Mi
             requests:
               cpu: 50m
               memory: 96Mi
@@ -469,21 +313,20 @@ spec:
         - name: tmp
           emptyDir: {}
   # The reviewed site's data. Named (not generated) so the claim is
-  # pb-data-<sts>-0, i.e. c11n-pocketbase-0 -> c11n-pb-data-c11n-pocketbase-0
-  # for a release called c11n. Size and class come from persistence.*, and a
-  # change to SIZE only affects a newly created claim (Kubernetes has no
-  # shrink and StatefulSets do not re-render existing claims): to grow it, edit
-  # the PVC or delete and re-create it from a backup. docs/runbook.md section 5.
+  # pb-data-<sts>-0, i.e. pb-data-c11n-0 for a release called c11n. Size and
+  # class come from persistence.*, and a change to SIZE only affects a newly
+  # created claim (Kubernetes has no shrink and StatefulSets do not re-render
+  # existing claims): to grow it, edit the PVC or delete and re-create it from a
+  # backup. docs/runbook.md section 5.
   volumeClaimTemplates:
     - metadata:
         name: pb-data
         labels:
-          helm.sh/chart: "c11n-0.1.0"
+          helm.sh/chart: "c11n-1.0.0"
           app.kubernetes.io/name: c11n
           app.kubernetes.io/instance: c11n
-          app.kubernetes.io/version: "0.1.0"
+          app.kubernetes.io/version: "1.0.0"
           app.kubernetes.io/managed-by: Helm
-          app.kubernetes.io/component: pocketbase
       spec:
         accessModes:
           - ReadWriteOnce
@@ -498,10 +341,10 @@ kind: Ingress
 metadata:
   name: c11n-admin
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     c11n.io/warning: "PocketBase SUPERUSER UI - not the review host. See the chart's adminIngress values."
@@ -515,9 +358,9 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: c11n-pocketbase
+                name: c11n-admin
                 port:
-                  name: pb
+                  name: admin
 
 ---
 # Source: c11n/templates/ingress.yaml
@@ -526,10 +369,10 @@ kind: Ingress
 metadata:
   name: c11n
   labels:
-    helm.sh/chart: "c11n-0.1.0"
+    helm.sh/chart: "c11n-1.0.0"
     app.kubernetes.io/name: c11n
     app.kubernetes.io/instance: c11n
-    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/version: "1.0.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   ingressClassName: "traefik"
@@ -537,13 +380,14 @@ spec:
     - host: "c11n.closedcloud.test"
       http:
         paths:
-          # Everything goes to caddy. It gates, injects the overlay, proxies
-          # the reviewed upstream, and answers the PocketBase admin path with
-          # 404 - there is no host-level split between admin and review.
+          # Everything goes to the public listener (8080). It gates, injects the
+          # overlay, proxies the reviewed upstream, and answers the PocketBase
+          # admin path with 404 - there is no host-level split between admin and
+          # review.
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: c11n-caddy
+                name: c11n
                 port:
                   name: http

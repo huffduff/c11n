@@ -1,6 +1,6 @@
 # Build the demo upstream for the closedcloud cluster.
 #
-# Same pattern as the caddy image: the context is the REPO ROOT, because the
+# Same pattern as the c11n image: the context is the REPO ROOT, because the
 # SPA is an npm workspace package and the server is the Go module next to it.
 #
 #   closedcloud build . -f examples/demo-go-server/Dockerfile -t c11n-demo:v1

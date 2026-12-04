@@ -88,7 +88,7 @@ export default async function globalSetup(): Promise<void> {
   } catch (err) {
     throw new Error(
       `scripts/stack.sh up failed — the e2e suite cannot run. ` +
-        `Check that CADDY_BIN/POCKETBASE_BIN are set and packages/overlay/dist/overlay.js is built. ` +
+        `Check that scripts/fetch-tools.sh built .tools/c11n (or C11N_BIN is set) and packages/overlay/dist/overlay.js is built. ` +
         `Cause: ${(err as Error).message}`,
     )
   }

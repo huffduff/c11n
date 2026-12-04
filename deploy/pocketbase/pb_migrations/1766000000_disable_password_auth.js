@@ -17,7 +17,7 @@
 // The `password` field stays in the schema: PocketBase requires it for auth
 // records, and the superuser collection itself still uses password auth
 // (that is the break-glass admin path, reached with port-forward, not exposed
-// on the review host — /__c11n/pb/_/ answers 404 through Caddy).
+// on the review host — /__c11n/pb/_/ answers 404 through the proxy).
 migrate((app) => {
   const users = app.findCollectionByNameOrId("users");
   users.passwordAuth.enabled = false;

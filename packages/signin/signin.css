@@ -1,7 +1,7 @@
 /*
  * c11n sign-in page (task 3.7). Plain CSS, no build step and no third-party
  * assets: the page has to render on a review host that may be unreachable
- * from anywhere else, and it is served by the same Caddy that gates the site.
+ * from anywhere else, and it is served by the same binary that gates the site.
  *
  * The palette matches the overlay (styles.css): #1a1a2e surface, #4f6df5
  * accent, system font stack, so a reviewer does not step into a different

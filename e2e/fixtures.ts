@@ -103,7 +103,7 @@ const stateDir = process.env.C11N_STACK_DIR ?? path.join(repoRoot, '.stack')
  *
  * There is no local stack, so everything that reads a local log or wipes
  * local state is skipped: the fixtures throw, and the specs that depend on
- * the bootstrap log or a native Caddy binary skip themselves.
+ * the bootstrap log or a native c11n binary skip themselves.
  */
 export const EXTERNAL = process.env.C11N_E2E_EXTERNAL === '1'
 
@@ -118,11 +118,11 @@ function needEnv(name: string): string {
 }
 
 /** Raw text of a stack service log (`.stack/<name>.log`), '' when missing. */
-export function stackLog(name: 'pocketbase' | 'caddy' | 'demo'): string {
+export function stackLog(name: 'c11n' | 'demo'): string {
   if (EXTERNAL) {
     throw new Error(
       `stackLog(${name}) is local-stack only. In external mode read the pod log: ` +
-        `kubectl logs statefulset/c11n-pocketbase -c pocketbase`,
+        `kubectl logs statefulset/c11n -c c11n`,
     )
   }
   try {
@@ -182,13 +182,13 @@ export function bootstrapInviteLink(): BootstrapInvite {
   if (EXTERNAL) {
     throw new Error(
       'the bootstrap link lives in the cluster log, not here: ' +
-        "kubectl logs statefulset/c11n-pocketbase -c pocketbase | grep 'c11n bootstrap' (docs/runbook.md)",
+        "kubectl logs statefulset/c11n -c c11n | grep 'c11n bootstrap' (docs/runbook.md)",
     )
   }
-  const match = stackLog('pocketbase').match(
+  const match = stackLog('c11n').match(
     /c11n bootstrap: owner invite for (\S+) \(single use, expires in (\d+)h\): (\S+)/,
   )
-  if (!match) throw new Error('no bootstrap invite line in .stack/pocketbase.log')
+  if (!match) throw new Error('no bootstrap invite line in .stack/c11n.log')
   const [, email, ttlHours, link] = match
   // Links carry the token in the FRAGMENT (ADR 0006, revised): '#t=<token>'.
   const token = link.includes('#t=') ? link.split('#t=')[1] : (new URL(link).searchParams.get('t') ?? '')
@@ -682,8 +682,8 @@ export function parseSetCookie(header: string): ParsedCookie {
 
 /**
  * The PocketBase auth token inside a `c11n_session` cookie. Specs pass it as
- * `Authorization`, which is exactly what Caddy's `header_up Authorization
- * {http.request.cookie.c11n_session}` will do for /__c11n/pb/* (task 3.8).
+ * `Authorization`, which is exactly what the proxy does for /__c11n/pb/*
+ * (the c11n gate reads the first c11n_session cookie; task 3.8).
  */
 export function sessionToken(setCookie: string): string {
   const cookie = parseSetCookie(setCookie)

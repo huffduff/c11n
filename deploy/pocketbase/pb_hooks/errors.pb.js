@@ -1,7 +1,7 @@
 // pb_hooks/errors.pb.js — Phase 6.8: the overlay error beacon.
 //
 // POST /api/c11n/errors (the overlay calls it through the proxy at
-// /__c11n/pb/api/c11n/errors, so Caddy has already turned the httpOnly
+// /__c11n/pb/api/c11n/errors, so the proxy has already turned the httpOnly
 // session cookie into Authorization).
 //
 // Why a route and not the collection's createRule:

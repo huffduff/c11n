@@ -14,7 +14,7 @@
 //
 // It is a FLOOR, not a complete blocklist. PocketBase's `field+` modifier on
 // text/json fields passes `:isset` checks, and PocketBase silently ignores the
-// modifier (verified against 0.39.11: 200, no write), so a body can carry
+// modifier (verified against 0.40.6: 200, no write), so a body can carry
 // `author+`/`project+`/`seq+` past these clauses. That is tolerable only
 // because the hook compares against the stored row and rejects a real change;
 // the modifier is ignored, so there is nothing to reject. Treat the hook as

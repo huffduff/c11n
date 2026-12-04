@@ -2,7 +2,8 @@ import { defineConfig, devices } from '@playwright/test'
 import { fixtureName } from './fixtures'
 
 /**
- * Full-stack e2e: real PocketBase, the demo app and Caddy, all started from
+ * Full-stack e2e: real PocketBase inside c11n, the demo app and the c11n
+ * proxy, all started from
  * `scripts/stack.sh` (native binaries, no Docker).
  *
  * Three topologies, one suite. C11N_FIXTURE selects the upstream the proxy sits

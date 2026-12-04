@@ -46,7 +46,7 @@
 import { beaconPageKey } from './url'
 import { OVERLAY_VERSION } from './version'
 
-/** The bundle Caddy serves and injects (deploy/Caddyfile). Compared as a URL
+/** The bundle the proxy serves and injects. Compared as a URL
  *  PATHNAME, exactly: query and fragment never matter, and a path that merely
  *  contains or mentions the bundle path does not match. */
 const OVERLAY_PATH = '/__c11n/overlay.js'

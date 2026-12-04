@@ -1,34 +1,36 @@
 # Running the Playwright suite against a real deployment
 
-Phase 5 task 5.5. The suite normally starts its own native stack
-(`scripts/stack.sh`) and talks to `127.0.0.1:18080`. **External mode** points it
-at an existing deployment instead — in practice the closedcloud test cluster
-after `scripts/cluster/install-closedcloud.sh` — with no stack started, torn
-down or wiped.
+The suite normally starts its own native stack (`scripts/stack.sh`) and talks
+to `127.0.0.1:18080`. **External mode** points it at an existing deployment
+instead — in practice the closedcloud test cluster after
+`scripts/cluster/install-closedcloud.sh` — with no stack started, torn down or
+wiped.
 
 ```
 C11N_E2E_EXTERNAL=1 \
 C11N_E2E_ALLOW_DESTRUCTIVE=1 \
-C11N_E2E_BASE_URL=http://127.0.0.1:18080 \
-C11N_E2E_PB_URL=http://127.0.0.1:18090 \
+C11N_E2E_BASE_URL=http://127.0.0.1:28080 \
+C11N_E2E_PB_URL=http://127.0.0.1:28090 \
 C11N_E2E_SU_EMAIL=e2e-su@c11n.test \
 C11N_E2E_SU_PASSWORD=<a-long-e2e-password> \
 C11N_FIXTURE=go \
-npx -w e2e playwright test
+npx -w e2e playwright test --project=go --project=go-scrollbars
 ```
 
 `C11N_E2E_ALLOW_DESTRUCTIVE=1` is required: the suite deletes every comment and
 reply (`resetData`) and creates users in whatever it points at, so external mode
 will not start without it. In addition it refuses to start unless **both**
 `C11N_E2E_BASE_URL` and `C11N_E2E_PB_URL` are loopback (`127.0.0.1`,
-`localhost`, `::1` — the port-forward above) or end in `.closedcloud.test`. For
+`localhost`, `::1` — the port-forwards below) or end in `.closedcloud.test`. For
 a test cluster behind any other name, add
 `C11N_E2E_I_KNOW_THIS_IS_NOT_PRODUCTION=1`; a real client's review site is never
 a target.
 
 `C11N_FIXTURE=go` is not strictly required (external mode defaults to `go`), but
 saying it out loud documents the assumption: the install deploys the Go demo
-server, so the `go` topology specs apply.
+server, so the `go` topology specs apply. The `-webkit` projects need WebKit's
+system libraries; this host does not have them (no sudo), so run the chromium
+projects here and leave WebKit to CI.
 
 ## 1. Prerequisites
 
@@ -38,9 +40,9 @@ server, so the `go` topology specs apply.
   E2E_PORT_FORWARD=1 scripts/cluster/install-closedcloud.sh
   ```
 
-  That mode sets `publicUrl=http://127.0.0.1:18080`, and the session cookie's
-  `Secure` flag follows it (so: not Secure, which WebKit requires over plain
-  http). The origin is the part that is easy to get wrong:
+  That mode sets `publicUrl=http://127.0.0.1:28080`, and the session cookie's
+  `Secure` flag follows it (so: not Secure). The origin is the part that is easy
+  to get wrong:
 
   - The claim's CSRF check compares the browser's `Origin` to the release's
     `publicUrl` (`C11N_PUBLIC_URL`). Installed for the Traefik hostname, every
@@ -49,10 +51,8 @@ server, so the `go` topology specs apply.
   - `identity.spec.ts` asserts the cookie's `Secure` flag against the scheme of
     the base URL it runs against, so a mismatched `publicUrl` fails that too.
 
-  If you already installed the normal way, re-run with `E2E_PORT_FORWARD=1`
-  (the pocketbase pod restarts, because `C11N_PUBLIC_URL` is read at boot).
 - `kubectl` reaches the cluster (`KUBECONFIG` set) and the release is `c11n` in
-  namespace `default` (override below if not).
+  namespace `c11n` (override below if not).
 
 ## 2. A superuser for the fixtures
 
@@ -61,14 +61,14 @@ closed and password auth is off for `users`, so the fixtures need the one
 account that can do both. It has nothing to do with the owner's account.
 
 ```
-kubectl exec statefulset/c11n-pocketbase -c pocketbase -- \
-  /pb/pocketbase superuser upsert e2e-su@c11n.test 'a-long-e2e-password' --dir=/pb/pb_data
+kubectl exec statefulset/c11n -c c11n -- \
+  /usr/local/bin/c11n superuser upsert e2e-su@c11n.test 'a-long-e2e-password' --dir=/pb/pb_data
 ```
 
-`--dir` is required because the container's default data dir is set by the CMD's
-flag, not by the executable. Re-run the command to rotate the password; it
-upserts. `-c pocketbase` is needed on a resource reference; the pod is
-`c11n-pocketbase-0` if you prefer `kubectl exec c11n-pocketbase-0 -- …`.
+`--dir` is required because the container's default data dir comes from the
+CMD's flag, not from the executable. Re-run the command to rotate the password;
+it upserts. `-c c11n` is needed on a resource reference; the pod is `c11n-0` if
+you prefer `kubectl exec c11n-0 -- …`.
 
 ## 3. Reach the two origins
 
@@ -76,38 +76,37 @@ Two different origins are needed, because the fixtures talk to PocketBase
 **directly** for seeding: the superuser API must not go through the proxy under
 test (the proxy overwrites Authorization with the session cookie, by design).
 
-They are two different objects now (a Deployment for the proxy, a Service for the
-database), so it is two commands, in two shells. Use the wrapper, not a bare
-`kubectl port-forward`: a rollout replaces the pod the forward is pinned to and
-the plain command dies with `failed to find sandbox`, failing the run half way
-through. The wrapper restarts it with a 1 s backoff:
+Both are Services of the one release, so it is two commands, in two shells. Use
+the wrapper, not a bare `kubectl port-forward`: a rollout replaces the pod the
+forward is pinned to and the plain command dies with `failed to find sandbox`,
+failing the run half way through. The wrapper restarts it with a 1 s backoff:
 
 ```
-scripts/cluster/port-forward.sh deploy/c11n-caddy 18080:8080
-scripts/cluster/port-forward.sh svc/c11n-pocketbase 18090:8090
+scripts/cluster/port-forward.sh svc/c11n 28080:8080
+scripts/cluster/port-forward.sh svc/c11n-admin 28090:8090
 ```
 
-`NAMESPACE=<ns>` overrides the namespace (default `default`, matching the
-install script); `LOG=<file>` sends kubectl's output somewhere (default
-`${TMPDIR:-/tmp}/c11n-port-forward-<port>.log`); extra arguments after the two
-positionals are passed to `kubectl port-forward` (e.g. `--address 0.0.0.0`).
+`28080`/`28090` are the cluster install's defaults and deliberately do not
+collide with the local stack's `18080`/`18090`. `NAMESPACE=<ns>` overrides the
+namespace (default `c11n`); `LOG=<file>` sends kubectl's output somewhere
+(default `${TMPDIR:-/tmp}/c11n-port-forward-<port>.log`); extra arguments after
+the two positionals are passed to `kubectl port-forward` (e.g.
+`--address 0.0.0.0`).
 
-- `18080` → Caddy: the review origin, the same port the local stack uses, so
-  `C11N_E2E_BASE_URL=http://127.0.0.1:18080` and any invite link the install
-  prints work unchanged.
-- `18090` → the pocketbase Service: `C11N_E2E_PB_URL=http://127.0.0.1:18090`.
+- `28080` → the public Service (8080): the review origin.
+- `28090` → the admin Service (8090): the raw PocketBase mux,
+  `C11N_E2E_PB_URL=http://127.0.0.1:28090`.
 
 Keep both running in their own shells; the suite does not manage them.
 
-The chart's NetworkPolicy is on by default. It does not restrict caddy's egress
-or pocketbase's ingress from caddy, but `kubectl port-forward` arrives from the
-kubelet and whether a CNI applies policy to that traffic varies. If one of the
-two hangs, add the node subnet to `networkPolicy.additionalAllowedCidrs`, or
+The chart's NetworkPolicy is on by default. `kubectl port-forward` arrives from
+the kubelet and whether a CNI applies policy to that traffic varies. If one of
+the two hangs, add the node subnet to `networkPolicy.additionalAllowedCidrs`, or
 re-install with `scripts/cluster/install-closedcloud.sh NETWORK_POLICY=0`.
 
 **Ingress, not port-forward:** on k3s/closedcloud Traefik runs with
 `hostNetwork: true`, so it has no pod IP and the chart's `namespaceSelector`
-cannot match it — the caddy policy 502s every request with both pods Ready.
+cannot match it — the policy 502s every request with the pod Ready.
 `install-closedcloud.sh` detects this and admits, per node, the InternalIP plus
 the podCIDR network and `.1` addresses as `/32`s (on flannel the traffic arrives
 from those, not from the InternalIP). If you install by hand, see runbook §9.
@@ -124,9 +123,9 @@ host from the URL — `extraHTTPHeaders` cannot change it. Two workable routes:
    in `e2e/playwright.config.ts`) and use `C11N_E2E_BASE_URL=http://c11n.closedcloud.test:80`.
    This needs `publicUrl=http://c11n.closedcloud.test:80` on the release (the
    install script sets it) so the claim's Origin check matches and the cookie is
-   not Secure, plus a resolver rule per host, including the admin host if you use it.
-   Nothing in this repo implements that today: it is the documented alternative,
-   not the supported path.
+   not Secure, plus a resolver rule per host, including the admin host if you use
+   it. Nothing in this repo implements that today: it is the documented
+   alternative, not the supported path.
 
 ## 4. What skips in external mode, and why
 
@@ -135,19 +134,18 @@ with a reason, and the rest of the file still runs.
 
 | Spec | Skips | Because |
 |---|---|---|
-| `identity.spec` "3.2 bootstrap owner" | whole describe | the one-time link is on the pocketbase pod's stdout; read it with `kubectl logs statefulset/c11n-pocketbase -c pocketbase \| grep 'c11n bootstrap'` |
+| `identity.spec` "3.2 bootstrap owner" | whole describe | the one-time link is on the pod's stdout; read it with `kubectl logs statefulset/c11n -c c11n \| grep 'c11n bootstrap'` |
 | `token-logs.spec` | whole file | reads the local stack log for the bootstrap token |
-| `smoke.spec` "Caddyfile env matrix" | whole describe | needs `CADDY_BIN` (native `caddy validate`); the cluster runs the same file baked into the image |
 | `topology.spec` "gzip-accepting HTML request" | the direct-upstream half | talks to `127.0.0.1:15174`, the local fixture port; the in-cluster upstream has no published port |
 | `phase3-exit.spec` | nothing | it mints a fresh owner link instead of reading the bootstrap log |
 
 `globalSetup` in external mode validates the environment, probes both URLs (the
-sign-in page on the proxy, `/api/health` on PocketBase), and then runs an origin
-preflight: a `POST /__c11n/auth/claim` with a bogus token and `Origin` set to
-`C11N_E2E_BASE_URL` (`e2e/origin-preflight.ts`). A 410 means the origin was
+sign-in page on the proxy, `/api/health` on the admin Service), and then runs an
+origin preflight: a `POST /__c11n/auth/claim` with a bogus token and `Origin` set
+to `C11N_E2E_BASE_URL` (`e2e/origin-preflight.ts`). A 410 means the origin was
 accepted; a 403 `cross-origin claim refused` fails the run immediately with one
-message naming the base URL and `publicUrl`. It is non-destructive: the token
-is not a real invite. So a typo'd URL or a release installed for the wrong
+message naming the base URL and `publicUrl`. It is non-destructive: the token is
+not a real invite. So a typo'd URL or a release installed for the wrong
 `publicUrl` fails in one second, not as forty spec failures.
 `globalTeardown` does nothing.
 
@@ -161,9 +159,12 @@ is not a real invite. So a typo'd URL or a release installed for the wrong
   be loopback or `*.closedcloud.test`, and any other hostname additionally needs
   `C11N_E2E_I_KNOW_THIS_IS_NOT_PRODUCTION=1`. `globalSetup` and `resetData()`
   both refuse, with the reason in the message (`e2e/external-guard.ts`).
-- The overlay is the one baked into the Caddy image. If you changed the overlay
-  locally, rebuild and reinstall — building `packages/overlay/dist` here proves
-  nothing about the running pod.
+- The overlay and the sign-in page are the ones baked into the image. If you
+  changed either locally, rebuild and reinstall — building
+  `packages/overlay/dist` here proves nothing about the running pod.
+- One binary means one pod: an upgrade restarts PocketBase too. The sign-in
+  page stays available (readiness does not depend on the database) but gated
+  routes 401/502 for the few seconds the pod is replaced.
 - Suppose the release was installed for its Traefik hostname (`publicUrl=
   http://c11n.closedcloud.test`) and you port-forward instead. Sign-ins fail
   with 403 `cross-origin claim refused`, and `identity.spec` expects a Secure

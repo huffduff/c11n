@@ -46,26 +46,54 @@ test.describe('6.9 revoke', () => {
     const owner = await createUserWithRole('owner')
     const user = await createUser(undefined, 'Live Revoke Client', 'client')
     await signInAs(page, user.email, 'client')
-    await page.goto(creds.baseUrl + '/')
+
+    // A page identity unique to this test. Other specs seed comments on '/',
+    // so a pin count there measures their leftovers as much as this test's —
+    // which is what made the race below visible only on the slow cluster link.
+    // `normalizePath` keeps `pathname + search`, so a query-only identity is a
+    // different comment path to the overlay while remaining the same document.
+    const path = `/?revoke-live=${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+
+    // Seed one comment BEFORE the load: the test still covers "a page that
+    // already carries pins". The overlay's toolbar paints as soon as `me()`
+    // answers, well before its first comment list resolves (App.vue calls
+    // setPath only after isAuthed flips), so a bare `pins.count()` there is
+    // not a count of the loaded page. Waiting for the seeded pin to paint is
+    // the settled-initial-state signal; on the cluster the count read 0 and
+    // the late list then painted a second pin next to the live one.
+    await seedComment({ author: owner.id, path, selector: '#hero-title', body: 'existing pin' })
+
+    // The realtime subscription is the second half of the load: App.vue calls
+    // startRealtime() right after setPath() without awaiting it, and the SDK
+    // registers the client with a POST /api/realtime only after the project-id
+    // lookup answers. A comment created before that POST's 204 reaches nobody —
+    // PocketBase pushes only to registered clients — so the control below would
+    // be measuring the subscription handshake, not the stream. Arm the waiter
+    // before the navigation so the response cannot be missed.
+    const subscribed = page.waitForResponse(
+      (r) => r.url().includes('/__c11n/pb/api/realtime') && r.request().method() === 'POST',
+      { timeout: 15_000 },
+    )
+
+    await page.goto(creds.baseUrl + path)
     await expect(page.locator('.c11n-toolbar')).toBeVisible()
-    // Earlier specs seed comments on '/', so the page can already carry pins.
-    // Compare against that count rather than assuming an empty page.
     const pins = page.locator('.c11n-pin')
-    const initial = await pins.count()
+    await expect(pins).toHaveCount(1)
+    await subscribed
 
     // Control: realtime works before the revoke — the comment lands as a pin
     // on the open page with no reload, so the "nothing after" assertion below
     // is about the closed stream, not a subscription that never existed.
-    const live = await seedComment({ author: owner.id, selector: '#hero-title', body: 'live pin' })
+    const live = await seedComment({ author: owner.id, path, selector: '#hero-title', body: 'live pin' })
     expect(live.id).toBeTruthy()
-    await expect(pins).toHaveCount(initial + 1)
+    await expect(pins).toHaveCount(2)
 
     const revoked = await revokeAs(request, owner.token, user.id)
     expect(revoked.status, revoked.text).toBe(200)
 
-    await seedComment({ author: owner.id, selector: '#hero-title', body: 'after the revoke' })
+    await seedComment({ author: owner.id, path, selector: '#hero-title', body: 'after the revoke' })
     await page.waitForTimeout(1500)
-    await expect(pins).toHaveCount(initial + 1)
+    await expect(pins).toHaveCount(2)
   })
 
   test('an owner revokes a client in the Members panel; the client is bounced to sign-in', async ({

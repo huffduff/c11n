@@ -27,8 +27,8 @@
 // on every process start. A backup setting changed in the admin UI is REVERTED
 // by the next pod restart.
 //
-// Why this shape (same constraints as bootstrap.pb.js, all verified on
-// 0.39.11):
+// Why this shape (same constraints as bootstrap.pb.js — found on 0.39.11,
+// still true on 0.40.6, where plugins/jsvm/binds.go keeps excluding OnServe):
 //
 //   * There is no JS `onServe` hook, so a boot-time hook is not available.
 //   * On a fresh database `onBootstrap` runs BEFORE the migrations, and
@@ -53,7 +53,8 @@
 
 // NOTE: no top-level constants. PocketBase runs each hook handler in its own
 // JS runtime, so a `const` declared at file scope is NOT visible inside the
-// routerUse callback (ReferenceError at request time - observed on 0.39.11).
+// routerUse callback (ReferenceError at request time — found on 0.39.11, still
+// true on 0.40.6).
 routerUse((e) => {
   // One attempt per minute while a save is failing.
   const retryAfterMs = 60 * 1000

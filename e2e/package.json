@@ -5,7 +5,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "eventsource": "^5.1.5",
-    "pocketbase": "0.27.3"
+    "pocketbase": "0.28.2"
   },
   "scripts": {
     "test": "playwright test",

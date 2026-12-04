@@ -1,10 +1,10 @@
 # Chart verification values: no cluster TLS, admin UI published.
 #
 # The closedcloud test-cluster shape (5.5): plain http behind Traefik, no
-# backups, and an admin Ingress so the render covers the second Ingress and
-# the NetworkPolicy's 8090 rule. networkPolicy is left at its default (on,
+# backups, and an admin Ingress so the render covers the second Ingress and the
+# NetworkPolicy's 8090 rule. networkPolicy is left at its default (on,
 # kube-system): this is the file that proves the default. The session cookie is
-# not Secure here because publicUrl says http — it follows that scheme.
+# not Secure here because publicUrl says http - it follows that scheme.
 host: c11n.closedcloud.test
 
 publicUrl: http://c11n.closedcloud.test
@@ -25,20 +25,13 @@ persistence:
   size: 1Gi
 
 # The closedcloud nodes are t4g.medium (2 vCPU / 4 GiB, arm64): small requests
-# so a two-container pod plus the demo upstream schedules comfortably.
+# so the pod plus the demo upstream schedule comfortably.
 resources:
-  caddy:
-    requests:
-      cpu: 10m
-      memory: 32Mi
-    limits:
-      memory: 128Mi
-  pocketbase:
-    requests:
-      cpu: 50m
-      memory: 96Mi
-    limits:
-      memory: 256Mi
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 320Mi
 
 adminIngress:
   enabled: true

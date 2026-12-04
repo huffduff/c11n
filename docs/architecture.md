@@ -1,13 +1,15 @@
 # c11n Architecture
 
-_Last updated: 2026-11-26. This is an overview. The authoritative decisions
+_Last updated: 2026-12-03. This is an overview. The authoritative decisions
 live in [`docs/adr/`](adr/README.md). Where this page and an ADR disagree,
 the ADR wins. Current state and known bugs:
 [`docs/assessment/2026-11-25-state-of-the-repo.md`](assessment/2026-11-25-state-of-the-repo.md)._
 
 > **Pending changes:**
-> - Production hosting is one Helm release per site; compose is for dev
->   only (ADR 0005).
+> - One Go binary, `c11n`: PocketBase embedded as a library plus the proxy,
+>   gate and injection (ADR 0011).
+> - Production hosting is one Helm release per site, one workload; compose is
+>   for dev only (ADR 0005).
 > - Identity (Phase 3) and roles (ADR 0008) are built and covered by e2e; see
 >   **Identity and access** below. Email delivery of invites is post-MVP
 >   (plan task 3.11): links are copied, not mailed.
@@ -20,38 +22,48 @@ any integration code.
 
 ## Solution overview
 
-Three components, composed at deploy time:
+One binary and one static bundle, shipped in one image:
 
 ```
-stakeholder ──▶ Caddy proxy (:8080)
+stakeholder ──▶ c11n binary (public :8080)
                  ├── /               ▶ reviewed site (any HTML upstream)
                  │                     + injected <script src="/__c11n/overlay.js">
                  ├── /__c11n/*       ▶ overlay bundle (static files)
-                 └── /__c11n/pb/*    ▶ PocketBase (auth, data, realtime SSE)
+                 ├── /__c11n/pb/*    ▶ embedded PocketBase, allow-listed
+                 └── /__c11n/auth/*  ▶ sign-in page + claim/logout/renew
+               (admin :8090: raw PocketBase mux — never on the review host)
 ```
 
-### 1. Caddy reverse proxy (delivery)
+### 1. The c11n binary (delivery, identity enforcement and backend)
 
-Caddy 2 built with the official
-[`caddyserver/replace-response`](https://github.com/caddyserver/replace-response)
-plugin rewrites `</head>` → `<script src="/__c11n/overlay.js" defer></script></head>`
-in proxied HTML responses. No custom Caddy plugin code.
+The Go binary `server/cmd/c11n` embeds PocketBase 0.40.6 as a library and
+serves the public listener. It injects
+`<script src="/__c11n/overlay.js" defer></script>` into proxied HTML
+responses, streams the body, and decides by the **response**
+`Content-Type: text/html` (ADR 0011). No plugin and no separate proxy
+process.
 
 - Works against any upstream that serves HTML: Vite dev server, preview
   build, staging deployment. Framework-agnostic; Vue is simply the first
   target we demo.
-- `header_up Accept-Encoding identity` is **load-bearing**: the replacer
-  matches plaintext, so the upstream must not compress.
+- `Accept-Encoding: identity` is sent upstream: injection matches plaintext,
+  so the upstream must not compress. A compressed HTML response is passed
+  through untouched rather than corrupted.
+- Injection matches `</head>` case-insensitively, falls back to before the
+  first `<body`, then to the end of the document; 206/`Content-Range`, HEAD,
+  204 and 304 are never injected.
 - Everything is same-origin behind the proxy: no CORS, no third-party
   cookie problems, SSE works unmodified.
 - Upstream CSP headers are stripped on proxied responses (this tool fronts
   staging/review environments, not production).
 
-### 2. PocketBase (backend, v1)
+### 2. PocketBase (backend, v1, embedded)
 
-One binary provides SQLite storage, admin UI, realtime SSE subscriptions and
-JS hooks — including the identity hooks in `pb_hooks/identity.pb.js` that mint
-magic-link sessions. Password auth on `users` is off. Schema lives as JS
+PocketBase, compiled into the `c11n` binary as a Go library (ADR 0011),
+provides SQLite storage, admin UI, realtime SSE subscriptions and JS hooks —
+including the identity hooks in `pb_hooks/identity.pb.js` that mint
+magic-link sessions. The JS hooks and JS migrations are loaded through
+`jsvm`, unchanged. Password auth on `users` is off. Schema lives as JS
 migrations in `deploy/pocketbase/pb_migrations/` (schema-as-code).
 
 **Hook rule: `$app.store()` holds primitives only.** PocketBase runs each hook
@@ -61,9 +73,11 @@ so every concurrent request that calls it executes bytecode on that one
 Runtime — two requests writing the same goja maps. Go then aborts the process
 with `fatal error: concurrent map writes` (unrecoverable; the hook cannot catch
 it). This was real: ~100 concurrent unauthenticated `GET /api/c11n/session`
-requests (the Caddy `forward_auth` gate every page view hits) killed
-PocketBase. Shared *code* therefore lives in `pb_hooks/lib/*.js` and is
-`require()`d **inside** the handler, which compiles it on that request's own
+requests (at the time the Caddy `forward_auth` gate every page view hit)
+killed PocketBase. ADR 0011 removed the HTTP hop and the fan-out, but every
+page view still runs the hook in-process, so the rule stands. Shared *code*
+therefore lives in `pb_hooks/lib/*.js` and is `require()`d **inside** the
+handler, which compiles it on that request's own
 Runtime; only numbers, strings and booleans go into the store.
 `scripts/check-pb-concurrency.mjs` enforces both the structural rule (parses
 every `$app.store().set()` value) and the runtime one (a 100-wide burst against
@@ -136,23 +150,25 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   as JSON to `/__c11n/auth/claim` (Origin / Sec-Fetch-Site checked; a GET never
   claims, so unfurlers cannot burn an invite). The route mints a non-refreshable
   PocketBase token in an httpOnly, SameSite=Lax `c11n_session` cookie.
-- **Gate.** Caddy `forward_auth`s every route except `/__c11n/auth/*` to
-  `/api/c11n/session`, copies `X-C11n-User` / `X-C11n-Role` on success, relays
-  the hook's 302 (HTML) or 401 (API) on failure. On `/__c11n/pb/*` Caddy
-  injects `Authorization` from the cookie, so page JS never holds a token;
-  password auth is off and PocketBase's token-minting auth routes
-  (`auth-refresh`, `auth-with-password`, `impersonate/…`, …) answer 403 at the
-  proxy so page JS cannot mint one either.
+- **Gate.** The public listener's gate runs on every route except
+  `/__c11n/auth/*` and calls `/api/c11n/session` in-process, copies
+  `X-C11n-User` / `X-C11n-Role` on success, relays the hook's 302 (HTML) or
+  401 (API) on failure. On `/__c11n/pb/*` the proxy sets `Authorization` from
+  the cookie, so page JS never holds a token; password auth is off and
+  PocketBase's token-minting auth routes (`auth-refresh`,
+  `auth-with-password`, `impersonate/…`, …) answer 403 at the proxy so page JS
+  cannot mint one either. Everything else under `/__c11n/pb/*` is 404 unless
+  it is on the allow-list.
 - **Upstream isolation.** The reviewed app's `Cookie` header arrives without
   `c11n_session` (only that one cookie is stripped), and an upstream
-  `Set-Cookie: c11n_session=…` is renamed to `c11n_blocked=…`, so the upstream
-  can neither read nor replace the session. It does get `X-C11n-User` and
-  `X-C11n-Role`: an id and a role, no credential (ADR 0002).
+  `Set-Cookie` for `c11n_session` is renamed to `c11n_blocked`, so the
+  upstream can neither read nor replace the session. It does get
+  `X-C11n-User` and `X-C11n-Role`: an id and a role, no credential (ADR 0002).
 - **Public origin (`C11N_PUBLIC_URL`).** Every config surface sets it:
-  the Helm chart passes `c11n.publicUrl` (explicit `publicUrl`, else
-  `<scheme>://<host>`) into the PocketBase pod, docker-compose defaults it to
+  the Helm chart passes `publicUrl` (explicit `publicUrl`, else
+  `<scheme>://<host>`) into the pod, docker-compose defaults it to
   `http://localhost:8080`, and `scripts/stack.sh` to
-  `http://127.0.0.1:$CADDY_PORT`. Same-origin JSON does not depend on it for
+  `http://127.0.0.1:$PUBLIC_PORT`. Same-origin JSON does not depend on it for
   browsers: `sameOriginJson()` accepts a request whose `Origin` equals the
   public origin **or** whose `Sec-Fetch-Site` is `same-origin`, and browsers
   send that header on every same-origin POST (including the ones that omit
@@ -175,10 +191,12 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   older than `min(24 h, TTL/2)` (a day for the year-long default, half the
   lifetime for a short deployment), and the overlay POSTs
   `/api/c11n/auth/renew` once per page
-  load when it is. Renewal is a separate route because Caddy's `forward_auth`
-  does not forward the auth subrequest's `Set-Cookie` to the browser. Renewal
-  validates the token first, so a revoked session is never extended; the old
-  token keeps its own `exp`, so revoke is the kill switch rather than renewal.
+  load when it is. Renewal is a separate route because the original gate
+  (`forward_auth`) could not forward the auth subrequest's `Set-Cookie` to the
+  browser; ADR 0011's in-process gate could, but the route is kept for now.
+  Renewal validates the token first, so a revoked session is never extended;
+  the old token keeps its own `exp`, so revoke is the kill switch rather than
+  renewal.
 - **Revoke (6.9).** Owner/team see a **Members** panel in the sidebar and can
   revoke a member (`POST /api/c11n/members/{id}/revoke`, same-origin JSON):
   one targeted UPDATE rotates the target's `tokenKey` (every session dies at
@@ -282,10 +300,11 @@ Key mechanics:
 |---|---|---|---|
 | 1 | Revive `c11n` repo in place | new repo | history preserved; same concept |
 | 2 | PocketBase now, custom Go later if needed | evolve old chi/WS skeleton | auth+storage+realtime for free; swap contained by `C11nBackend` |
-| 3 | Caddy `replace-response` injection | custom Caddy plugin, Vite plugin, iframe (old design) | zero plugin code; works on any deployed site; iframe had cross-origin walls |
+| 3 | Proxy injection of one script tag | snippet, extension, iframe (old design) | works on any deployed site without a change to it; iframe had cross-origin walls (ADR 0002). The mechanism moved from Caddy `replace-response` to the c11n binary on 2026-12-03 (ADR 0011) |
 | 4 | Shadow-DOM overlay | style-prefixed global CSS | hard isolation, no bleed either direction |
 | 5 | `@medv/finder` for selectors | hand-rolled walker (old prototype) | battle-tested, unique-by-construction |
 | 6 | npm workspaces monorepo | separate repos | overlay + deploy + demo version together |
+| 7 | One Go binary: PocketBase embedded + proxy, gate and injection in-process | keep Caddy (with the deny-list fixed), or port PocketBase to Go under Caddy | removes the split identity surface and the `forward_auth` hop; Caddy's selling points were unused; e2e suite made the swap testable. Cost: every deploy restarts the database (ADR 0011) |
 
 ## Deferred (deliberately)
 

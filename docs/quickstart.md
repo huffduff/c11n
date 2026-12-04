@@ -3,12 +3,14 @@
 Get `c11n` running in front of your web application for stakeholder review.
 
 Reviewers never see a password, a sign-up form or an admin screen. Identity is
-an invite link that signs you in and sets an httpOnly session cookie, and Caddy
-checks that cookie on **every** page of the review host (ADR 0006).
+an invite link that signs you in and sets an httpOnly session cookie, and the
+c11n binary checks that cookie on **every** page of the review host (ADR 0006,
+ADR 0011).
 
 ## Prerequisites
 
-- Docker & Docker Compose (or standalone Caddy + PocketBase binaries)
+- Docker & Docker Compose (or the `c11n` binary built by
+  `scripts/fetch-tools.sh`, with `scripts/stack.sh` for the native stack)
 - The site you want to review (dev server, staging URL, preview build, etc.)
 
 ---
@@ -38,7 +40,7 @@ C11N_UPSTREAM=https://staging.example.com
 Then set the identity values:
 
 ```bash
-# The first owner. Its one-time sign-in link is printed to the PocketBase log.
+# The first owner. Its one-time sign-in link is printed to the c11n log.
 C11N_OWNER_EMAIL=you@example.com
 
 # The origin reviewers will use. Invite links are built from it.
@@ -62,8 +64,9 @@ docker compose up -d --build
 
 Services will be available at:
 
-- **Review host (proxy + overlay):** `http://localhost:8080`
-- **PocketBase admin UI:** `http://localhost:8090/_/` (dev only, see step 6)
+- **Review host (proxy + overlay + PocketBase API):** `http://localhost:8080`
+- **PocketBase admin UI (raw listener):** `http://localhost:8090/_/` (dev only,
+  see step 6)
 
 ---
 
@@ -73,7 +76,7 @@ There is no password and no sign-up form. On a fresh database the server
 creates the owner account and writes a single-use sign-in link to its log:
 
 ```bash
-docker compose logs pocketbase | grep "c11n bootstrap"
+docker compose logs c11n | grep "c11n bootstrap"
 # c11n bootstrap: owner invite for you@example.com (single use, expires in 72h): http://localhost:8080/__c11n/auth/#t=...
 ```
 
@@ -131,8 +134,8 @@ The admin UI is deliberately **not** reachable through the review host:
 `http://localhost:8080/__c11n/pb/_/` answers 404. Use it directly instead:
 
 - **compose (dev):** `http://localhost:8090/_/`
-- **Kubernetes:** port-forward it, e.g.
-  `kubectl -n <ns> port-forward svc/c11n-pocketbase 8090:8090`, then open
+- **Kubernetes:** port-forward the admin Service, e.g.
+  `kubectl -n <ns> port-forward svc/c11n-admin 8090:8090`, then open
   `http://localhost:8090/_/`
 
 It is a break-glass tool (superusers, backups), not part of the reviewer flow:
@@ -146,8 +149,8 @@ off.
 The e2e suite runs the same stack from native binaries:
 
 ```bash
-scripts/stack.sh up     # PocketBase :18090, demo :15173, Caddy :18080
-# the bootstrap owner is owner@c11n.test; its link is in .stack/pocketbase.log
+scripts/stack.sh up     # c11n public :18080, raw PocketBase :18090, demo :15173
+# the bootstrap owner is owner@c11n.test; its link is in .stack/c11n.log
 scripts/stack.sh down
 ```
 

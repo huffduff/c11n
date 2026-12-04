@@ -1,10 +1,10 @@
-# Build context for BOTH images (the caddy image is built from the repo root:
-# docker build -f deploy/caddy/Dockerfile .). Everything not needed by a
-# Dockerfile's COPY is excluded, so an edit to a test or a log never
-# invalidates a layer.
+# Build context for the ONE c11n image (built from the repo root:
+# docker build -f deploy/c11n/Dockerfile .). Everything a Dockerfile COPY does
+# not name is excluded, so an edit to a test or a log never invalidates a layer.
 #
-# Never exclude package.json / package-lock.json / packages/overlay: the caddy
-# build stage needs them. Never exclude deploy/Caddyfile or packages/signin.
+# Never exclude: package.json, package-lock.json, packages/overlay (built in the
+# image), packages/signin, server/ (the binary), or
+# deploy/pocketbase/pb_hooks and deploy/pocketbase/pb_migrations (baked in).
 
 # Dependencies and installs (rebuilt inside the image)
 node_modules
@@ -32,11 +32,17 @@ build
 .git
 .gitignore
 .github
+.kilo
 .vscode
 .idea
 *.swp
 *.swo
 .DS_Store
+
+# Docs that no COPY names. The example trees stay in the context: the demo
+# upstream image (examples/demo-go-server/Dockerfile) builds examples/demo-vue,
+# and the overlay stage needs the workspace manifests.
+docs
 
 # Secrets and local env
 .env

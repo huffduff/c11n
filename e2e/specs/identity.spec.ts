@@ -287,7 +287,7 @@ test.describe('3.4 magic-link claim', () => {
     }
 
     // The token inside the cookie really is that user's identity: PocketBase's
-    // own API answers for them (this is exactly what Caddy will forward).
+    // own API answers for them (this is exactly what the proxy will forward).
     const token = sessionToken(setCookie)
     const user = await userByEmail(invite.email)
     const me = await request.get(`${readCreds().pbUrl}/api/collections/users/records/${user!.id}`, {

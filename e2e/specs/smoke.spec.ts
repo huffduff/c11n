@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import net from 'node:net'
 import fs from 'node:fs'
 import path from 'node:path'
 import { EXTERNAL, createUser, sessionCookie, signInAs } from '../fixtures'
@@ -7,11 +8,11 @@ import { EXTERNAL, createUser, sessionCookie, signInAs } from '../fixtures'
 const repoRoot = path.resolve(__dirname, '../..')
 const overlayTag = '/__c11n/overlay.js'
 
-/** Same resolution order as scripts/tools-lib.sh: $CADDY_BIN, else .tools/caddy. */
-function caddyBin(): string {
-  const bin = process.env.CADDY_BIN ?? path.join(repoRoot, '.tools', 'caddy')
+/** Same resolution order as scripts/tools-lib.sh: $C11N_BIN, else .tools/c11n. */
+function c11nBin(): string {
+  const bin = process.env.C11N_BIN ?? path.join(repoRoot, '.tools', 'c11n')
   if (!fs.existsSync(bin)) {
-    throw new Error(`caddy not found at ${bin}; set CADDY_BIN or run scripts/fetch-tools.sh`)
+    throw new Error(`c11n not found at ${bin}; set C11N_BIN or run scripts/fetch-tools.sh`)
   }
   return bin
 }
@@ -74,56 +75,178 @@ test.describe('proxy contract', () => {
   })
 })
 
-test.describe('Caddyfile env matrix', () => {
-  // Caddy's own binary validates the Caddyfile: a local-stack check. The
-  // cluster runs the same file baked into the image, but CADDY_BIN is not
-  // available (and not needed) when the suite targets a real deployment.
-  test.skip(EXTERNAL, 'needs the native caddy binary; not part of an external run')
+/**
+ * The binary validates its environment at start-up and exits nonzero before a
+ * listener is bound. Each case below is a documented refusal: the contract is
+ * the exit status AND a message naming the knob, because an operator's first
+ * contact with a misconfiguration is this stderr.
+ */
+test.describe('c11n env validation', () => {
+  // A local-stack check: the cluster runs the same binary from an image, but
+  // the binary is not available (and not needed) in an external run.
+  test.skip(EXTERNAL, 'needs the native c11n binary; not part of an external run')
 
-  function validate(env: Record<string, string>): void {
-    const scratch = fs.mkdtempSync(path.join(repoRoot, '.stack', 'validate-'))
-    try {
-      execFileSync(
-        caddyBin(),
-        ['validate', '--adapter', 'caddyfile', '--config', 'deploy/Caddyfile'],
-        {
-          cwd: repoRoot,
-          stdio: 'pipe',
-          env: {
-            ...process.env,
-            XDG_DATA_HOME: path.join(scratch, 'data'),
-            XDG_CONFIG_HOME: path.join(scratch, 'config'),
-            ...env,
-          },
-        },
-      )
-    } finally {
-      // Caddy writes its app-data (autosave, instance id) under the XDG dirs;
-      // remove them here or every run leaves four dirs behind in .stack.
-      fs.rmSync(scratch, { recursive: true, force: true })
+  /** A free 127.0.0.1 port, closed again before the child binds it. */
+  function freePort(): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer()
+      srv.unref()
+      srv.on('error', reject)
+      srv.listen(0, '127.0.0.1', () => {
+        const { port } = srv.address() as net.AddressInfo
+        srv.close(() => resolve(port))
+      })
+    })
+  }
+
+  async function scratchDirs(): Promise<{ root: string; args: string[] }> {
+    const root = fs.mkdtempSync(path.join(repoRoot, '.stack', 'c11n-env-'))
+    const data = path.join(root, 'pb_data')
+    const migrations = path.join(root, 'pb_migrations')
+    const hooks = path.join(root, 'pb_hooks')
+    for (const dir of [data, migrations, hooks]) fs.mkdirSync(dir, { recursive: true })
+    return {
+      root,
+      args: ['--dir', data, '--migrationsDir', migrations, '--hooksDir', hooks],
     }
   }
 
-  test('defaults (http upstream, tls verify)', () => {
-    expect(() => validate({})).not.toThrow()
-  })
-
-  test('https upstream with default verify', () => {
-    expect(() => validate({ C11N_UPSTREAM: 'https://example.com' })).not.toThrow()
-  })
-
-  test('https upstream with opt-in insecure skip-verify', () => {
-    const env = {
-      C11N_UPSTREAM: 'https://localhost:5173',
-      C11N_UPSTREAM_TLS: 'insecure',
+  /** Valid defaults for every knob except the one under test. */
+  function baseEnv(adminPort: number, extra: Record<string, string | undefined> = {}) {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      C11N_UPSTREAM: 'http://127.0.0.1:9',
+      C11N_UPSTREAM_TLS: 'verify',
+      C11N_ADMIN_ADDR: `127.0.0.1:${adminPort}`,
+      C11N_OVERLAY_DIR: path.join(repoRoot, 'packages', 'overlay', 'dist'),
+      C11N_SIGNIN_DIR: path.join(repoRoot, 'packages', 'signin'),
     }
-    expect(() => validate(env)).not.toThrow()
+    for (const [key, value] of Object.entries(extra)) {
+      if (value === undefined) delete env[key]
+      else env[key] = value
+    }
+    return env
+  }
+
+  async function expectRefusal(extra: Record<string, string | undefined>, message: string) {
+    const { root, args } = await scratchDirs()
+    const publicPort = await freePort()
+    try {
+      let stderr = ''
+      let failed = false
+      try {
+        execFileSync(c11nBin(), ['serve', '--http', `127.0.0.1:${publicPort}`, ...args], {
+          cwd: repoRoot,
+          stdio: 'pipe',
+          timeout: 30_000,
+          env: baseEnv(0, extra),
+        })
+      } catch (err) {
+        failed = true
+        const e = err as { stderr?: Buffer | string; stdout?: Buffer | string }
+        stderr = `${e.stderr ?? ''}${e.stdout ?? ''}`
+      }
+      expect(failed, `serve should refuse ${JSON.stringify(extra)}`).toBe(true)
+      expect(stderr, `refusal for ${JSON.stringify(extra)}`).toContain(message)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  test('refuses a missing C11N_UPSTREAM', async () => {
+    await expectRefusal({ C11N_UPSTREAM: undefined }, 'C11N_UPSTREAM is required')
   })
 
-  test('rejects tls skip-verify for a plain-http upstream', () => {
-    // B1 regression: Caddy refuses `tls_insecure_skip_verify` on an http://
-    // upstream, so the insecure mode must never leak onto the default path.
-    const env = { C11N_UPSTREAM: 'http://x:1', C11N_UPSTREAM_TLS: 'insecure' }
-    expect(() => validate(env)).toThrow()
+  test('refuses a relative or non-http(s) upstream', async () => {
+    await expectRefusal({ C11N_UPSTREAM: 'demo:5173' }, 'absolute http or https')
+    await expectRefusal({ C11N_UPSTREAM: 'ftp://demo' }, 'absolute http or https')
+  })
+
+  test('rejects tls skip-verify for a plain-http upstream', async () => {
+    // B1 regression: insecure mode must never leak onto the http:// default
+    // path — accepting it would silently mean "no TLS at all".
+    await expectRefusal({ C11N_UPSTREAM: 'http://x:1', C11N_UPSTREAM_TLS: 'insecure' }, 'requires an https upstream')
+  })
+
+  test('rejects an unknown TLS mode', async () => {
+    await expectRefusal({ C11N_UPSTREAM_TLS: 'nope' }, 'C11N_UPSTREAM_TLS must be')
+  })
+
+  test('rejects a missing overlay or sign-in dir', async () => {
+    await expectRefusal({ C11N_OVERLAY_DIR: path.join(repoRoot, '.stack', 'no-such-overlay') }, 'C11N_OVERLAY_DIR')
+    await expectRefusal({ C11N_SIGNIN_DIR: path.join(repoRoot, '.stack', 'no-such-signin') }, 'C11N_SIGNIN_DIR')
+  })
+
+  test('rejects a public listener that is also the admin address', async () => {
+    const port = await freePort()
+    const { root, args } = await scratchDirs()
+    try {
+      let stderr = ''
+      try {
+        execFileSync(c11nBin(), ['serve', '--http', `127.0.0.1:${port}`, ...args], {
+          cwd: repoRoot,
+          stdio: 'pipe',
+          timeout: 30_000,
+          env: baseEnv(port),
+        })
+      } catch (err) {
+        const e = err as { stderr?: Buffer | string; stdout?: Buffer | string }
+        stderr = `${e.stderr ?? ''}${e.stdout ?? ''}`
+      }
+      expect(stderr).toContain('same listener')
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('starts with a valid environment', async () => {
+    const { root, args } = await scratchDirs()
+    const adminPort = await freePort()
+    const publicPort = await freePort()
+    let child: ChildProcess | null = null
+    try {
+      child = spawn(c11nBin(), ['serve', '--http', `127.0.0.1:${publicPort}`, ...args], {
+        cwd: repoRoot,
+        stdio: 'ignore',
+        env: baseEnv(adminPort),
+      })
+      const deadline = Date.now() + 30_000
+      let healthy = false
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null) break
+        try {
+          const res = await fetch(`http://127.0.0.1:${adminPort}/api/health`, {
+            signal: AbortSignal.timeout(1000),
+          })
+          if (res.ok) {
+            healthy = true
+            break
+          }
+        } catch {
+          // not listening yet
+        }
+        await new Promise((r) => setTimeout(r, 200))
+      }
+      expect(healthy, 'c11n serve should answer /api/health on the admin address').toBe(true)
+      // Both listeners exist: the public one answers the sign-in page (the one
+      // ungated route), which also proves --http bound where it was asked to.
+      const signin = await fetch(`http://127.0.0.1:${publicPort}/__c11n/auth/`)
+      expect(signin.status).toBe(200)
+    } finally {
+      child?.kill('SIGTERM')
+      if (child && child.exitCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            child?.kill('SIGKILL')
+            resolve()
+          }, 5000)
+          child!.once('exit', () => {
+            clearTimeout(timer)
+            resolve()
+          })
+        })
+      }
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   })
 })

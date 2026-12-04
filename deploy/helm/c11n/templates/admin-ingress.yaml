@@ -3,17 +3,17 @@
 {{- /*
   ###########################################################################
   # WARNING: this publishes the PocketBase SUPERUSER login on a real host.   #
-  # Caddy deliberately answers 404 for the admin UI on the review host; this #
-  # Ingress bypasses Caddy entirely and talks to PocketBase on 8090. Anyone  #
-  # who can resolve the host can attempt a password (and superusers are not  #
-  # rate-limited the way invite links are). Put TLS, an IP allowlist or an   #
-  # auth proxy in front of it, and turn it off when you are done.            #
-  # The default is adminIngress.enabled=false; prefer the port-forward in    #
-  # NOTES.txt.                                                              #
+  # The public listener deliberately answers 404 for the admin UI on the     #
+  # review host; this Ingress bypasses it entirely and talks to the admin    #
+  # Service (8090). Anyone who can resolve the host can attempt a password   #
+  # (and superusers are not rate-limited the way invite links are). Put TLS, #
+  # an IP allowlist or an auth proxy in front of it, and turn it off when    #
+  # you are done. The default is adminIngress.enabled=false; prefer the      #
+  # port-forward in NOTES.txt.                                               #
   ###########################################################################
-  # The backend is the pocketbase Service, NOT caddy: this Ingress skips the #
-  # session gate entirely, which is why networkpolicy.yaml opens 8090 to the #
-  # ingress controller only when adminIngress.enabled is true.              #
+  # The backend is the admin Service, NOT the public one: this Ingress skips
+  # the session gate entirely, which is why networkpolicy.yaml opens 8090 to
+  # the ingress controller only when adminIngress.enabled is true.
 */}}
 {{- $annotations := deepCopy (.Values.adminIngress.annotations | default dict) }}
 {{- if eq .Values.tls.mode "certManager" }}
@@ -43,9 +43,9 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "c11n.fullname" . }}-pocketbase
+                name: {{ include "c11n.fullname" . }}-admin
                 port:
-                  name: pb
+                  name: admin
   {{- if ne .Values.tls.mode "none" }}
   tls:
     - hosts:

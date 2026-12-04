@@ -13,8 +13,8 @@
  * stopImmediatePropagation() before the event reaches anything else.
  *
  * ORDERING, stated honestly: the proxy injects the overlay as a DEFERRED
- * CLASSIC script just before </head> (deploy/Caddyfile — the proxy only
- * rewrites the response, it cannot reorder the document). A deferred classic
+ * CLASSIC script just before </head> (the proxy only rewrites the response,
+ * it cannot reorder the document). A deferred classic
  * script runs after every parser-blocking script in the document, and after
  * module/deferred scripts that appear EARLIER in the document. That includes
  * the standard production Vite build (a module entry in <head>, before the

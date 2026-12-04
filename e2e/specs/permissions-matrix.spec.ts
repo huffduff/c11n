@@ -73,7 +73,7 @@ async function api(
 
 /**
  * PocketBase's answers for a rule denial, by operation:
- *   400  create — "Failed to create record." (0.39.11 does not leak a 403)
+ *   400  create — "Failed to create record." (0.40.6 does not leak a 403)
  *   404  update/delete/view of a record the rule refuses to show
  *   403  route-level checks (the invite hook's own role gate)
  * Accepting all three keeps the assertion about the cell ("denied") rather

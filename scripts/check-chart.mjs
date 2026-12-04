@@ -75,6 +75,74 @@ function firstDiff(expected, actual) {
   return 'no textual difference (trailing whitespace?)'
 }
 
+function documents(text) {
+  // helm puts a `# Source: chart/templates/x.yaml` line at the top of every
+  // document; drop comment lines so the checks below see the object itself.
+  return text
+    .split(/^---$/m)
+    .map((doc) =>
+      doc
+        .split('\n')
+        .filter((line) => !line.trimStart().startsWith('#'))
+        .join('\n')
+        .trim(),
+    )
+    .filter((doc) => doc !== '')
+}
+
+function kindOf(doc) {
+  return doc.match(/^kind:\s*(\S+)$/m)?.[1] ?? ''
+}
+
+function metadataName(doc) {
+  return doc.match(/^metadata:\n(?:.*\n)*?\s{2}name:\s*(\S+)$/m)?.[1] ?? ''
+}
+
+/**
+ * The containers of a workload, one text block each. Line-based on purpose:
+ * the block ends at the first line less indented than the `containers:` key's
+ * children, so `volumes:`/`volumeClaimTemplates:` are not swallowed.
+ */
+function containerBlocks(doc) {
+  const lines = doc.split('\n')
+  const blocks = []
+  let childIndent = -1
+  let current = null
+  for (const line of lines) {
+    const header = line.match(/^(\s*)containers:\s*$/)
+    if (header) {
+      childIndent = header[1].length + 2
+      current = null
+      continue
+    }
+    if (childIndent < 0) continue
+    if (line.trim() === '') {
+      if (current) current.push(line)
+      continue
+    }
+    const indent = line.length - line.trimStart().length
+    if (indent < childIndent) {
+      childIndent = -1
+      current = null
+      continue
+    }
+    if (indent === childIndent && /^-\s+name:/.test(line.trimStart())) {
+      current = [line]
+      blocks.push(current)
+      continue
+    }
+    if (current) current.push(line)
+  }
+  return blocks.map((block) => block.join('\n'))
+}
+
+/** A YAML block list's items as plain strings, or null when the key is absent. */
+function yamlList(block, key) {
+  const match = block.match(new RegExp(`^\\s+${key}:\\n((?:\\s+- .*\\n?)+)`, 'm'))
+  if (!match) return null
+  return [...match[1].matchAll(/^\s+- (.*)$/gm)].map((m) => m[1].trim().replace(/^["']|["']$/g, ''))
+}
+
 const version = helm(['version', '--short'])
 if (version.error || version.status !== 0) {
   console.error('check-chart: helm is not on PATH; install the .tool-versions pin (asdf install helm)')
@@ -100,15 +168,7 @@ for (const file of valueFiles) {
   const snapshotPath = path.join(snapshotDir, `${name}.yaml`)
   const label = path.relative(repoRoot, valuesPath)
 
-  const res = helm([
-    'template',
-    RELEASE,
-    chartDir,
-    '--namespace',
-    NAMESPACE,
-    '--values',
-    valuesPath,
-  ])
+  const res = helm(['template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', valuesPath])
 
   if (res.status !== 0) {
     check(false, `${label} renders`, res.stderr)
@@ -140,16 +200,14 @@ const guards = [
   { name: 'tls.mode=none without publicUrl', args: ['--set', 'tls.mode=none', '--set', 'publicUrl='], expect: 'set publicUrl explicitly' },
   { name: 'unknown tls.mode', args: ['--set', 'tls.mode=whatever'], expect: 'tls.mode must be' },
   { name: 'insecure upstream.tls on plain http', args: ['--set', 'upstream.url=http://app.internal', '--set', 'upstream.tls=insecure'], expect: 'needs an https:// upstream.url' },
-  // Credentials: each of these renders a Deployment with a secretKeyRef to a
-  // key that would not exist, i.e. a pod stuck in CreateContainerConfigError.
+  // Credentials: each of these renders a pod with a secretKeyRef to a key that
+  // would not exist, i.e. a pod stuck in CreateContainerConfigError.
   {
     name: 'backup.cron without a bucket',
     args: ['--set-json', 'backup.cron="0 3 * * *"'],
     expect: 'backup.s3.bucket is empty',
   },
   {
-    // PocketBase's own settings validation refuses a blank endpoint/region, and
-    // a save that fails leaves backups off - so the render refuses first.
     name: 'backup.cron without an endpoint',
     args: [
       '--set-json', 'backup.cron="0 3 * * *"',
@@ -217,7 +275,7 @@ for (const guard of guards) {
 // refuse to guess - the session cookie's Secure flag follows publicUrl - and
 // both explicit answers must render: https for a deployment behind a
 // TLS-terminating proxy, http for a local/test stack.
-for (const publicUrl of ['https://reviews.example', 'http://127.0.0.1:18080']) {
+for (const publicUrl of ['https://reviews.example', 'http://127.0.0.1:28080']) {
   const res = helm([
     'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
     '--set', 'tls.mode=none', '--set', `publicUrl=${publicUrl}`,
@@ -237,12 +295,12 @@ for (const publicUrl of ['https://reviews.example', 'http://127.0.0.1:18080']) {
 {
   const res = helm([
     'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
-    '--set', 'pocketbase.replicas=3',
+    '--set', 'replicas=3',
   ])
   const sts = documents(res.stdout).find((doc) => kindOf(doc) === 'StatefulSet') ?? ''
   check(
     res.status === 0 && /^  replicas:\s*1$/m.test(sts),
-    'guard: pocketbase.replicas cannot move the StatefulSet off 1',
+    'guard: replicas cannot move the StatefulSet off 1',
     res.status !== 0 ? res.stderr : 'the render honoured an override',
   )
 }
@@ -260,134 +318,50 @@ for (const publicUrl of ['https://reviews.example', 'http://127.0.0.1:18080']) {
 // A hostNetwork ingress controller (Traefik on k3s/closedcloud) arrives from
 // the node IP, which no namespaceSelector matches: the only way to admit it is
 // an ipBlock. This proves additionalAllowedCidrs actually renders as one, in
-// the caddy policy, rather than being dropped by a template edit.
+// the policy, rather than being dropped by a template edit.
 {
   const cidrs = ['172.31.0.0/16', '10.0.0.5/32']
   const res = helm([
     'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
     '--set-json', `networkPolicy.additionalAllowedCidrs=${JSON.stringify(cidrs)}`,
   ])
-  // Name, not a label substring: both policies mention `component: caddy`
-  // (the pocketbase one selects caddy pods).
-  const policy =
-    documents(res.stdout).find((doc) => kindOf(doc) === 'NetworkPolicy' && metadataName(doc).endsWith('-caddy')) ?? ''
+  const policy = documents(res.stdout).find((doc) => kindOf(doc) === 'NetworkPolicy') ?? ''
   const blocks = [...policy.matchAll(/ipBlock:\n\s+cidr:\s*"?([^"\n]+)"?/g)].map((m) => m[1].trim())
   check(
     res.status === 0 && cidrs.every((cidr) => blocks.includes(cidr)),
-    'guard: networkPolicy.additionalAllowedCidrs renders as ipBlock entries in the caddy policy',
+    'guard: networkPolicy.additionalAllowedCidrs renders as ipBlock entries in the policy',
     res.status !== 0 ? res.stderr : `rendered: ${blocks.join(', ') || 'none'}`,
   )
 }
 
-// ---- per-workload config checksums ------------------------------------------
-// A checksum over the whole .Values restarts BOTH pods for any change. The
-// checksum has to cover only what its workload consumes, or a publicUrl edit
-// (PocketBase-only) rolls the proxy for nothing - the port-forward in front of
-// it dies and every in-flight request is dropped.
+// The admin port is a raw PocketBase mux. It must only appear in the policy
+// when the admin Ingress is on; otherwise the pod's 8090 has no ingress rule at
+// all and nothing outside the pod can reach it.
 {
-  const checksumOf = (text, suffix) => {
-    const doc = documents(text).find(
-      (d) => (kindOf(d) === 'Deployment' || kindOf(d) === 'StatefulSet') && metadataName(d).endsWith(suffix),
-    )
-    return doc?.match(/checksum\/config:\s*"?([0-9a-f]{64})"?/)?.[1] ?? ''
-  }
-  const plain = helm(['template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base])
-  const changed = helm([
+  const off = helm(['template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base])
+  const offPolicy = documents(off.stdout).find((doc) => kindOf(doc) === 'NetworkPolicy') ?? ''
+  const on = helm([
     'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
-    '--set', 'publicUrl=http://127.0.0.1:18080',
+    '--set', 'adminIngress.enabled=true', '--set', 'adminIngress.host=admin.review.example.com',
   ])
-  const caddyBefore = checksumOf(plain.stdout, '-caddy')
-  const caddyAfter = checksumOf(changed.stdout, '-caddy')
-  const pbBefore = checksumOf(plain.stdout, '-pocketbase')
-  const pbAfter = checksumOf(changed.stdout, '-pocketbase')
+  const onPolicy = documents(on.stdout).find((doc) => kindOf(doc) === 'NetworkPolicy') ?? ''
   check(
-    plain.status === 0 && changed.status === 0 &&
-      caddyBefore !== '' && pbBefore !== '' &&
-      caddyBefore === caddyAfter && pbBefore !== pbAfter,
-    'guard: changing publicUrl rolls pocketbase only (per-workload checksums)',
-    changed.status !== 0
-      ? changed.stderr
-      : `caddy ${caddyBefore.slice(0, 8)}->${caddyAfter.slice(0, 8)}, pocketbase ${pbBefore.slice(0, 8)}->${pbAfter.slice(0, 8)}`,
+    off.status === 0 && !/port:\s*8090/.test(offPolicy) && /port:\s*8080/.test(offPolicy),
+    'guard: 8090 has no ingress rule unless adminIngress is enabled',
+    'the policy admits 8090 without the admin Ingress',
+  )
+  check(
+    on.status === 0 && /port:\s*8090/.test(onPolicy),
+    'guard: adminIngress opens 8090 to the ingress controller',
+    'the policy does not admit 8090 with adminIngress on',
   )
 }
 
-// ---- rendered objects that must agree with each other -----------------------
+// ---- the render itself ------------------------------------------------------
 // A snapshot says "the render changed"; these say "the render is consistent",
-// which is the class of bug a snapshot cannot describe: a Deployment that
-// references a Secret nobody rendered, two Ingresses that would fight over one
-// certificate, a digest that silently lost to a tag.
-
-function documents(text) {
-  // helm puts a `# Source: chart/templates/x.yaml` line at the top of every
-  // document; drop comment lines so the checks below see the object itself.
-  return text
-    .split(/^---$/m)
-    .map((doc) =>
-      doc
-        .split('\n')
-        .filter((line) => !line.trimStart().startsWith('#'))
-        .join('\n')
-        .trim(),
-    )
-    .filter((doc) => doc !== '')
-}
-
-function kindOf(doc) {
-  return doc.match(/^kind:\s*(\S+)$/m)?.[1] ?? ''
-}
-
-function metadataName(doc) {
-  return doc.match(/^metadata:\n(?:.*\n)*?\s{2}name:\s*(\S+)$/m)?.[1] ?? ''
-}
-
-/**
- * The containers of a workload, one text block each. Line-based on purpose:
- * the block ends at the first line less indented than the `containers:` key's
- * children, so `volumes:`/`volumeClaimTemplates:` are not swallowed.
- */
-function containerBlocks(doc) {
-  const lines = doc.split('\n')
-  const blocks = []
-  let childIndent = -1
-  let current = null
-  for (const line of lines) {
-    const header = line.match(/^(\s*)containers:\s*$/)
-    if (header) {
-      childIndent = header[1].length + 2
-      current = null
-      continue
-    }
-    if (childIndent < 0) continue
-    if (line.trim() === '') {
-      if (current) current.push(line)
-      continue
-    }
-    const indent = line.length - line.trimStart().length
-    if (indent < childIndent) {
-      childIndent = -1
-      current = null
-      continue
-    }
-    if (indent === childIndent && /^-\s+name:/.test(line.trimStart())) {
-      current = [line]
-      blocks.push(current)
-      continue
-    }
-    if (current) current.push(line)
-  }
-  return blocks.map((block) => block.join('\n'))
-}
-
-function containerName(block) {
-  return block.match(/^\s*-\s+name:\s*(\S+)$/m)?.[1] ?? ''
-}
-
-/** A YAML block list's items as plain strings, or null when the key is absent. */
-function yamlList(block, key) {
-  const match = block.match(new RegExp(`^\\s+${key}:\\n((?:\\s+- .*\\n?)+)`, 'm'))
-  if (!match) return null
-  return [...match[1].matchAll(/^\s+- (.*)$/gm)].map((m) => m[1].trim().replace(/^["']|["']$/g, ''))
-}
+// which is the class of bug a snapshot cannot describe: a pod that references a
+// Secret nobody rendered, two Ingresses that would fight over one certificate,
+// a digest that silently lost to a tag.
 
 const renders = new Map()
 for (const file of valueFiles) {
@@ -398,6 +372,31 @@ for (const file of valueFiles) {
     continue
   }
   renders.set(label, res.stdout)
+}
+
+// What the binary is told at start-up: an upstream, an admin listener that is
+// not the public one, and a command Kubernetes can exec directly.
+for (const [label, text] of renders) {
+  const sts = documents(text).find((doc) => kindOf(doc) === 'StatefulSet') ?? ''
+  const [container] = containerBlocks(sts)
+
+  check(/^\s+- name: C11N_UPSTREAM$/m.test(sts), `${label}: the StatefulSet sets C11N_UPSTREAM`)
+  const upstream = sts.match(/name: C11N_UPSTREAM\n\s+value:\s*"?([^"\n]+)"?/)?.[1] ?? ''
+  check(upstream.startsWith('http'), `${label}: C11N_UPSTREAM is the reviewed upstream (${upstream})`)
+
+  const admin = sts.match(/name: C11N_ADMIN_ADDR\n\s+value:\s*"?([^"\n]+)"?/)?.[1] ?? ''
+  const http = (yamlList(container ?? '', 'args') ?? []).find((arg) => arg.startsWith('--http=')) ?? ''
+  const httpPort = http.split(':').pop()
+  const adminPort = admin.split(':').pop()
+  check(
+    admin !== '' && http !== '' && adminPort !== httpPort,
+    `${label}: C11N_ADMIN_ADDR (${admin || 'unset'}) differs from --http (${http || 'unset'})`,
+  )
+
+  check(
+    /^\s+- name: admin$/m.test(sts) && /containerPort:\s*8090/.test(sts),
+    `${label}: the pod declares the admin port (8090)`,
+  )
 }
 
 for (const [label, text] of renders) {
@@ -439,32 +438,25 @@ for (const [label, text] of renders) {
     )
   }
 
-  // ---- the split layout ----------------------------------------------------
-  // caddy is a stateless Deployment; pocketbase is a one-replica StatefulSet
-  // that owns the claim. These are the assertions that keep the two from
-  // growing back together: a PVC object, a pb-data mount on the proxy, a
-  // pocketbase Service that is not ClusterIP, an Ingress pointing at it
-  // without the admin opt-in, or a StatefulSet someone can scale off 1.
+  // ---- ONE workload ---------------------------------------------------------
+  // The single binary is the whole point of this packaging: no Deployment, one
+  // StatefulSet that owns the claim, a headless Service behind it.
   const deployments = docs.filter((doc) => kindOf(doc) === 'Deployment')
   const statefulsets = docs.filter((doc) => kindOf(doc) === 'StatefulSet')
   const services = docs.filter((doc) => kindOf(doc) === 'Service')
   const ingresses = docs.filter((doc) => kindOf(doc) === 'Ingress')
 
-  // No pod in this chart may carry a usable API token - on either workload.
+  check(
+    deployments.length === 0 && statefulsets.length === 1,
+    `${label}: exactly one workload, a StatefulSet (${deployments.length} Deployment(s), ${statefulsets.length} StatefulSet(s))`,
+  )
+
   const workloads = [...deployments, ...statefulsets]
   check(
     workloads.length > 0 && workloads.every((doc) => /^\s{6}automountServiceAccountToken:\s*false$/m.test(doc)),
     `${label}: automountServiceAccountToken is false on every workload`,
   )
 
-  // ---- explicit container commands ----------------------------------------
-  // Kubernetes REPLACES the image CMD with `args` and keeps the ENTRYPOINT.
-  // An image whose only instruction is CMD ["/pb/pocketbase", "serve", ...]
-  // therefore ran `serve` as the program and died with
-  // `exec: "serve": executable file not found in $PATH` on k3s. Every
-  // container in a rendered workload must name its own entrypoint, by absolute
-  // path, so the pod does not depend on the image's ENTRYPOINT, PATH or
-  // WORKDIR - and so `args` is never the only thing naming a program.
   const containers = workloads.flatMap(containerBlocks)
   const noCommand = containers.filter((c) => {
     const command = yamlList(c, 'command')
@@ -473,18 +465,14 @@ for (const [label, text] of renders) {
   check(
     containers.length > 0 && noCommand.length === 0,
     `${label}: every container has an explicit command whose first element is an absolute path (${containers.length})`,
-    noCommand.map((c) => containerName(c) || '<unnamed>').join(', '),
-  )
-  const argv = new Map(containers.map((c) => [containerName(c), { command: yamlList(c, 'command'), args: yamlList(c, 'args') }]))
-  check(
-    argv.get('caddy')?.command?.[0] === '/usr/bin/caddy' && argv.get('caddy')?.args?.[0] === 'run',
-    `${label}: caddy runs "caddy run --config … --adapter caddyfile" via an explicit command`,
-    JSON.stringify(argv.get('caddy')),
+    noCommand.map((c) => c).join(', '),
   )
   check(
-    argv.get('pocketbase')?.command?.[0] === '/pb/pocketbase' && argv.get('pocketbase')?.args?.[0] === 'serve',
-    `${label}: pocketbase runs "/pb/pocketbase serve …" via an explicit command`,
-    JSON.stringify(argv.get('pocketbase')),
+    containers.length === 1 &&
+      yamlList(containers[0], 'command')?.[0] === '/usr/local/bin/c11n' &&
+      yamlList(containers[0], 'args')?.[0] === 'serve',
+    `${label}: c11n runs "/usr/local/bin/c11n serve …" via an explicit command`,
+    JSON.stringify(containers.map((c) => ({ command: yamlList(c, 'command'), args: yamlList(c, 'args') }))),
   )
 
   check(
@@ -492,43 +480,27 @@ for (const [label, text] of renders) {
     `${label}: no PersistentVolumeClaim object (the StatefulSet's volumeClaimTemplate owns pb_data)`,
   )
 
-  const caddyDeploy = deployments.find((doc) => metadataName(doc).endsWith('-caddy'))
-  check(caddyDeploy !== undefined, `${label}: a caddy Deployment exists`)
-  if (caddyDeploy) {
-    check(
-      !/pb-data|persistentVolumeClaim|claimName:/.test(caddyDeploy),
-      `${label}: the caddy Deployment mounts no pb_data volume`,
-    )
-    check(/strategy:\n\s+type: RollingUpdate/m.test(caddyDeploy), `${label}: caddy rolls (RollingUpdate, never Recreate)`)
-  }
-
-  const pbSts = statefulsets.find((doc) => metadataName(doc).endsWith('-pocketbase'))
-  check(pbSts !== undefined, `${label}: a pocketbase StatefulSet exists`)
-  if (pbSts) {
-    check(
-      /^  replicas:\s*1$/m.test(pbSts),
-      `${label}: pocketbase replicas is hardcoded to 1 (SQLite has a single writer)`,
-    )
-    check(
-      /\n  volumeClaimTemplates:/.test(pbSts) && /name: pb-data/.test(pbSts),
-      `${label}: pocketbase owns pb_data through volumeClaimTemplates`,
-    )
-    check(
-      /whenDeleted: Retain/.test(pbSts) && /whenScaled: Retain/.test(pbSts),
-      `${label}: pb_data is retained when the StatefulSet is deleted or scaled`,
-    )
-    const govern = pbSts.match(/^  serviceName:\s*(\S+)$/m)?.[1] ?? ''
-    const svcNames = services.map((doc) => metadataName(doc))
-    check(
-      govern !== '' && svcNames.includes(govern) && /clusterIP:\s*None/.test(services.find((doc) => metadataName(doc) === govern) ?? ''),
-      `${label}: the StatefulSet's serviceName is a rendered headless Service (${govern || 'none'})`,
-    )
-  }
+  const sts = statefulsets[0] ?? ''
+  check(/^  replicas:\s*1$/m.test(sts), `${label}: replicas is hardcoded to 1 (SQLite has a single writer)`)
+  check(
+    /\n  volumeClaimTemplates:/.test(sts) && /name: pb-data/.test(sts),
+    `${label}: the StatefulSet owns pb_data through volumeClaimTemplates`,
+  )
+  check(
+    /whenDeleted: Retain/.test(sts) && /whenScaled: Retain/.test(sts),
+    `${label}: pb_data is retained when the StatefulSet is deleted or scaled`,
+  )
+  const govern = sts.match(/^  serviceName:\s*(\S+)$/m)?.[1] ?? ''
+  const svcNames = services.map((doc) => metadataName(doc))
+  check(
+    govern !== '' && svcNames.includes(govern) && /clusterIP:\s*None/.test(services.find((doc) => metadataName(doc) === govern) ?? ''),
+    `${label}: the StatefulSet's serviceName is a rendered headless Service (${govern || 'none'})`,
+  )
 
   // Service types and Ingress backends must agree. The review Ingress has to
-  // reach caddy; the pocketbase Service is internal, and the only Ingress
-  // allowed to name it is the admin one (which carries the warning annotation
-  // and only renders when adminIngress.enabled).
+  // reach the public Service (8080); the admin Service (8090) is internal, and
+  // the only Ingress allowed to name it is the admin one (which carries the
+  // warning annotation and only renders when adminIngress.enabled).
   const svcTypes = new Map()
   const svcPorts = new Map()
   for (const doc of services) {
@@ -547,41 +519,62 @@ for (const [label, text] of renders) {
     unresolved.map((b) => `${b.name}:${b.port}`).join(', '),
   )
 
-  const pbSvc = [...svcTypes.keys()].find((name) => name.endsWith('-pocketbase'))
+  const adminSvc = [...svcTypes.keys()].find((name) => name.endsWith('-admin'))
   check(
-    pbSvc !== undefined && svcTypes.get(pbSvc) === 'ClusterIP',
-    `${label}: the pocketbase Service is ClusterIP (internal only, never NodePort/LoadBalancer)`,
+    adminSvc !== undefined && svcTypes.get(adminSvc) === 'ClusterIP',
+    `${label}: the admin Service is ClusterIP (internal only, never NodePort/LoadBalancer)`,
   )
-  const directExposure = ingresses.filter((doc) => /service:\n\s+name:\s*\S*-pocketbase\b/.test(doc))
+  const directExposure = ingresses.filter((doc) => /service:\n\s+name:\s*\S*-admin\b/.test(doc))
   check(
     directExposure.every((doc) => /c11n\.io\/warning/.test(doc)),
-    `${label}: the pocketbase Service is behind an Ingress only when adminIngress is on`,
+    `${label}: the admin Service is behind an Ingress only when adminIngress is on`,
   )
 
-  // The NetworkPolicy is ON by default: two objects, each scoped to its own
-  // component, and pocketbase opens 8090 to caddy pods and nothing else.
+  // The NetworkPolicy is ON by default: ONE object scoped to the pod, 8080 from
+  // the ingress controller namespace, 8090 only with the admin opt-in.
   const policies = docs.filter((doc) => kindOf(doc) === 'NetworkPolicy')
+  check(policies.length === 1, `${label}: one NetworkPolicy renders by default (${policies.map(metadataName).join(', ') || 'none'})`)
+  const policy = policies[0] ?? ''
   check(
-    policies.length === 2,
-    `${label}: NetworkPolicy renders by default (${policies.map(metadataName).join(', ') || 'none'})`,
-  )
-  const pbPolicy = policies.find((doc) => metadataName(doc).endsWith('-pocketbase')) ?? ''
-  const caddyPolicy = policies.find((doc) => metadataName(doc).endsWith('-caddy')) ?? ''
-  check(
-    /component: pocketbase/.test(pbPolicy) && /port:\s*8090/.test(pbPolicy) && !/port:\s*8080/.test(pbPolicy),
-    `${label}: the pocketbase policy admits 8090 only`,
+    /namespaceSelector:/.test(policy) && /port:\s*8080/.test(policy),
+    `${label}: the policy admits the ingress controller on 8080`,
   )
   check(
-    /from:\n\s+- podSelector:/.test(pbPolicy) && /component: caddy/.test(pbPolicy),
-    `${label}: the pocketbase policy admits caddy pods by component label`,
+    !/policyTypes:\n\s+- Egress/.test(policy),
+    `${label}: the policy restricts ingress only (the binary needs an arbitrary upstream and an S3 endpoint)`,
+  )
+}
+
+// ---- the config checksum ----------------------------------------------------
+// The checksum is what makes `helm upgrade` restart a pod whose behaviour
+// changed. It must move for a runtime value (publicUrl) and must NOT move for
+// persistence.size, which only affects a newly created claim.
+{
+  const checksumOf = (text) => {
+    const doc = documents(text).find((d) => kindOf(d) === 'StatefulSet')
+    return doc?.match(/checksum\/config:\s*"?([0-9a-f]{64})"?/)?.[1] ?? ''
+  }
+  const plain = helm(['template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base])
+  const changed = helm([
+    'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
+    '--set', 'publicUrl=https://other.example.com',
+  ])
+  const resized = helm([
+    'template', RELEASE, chartDir, '--namespace', NAMESPACE, '--values', base,
+    '--set', 'persistence.size=99Gi',
+  ])
+  const before = checksumOf(plain.stdout)
+  const after = checksumOf(changed.stdout)
+  const resizedChecksum = checksumOf(resized.stdout)
+  check(
+    plain.status === 0 && changed.status === 0 && resized.status === 0 && before !== '' && before !== after,
+    'guard: changing publicUrl restarts the pod (checksum/config)',
+    `before ${before.slice(0, 8)}, after ${after.slice(0, 8)}`,
   )
   check(
-    /namespaceSelector:/.test(caddyPolicy) && /port:\s*8080/.test(caddyPolicy) && !/port:\s*8090/.test(caddyPolicy),
-    `${label}: the caddy policy admits the ingress controller on 8080 only`,
-  )
-  check(
-    !/policyTypes:\n\s+- Egress/.test(pbPolicy + caddyPolicy),
-    `${label}: the policies restrict ingress only (caddy needs an arbitrary upstream, pocketbase an S3 endpoint)`,
+    before !== '' && before === resizedChecksum,
+    'guard: changing persistence.size does not restart the pod',
+    `before ${before.slice(0, 8)}, resized ${resizedChecksum.slice(0, 8)}`,
   )
 }
 

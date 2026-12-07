@@ -48,12 +48,13 @@ func SafeNext(raw string) string {
 	return raw
 }
 
-// SessionCookieSecure is true unless the public origin is explicitly plain
-// http. Unset, empty, unparseable and https all keep Secure, so a deployment
-// that forgets C11N_PUBLIC_URL gets the safe flag rather than a year-long
-// bearer token that rides plain http. Chromium stores a Secure cookie on
-// http://127.0.0.1 anyway; WebKit does not, which is why the http test stack
-// sets an explicit http URL.
+// SessionCookieSecure is true unless the public origin is plain http: set
+// explicitly, or derived by `serve` from a loopback --http (a local run, see
+// config.ResolvePublicURL). Unset on any other bind, and https, keep Secure,
+// so a deployment that forgets C11N_PUBLIC_URL gets the safe flag rather than
+// a year-long bearer token that rides plain http. Chromium stores a Secure
+// cookie on http://127.0.0.1 anyway; WebKit does not, which is why a local
+// http run must not be Secure.
 func (h *Hooks) SessionCookieSecure() bool {
 	return !strings.HasPrefix(strings.ToLower(h.cfg.PublicURL), "http://")
 }

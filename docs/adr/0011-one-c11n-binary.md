@@ -57,15 +57,18 @@ assessment's point 3 under "Where Caddy genuinely helped").
 
 Two listeners, one process:
 
-- **Public** (`--http`, `:8080` in the image): the table above. The review
-  Ingress's only backend.
-- **Admin** (`C11N_ADMIN_ADDR`, `:8090` in the image): the raw PocketBase mux
+- **Public** (`--http`, default `127.0.0.1:8080`, `0.0.0.0:8080` in the
+  image): the table above. The review Ingress's only backend.
+- **Admin** (`C11N_ADMIN_ADDR`, default `127.0.0.1:8090`, `0.0.0.0:8090` in
+  the image): the raw PocketBase mux
   at its normal root paths — admin UI, superuser API and every PocketBase
   route. Reachable with a port-forward, or through the opt-in admin Ingress;
   the chart's NetworkPolicy admits 8090 only when that Ingress is enabled.
 
 The binary's CLI is PocketBase's own (`serve`, `superuser`, `migrate`), so the
-break-glass commands in the runbook keep working against the embedded database.
+break-glass commands in the runbook keep working against the embedded database,
+plus `c11n invite` (ADR 0006). `serve --http` defaults to the public port,
+not PocketBase's 8090, so a bare `c11n serve` starts (amended 2026-12-07).
 
 ### The header policy on proxied responses
 

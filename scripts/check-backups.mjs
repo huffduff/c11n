@@ -268,7 +268,7 @@ async function main() {
 
     // The restore is ASYNCHRONOUS: PocketBase unpacks the backup into the data
     // dir and restarts itself (the process re-execs and the log shows a second
-    // "Server started"). Between the 204 and the new listener every request
+    // "c11n ... is serving" banner). Between the 204 and the new listener every request
     // fails at the socket layer, so wait for /api/health before polling - and
     // then poll, because a single sleep either flakes or hides a real failure.
     // The superuser row comes from the restored database, which also proves the

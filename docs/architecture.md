@@ -65,8 +65,9 @@ behaviour on top of it is plain Go, compiled into the same binary:
 
 - `internal/hooks` — the identity routes that mint magic-link sessions
   (`identity.go`), the comment/reply guards and the `seq` counter
-  (`records.go`), the error beacon (`errors.go`), and the first-owner bootstrap
-  and backup settings (`hooks.go`). Its `C11N_*` environment is read once at
+  (`records.go`), the error beacon (`errors.go`), the first-owner bootstrap
+  (creates the owner, prints no link) and backup settings (`hooks.go`), and
+  `c11n invite`'s operator path (`cli.go`). Its `C11N_*` environment is read once at
   start-up (`config.go`).
 - `internal/migrations` — the schema as code, one migration in its final
   state (the project is greenfield, so there is no history to replay).

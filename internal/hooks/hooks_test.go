@@ -207,7 +207,6 @@ func TestLoadConfigFallsBackAndWarns(t *testing.T) {
 			"C11N_SESSION_TTL_DAYS": "abc",
 			"C11N_LINK_TTL_HOURS":   "9999",
 			"C11N_PUBLIC_URL":       " https://review.test/// ",
-			"C11N_OWNER_EMAIL":      "  Owner@Example.COM ",
 			"C11N_BACKUP_KEEP":      "0",
 		}[k]
 	}, func(f string, a ...any) { warned = append(warned, f) })
@@ -217,8 +216,8 @@ func TestLoadConfigFallsBackAndWarns(t *testing.T) {
 	if len(warned) != 3 {
 		t.Errorf("want 3 warnings, got %d", len(warned))
 	}
-	if cfg.PublicURL != "https://review.test" || cfg.OwnerEmail != "owner@example.com" {
-		t.Errorf("normalisation: %q %q", cfg.PublicURL, cfg.OwnerEmail)
+	if cfg.PublicURL != "https://review.test" {
+		t.Errorf("normalisation: %q", cfg.PublicURL)
 	}
 	if !(&Hooks{cfg: cfg}).SessionCookieSecure() {
 		t.Error("an https public URL keeps Secure")
@@ -639,27 +638,56 @@ func TestErrorBeaconWriteBudget(t *testing.T) {
 	}
 }
 
-func TestBootstrapOwner(t *testing.T) {
-	v := newEnv(t, map[string]string{"C11N_OWNER_EMAIL": " Boss@Example.com ", "C11N_PUBLIC_URL": "https://review.test"})
-	v.h.bootstrapOwner(v.app)
-	owner, err := v.app.FindFirstRecordByFilter("users", "role = 'owner'")
+// TestInviteFromCLI: the operator's `c11n invite` mints a link the claim route
+// accepts, keeps an existing role by default, re-enables a revoked user and
+// closes their older links, like the route.
+func TestInviteFromCLI(t *testing.T) {
+	v := newEnv(t, map[string]string{"C11N_PUBLIC_URL": "http://review.test"})
+	const origin = "https://review.test"
+
+	inv, err := v.h.InviteFromCLI(v.app, origin, "  Ann@Example.com ", "")
 	if err != nil {
-		t.Fatalf("no owner: %v", err)
+		t.Fatal(err)
 	}
-	if owner.GetString("email") != "boss@example.com" {
-		t.Errorf("email = %q", owner.GetString("email"))
+	if inv.Email != "ann@example.com" || inv.Role != "client" || inv.PreviousRole != "" {
+		t.Errorf("new user: %+v", inv)
 	}
-	n, _ := v.app.CountRecords("invites")
-	if n != 1 {
-		t.Errorf("invites = %d", n)
+	if !strings.HasPrefix(inv.Link, "https://review.test/__c11n/auth/#t=") {
+		t.Fatalf("link = %q", inv.Link)
 	}
-	// A restart with an owner in place mints nothing.
-	v.h.bootstrapOwner(v.app)
-	if n, _ := v.app.CountRecords("invites"); n != 1 {
-		t.Errorf("a second bootstrap minted another invite (%d)", n)
+	first := strings.SplitN(inv.Link, "#t=", 2)[1]
+
+	// Promote, then a no-role re-invite keeps the new role.
+	if inv, err = v.h.InviteFromCLI(v.app, origin, "ann@example.com", "owner"); err != nil || inv.Role != "owner" || inv.PreviousRole != "client" {
+		t.Fatalf("promote: %+v %v", inv, err)
 	}
-	if n, _ := v.app.CountRecords("users"); n != 1 {
-		t.Errorf("users = %d", n)
+	if _, err := v.app.DB().NewQuery("UPDATE users SET disabled = 1 WHERE email = 'ann@example.com'").Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if inv, err = v.h.InviteFromCLI(v.app, origin, "ann@example.com", ""); err != nil || inv.Role != "owner" {
+		t.Fatalf("keep role: %+v %v", inv, err)
+	}
+	latest := strings.SplitN(inv.Link, "#t=", 2)[1]
+
+	// Older links are closed; the newest claims, for the re-enabled user.
+	wantStatus(t, v.do(req{method: "POST", path: "/api/c11n/auth/claim", body: `{"t":"` + first + `"}`, headers: same}), 410)
+	rec := v.do(req{method: "POST", path: "/api/c11n/auth/claim", body: `{"t":"` + latest + `"}`, headers: same})
+	wantStatus(t, rec, 200)
+	me := decode(t, v.do(req{method: "GET", path: "/api/c11n/me", cookie: sessionCookie(t, rec).Value}))
+	if me["role"] != "owner" {
+		t.Errorf("me = %v", me)
+	}
+
+	for name, args := range map[string][2]string{
+		"bad email": {"not-an-email", ""},
+		"bad role":  {"bob@example.com", "admin"},
+	} {
+		if _, err := v.h.InviteFromCLI(v.app, origin, args[0], args[1]); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	if _, err := v.h.InviteFromCLI(v.app, "", "bob@example.com", ""); err == nil || !strings.Contains(err.Error(), "C11N_PUBLIC_URL") {
+		t.Errorf("no public URL: err = %v", err)
 	}
 }
 

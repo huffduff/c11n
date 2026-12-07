@@ -26,6 +26,15 @@ runs in-process.** The identity model, routes, cookie and trust boundary are
 unchanged; the Caddy-specific mechanics below are corrected, with the
 `forward_auth` wording kept where it explains history.
 
+**Amended 2026-12-07 (Tom): `c11n invite <email>` is how an operator gets a
+link.** Printing the bootstrap link to the container log is not
+Kubernetes-friendly: the log is shipped to aggregators, rotates away, and
+cannot be fetched on demand. `kubectl exec ... c11n invite <email> [--role]`
+mints a link in the running pod and prints it to the exec session only. Email
+delivery stays post-MVP; its remaining work is in
+`.kilo/plans/2026-12-07-operator-invites-and-email.md`. See "Amendment as
+built: the operator CLI" at the end.
+
 **MVP scope (Tom, 2026-11-25): copy-the-link only.**
 - `POST /api/c11n/invite` always returns the link. The inviter passes it on
   through Slack, email or similar.
@@ -245,3 +254,54 @@ The review of 6.9 found five gaps, all closed here:
   and effectively undoes the revoke. Accepted (Tom, 2026-12-02): team already
   manages clients day to day, and an owner-only re-invite would strand a
   client on a mistyped address. See ADR 0008.
+
+## Amendment as built: the operator CLI (2026-12-07)
+
+- **Command.** `c11n invite <email> [--role owner|team|client|agent]`
+  (`cmd/c11n/invite.go`, `hooks.InviteFromCLI`). It opens the default data
+  directory (`C11N_DATA_DIR`, set in the image, which `kubectl exec`
+  inherits; else `pb_data` next to the binary) and writes the same SQLite
+  database the running server uses (WAL mode makes that safe, as for
+  `c11n superuser`); it makes no HTTP call.
+- **Same write path as the route.** The route and the CLI share
+  `issueInvite`: create or re-enable the user (targeted `UPDATE`, never a
+  full-record save), close their older unused links, mint a single-use link
+  with the same TTL and the same sha256-only storage.
+- **Role default.** Without `--role`, an existing user keeps their role (a
+  fresh link for a lost one, owners included) and a new user becomes a
+  `client`, the least privileged role.
+- **Trust.** The CLI skips ADR 0008's inviter table, as a superuser does:
+  whoever can exec into the pod already holds the database. It does not
+  need a superuser account or the admin port.
+- **Where the secret goes.** The link is the only line on stdout (a summary
+  is on stderr), so `LINK=$(kubectl exec ...)` works. Exec output is not
+  container output, so the link is not in `kubectl logs` or a log shipper.
+  The `_logs` audit line records the email, role and invite id, not the
+  token.
+- **First owner.** It is how the first owner comes to exist (see the next
+  amendment): `c11n invite <email> --role owner`.
+- **Origin.** The link needs a public URL (no request to take a Host from):
+  `C11N_PUBLIC_URL`, or derived from a loopback `--http` exactly as `serve`
+  derives it (see the next amendment). The command refuses to run without
+  one. The container already has `C11N_PUBLIC_URL` in its environment.
+
+## Amendment: no bootstrap, no link in the log; one origin rule (2026-12-07, Tom)
+
+- **No first-owner bootstrap.** `C11N_OWNER_EMAIL` (Helm `owner.email`) is
+  gone. The server creates no user and prints no link; the operator creates
+  the first owner with `c11n invite <email> --role owner`, the same command
+  as every later operator invite. The banner prints it. A link in the
+  container log was a working credential in every log pipeline it reached,
+  and an env var that only created a `users` row (not a superuser) bought
+  nothing that one command does not. (PocketBase never printed that link;
+  it was c11n's own bootstrap. PocketBase's installer link, a superuser
+  token, is disabled too.)
+- **Public URL rule** (`config.ResolvePublicURL`, used by `serve` and
+  `invite`). Set: it must be a bare http(s) origin, and a loopback host on
+  the admin listener's port is refused at start-up (that listener has no
+  review routes). Unset with a loopback `--http`: the origin is that
+  listener, so a local run needs no URL setting and its http cookie is not
+  Secure. Unset on any other bind: request Host, cookie Secure, as before.
+- **Ports.** `serve --http` defaults to `127.0.0.1:8080` (PocketBase's
+  default was 8090, the admin listener's address, so a bare `c11n serve`
+  could not start).

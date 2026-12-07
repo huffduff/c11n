@@ -15,7 +15,7 @@ Each ADR records one decision: its context, the choice, and its consequences.
 | [0003](0003-pocketbase-backend.md) | PocketBase is the v1 backend, behind the `C11nBackend` interface | Accepted 2026-08-19; amended 2026-12-03 (ADR 0011: embedded as a Go library) |
 | [0004](0004-shadow-dom-vue-overlay.md) | Vue 3 overlay, single IIFE bundle, mounted in a shadow DOM | Accepted 2026-08-19 |
 | [0005](0005-one-deployment-per-site.md) | One k8s deployment per reviewed site, one workload, everything configurable. Compose is for dev only | Accepted 2026-11-25; revised 2026-11-26 and 2026-12-03 (ADR 0011: one workload) |
-| [0006](0006-passwordless-identity-at-the-proxy.md) | Passwordless invite / magic-link identity, httpOnly session cookie, proxy-enforced gate. MVP invites are copy-the-link | Accepted 2026-11-25; amended 2026-12-03 (ADR 0011: in-process gate) |
+| [0006](0006-passwordless-identity-at-the-proxy.md) | Passwordless invite / magic-link identity, httpOnly session cookie, proxy-enforced gate. MVP invites are copy-the-link | Accepted 2026-11-25; amended 2026-12-03 (ADR 0011: in-process gate) and 2026-12-07 (`c11n invite` CLI) |
 | [0007](0007-stack-e2e-is-definition-of-done.md) | A scripted full-stack e2e test is the definition of done | Accepted 2026-11-25 |
 | [0008](0008-roles-and-permissions.md) | Roles: owner / team / client / agent. The agent triages and turns comments into tickets | Accepted 2026-11-25 |
 | [0009](0009-phase4-target-realworld.md) | Phase 4 target: `mutoe/vue3-realworld-example-app` in Vite dev (pinned, unmodified), API mocked in the browser from its own fixtures, app auth in scope (mocked) | Accepted 2026-11-27 |

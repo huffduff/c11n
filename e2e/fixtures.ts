@@ -7,6 +7,7 @@
  * users once public signup is closed (Phase 2).
  */
 import { request, type APIRequestContext, type Page } from '@playwright/test'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { destructiveRefusal } from './external-guard'
@@ -103,7 +104,7 @@ const stateDir = process.env.C11N_STACK_DIR ?? path.join(repoRoot, '.stack')
  *
  * There is no local stack, so everything that reads a local log or wipes
  * local state is skipped: the fixtures throw, and the specs that depend on
- * the bootstrap log or a native c11n binary skip themselves.
+ * the stack log or a native c11n binary skip themselves.
  */
 export const EXTERNAL = process.env.C11N_E2E_EXTERNAL === '1'
 
@@ -165,34 +166,45 @@ export function realworldEnv(): RealworldEnv {
   return { dir: parsed.dir, apiHost: parsed.apiHost }
 }
 
-export interface BootstrapInvite {
-  email: string
-  ttlHours: number
+export interface CliInvite {
   link: string
   token: string
+  /** The command's stderr: the one-line human summary. */
+  summary: string
 }
 
 /**
- * The one-time owner invite that the binary's bootstrap (internal/hooks) prints on a fresh
- * stack (task 3.2). Read from the log rather than from the database on
- * purpose: the log line is the only copy of the raw token, so a spec that
- * regexes it also proves the operator can actually find it.
+ * A sign-in link minted the way an operator does it: the real `c11n invite`
+ * command against the stack's data directory (docs/runbook.md §2; on a
+ * cluster it is the same command under `kubectl exec`). It is how the first
+ * owner comes to exist: the server never creates one or prints a link.
+ *
+ * stdout must be the link and nothing else (`LINK=$(c11n invite ...)` is the
+ * documented use), so this asserts that rather than searching the output.
+ * C11N_PUBLIC_URL and C11N_DATA_DIR are the stack's, as scripts/stack.sh
+ * exports them.
  */
-export function bootstrapInviteLink(): BootstrapInvite {
+export function cliInvite(email: string, role?: Role): CliInvite {
   if (EXTERNAL) {
     throw new Error(
-      'the bootstrap link lives in the cluster log, not here: ' +
-        "kubectl logs statefulset/c11n -c c11n | grep 'c11n bootstrap' (docs/runbook.md)",
+      'cliInvite() runs the local binary; on a cluster use ' +
+        'kubectl exec statefulset/c11n -c c11n -- c11n invite <email>',
     )
   }
-  const match = stackLog('c11n').match(
-    /c11n bootstrap: owner invite for (\S+) \(single use, expires in (\d+)h\): (\S+)/,
-  )
-  if (!match) throw new Error('no bootstrap invite line in .stack/c11n.log')
-  const [, email, ttlHours, link] = match
-  // Links carry the token in the FRAGMENT (ADR 0006, revised): '#t=<token>'.
-  const token = link.includes('#t=') ? link.split('#t=')[1] : (new URL(link).searchParams.get('t') ?? '')
-  return { email, ttlHours: Number(ttlHours), link, token }
+  const bin = process.env.C11N_BIN || path.join(repoRoot, '.tools', 'c11n')
+  // No --dir: like `kubectl exec` in the container, the command finds the
+  // database through C11N_DATA_DIR, as scripts/stack.sh exports it.
+  const args = ['invite', email, '--dev=false']
+  if (role) args.push('--role', role)
+  const res = spawnSync(bin, args, {
+    env: { ...process.env, C11N_PUBLIC_URL: readCreds().baseUrl, C11N_DATA_DIR: path.join(stateDir, 'pb_data') },
+    encoding: 'utf8',
+  })
+  if (res.status !== 0) throw new Error(`c11n ${args.join(' ')} -> ${res.status}: ${res.stderr}`)
+  const lines = res.stdout.split('\n').filter(Boolean)
+  if (lines.length !== 1) throw new Error(`c11n invite printed ${lines.length} stdout lines, want just the link`)
+  const link = lines[0]
+  return { link, token: linkToken(link), summary: res.stderr.trim() }
 }
 
 export function readCreds(): Creds {

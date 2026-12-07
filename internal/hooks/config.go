@@ -14,10 +14,10 @@ import (
 type Config struct {
 	// PublicURL is C11N_PUBLIC_URL: the origin invite links point at, the
 	// authoritative origin for the same-origin checks, and (by its scheme) the
-	// session cookie's Secure flag. Trailing slashes are trimmed.
+	// session cookie's Secure flag. Trailing slashes are trimmed. `serve`
+	// replaces it with the validated or derived value (SetPublicURL).
 	PublicURL string
-	// OwnerEmail is C11N_OWNER_EMAIL: the first owner on a fresh database.
-	OwnerEmail string
+
 	// SessionTTLDays is C11N_SESSION_TTL_DAYS (default 365, 1..400).
 	SessionTTLDays int
 	// LinkTTLHours is C11N_LINK_TTL_HOURS (default 72, 1..168).
@@ -53,9 +53,8 @@ func LoadConfig(getenv func(string) string, warnf func(string, ...any)) Config {
 		warnf = func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 	}
 	c := Config{
-		PublicURL:  strings.TrimRight(strings.TrimSpace(getenv("C11N_PUBLIC_URL")), "/"),
-		OwnerEmail: strings.ToLower(strings.TrimSpace(getenv("C11N_OWNER_EMAIL"))),
-		Warnf:      warnf,
+		PublicURL: strings.TrimRight(strings.TrimSpace(getenv("C11N_PUBLIC_URL")), "/"),
+		Warnf:     warnf,
 	}
 	c.SessionTTLDays = envInt(getenv, warnf, "C11N_SESSION_TTL_DAYS", 365, 1, 400)
 	c.LinkTTLHours = envInt(getenv, warnf, "C11N_LINK_TTL_HOURS", 72, 1, 168)

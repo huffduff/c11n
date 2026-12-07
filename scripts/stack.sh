@@ -683,28 +683,24 @@ cmd_up() {
 		head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 	[ -n "$pw" ] || die "could not generate a superuser password"
 
-	# Phase 3 identity (ADR 0006). The binary's bootstrap (internal/hooks)
-	# creates the first owner when the users collection has none, and prints a single-use invite
-	# link. The link lands in $STATE_DIR/c11n.log, which is where
-	# e2e/fixtures.ts (bootstrapInviteLink) reads it from — proving an operator
-	# can find it the same way. Both values can be overridden from the caller's
-	# environment; they are exported here so the binary, which reads them in BOTH
-	# children below (the upsert CLI boots the app, then serve), sees them. The
-	# bootstrap is a no-op once an owner exists, so re-running
-	# `up` on an existing pb_data does not mint a second owner or link.
-	export C11N_OWNER_EMAIL="${C11N_OWNER_EMAIL-owner@c11n.test}"
+	# Phase 3 identity (ADR 0006). There is no owner until one is invited;
+	# e2e/fixtures.ts (cliInvite) creates them with `c11n invite --role owner`,
+	# the operator's path.
+	#
 	# Explicit, not inherited-or-empty: the session cookie's Secure flag is the
 	# DEFAULT and only an explicit http:// public URL turns it off. The stack is
 	# plain http, so leaving this unset would mint Secure cookies that WebKit
 	# silently refuses, and every WebKit sign-in would fail.
 	export C11N_PUBLIC_URL="${C11N_PUBLIC_URL-http://127.0.0.1:$PUBLIC_PORT}"
+	# The default data directory of every c11n command, as in the image, so the
+	# upsert, serve and the fixtures' `c11n invite` share it without a flag.
+	export C11N_DATA_DIR="$STATE_DIR/pb_data"
 
 	# Bootstrap before serve: the CLI applies migrations and writes the
 	# superuser while it holds the database exclusively. Doing it against a
 	# running serve hits the same SQLite file from a second process.
 	log "c11n: upserting superuser $ADMIN_EMAIL"
 	if ! "$c11n" superuser upsert "$ADMIN_EMAIL" "$pw" \
-		--dir "$STATE_DIR/pb_data" \
 		>>"$(log_file c11n)" 2>&1; then
 		log "---- $(log_file c11n) (tail) ----"
 		tail -n 40 "$(log_file c11n)" >&2 || true
@@ -732,8 +728,7 @@ cmd_up() {
 
 
 	start_service c11n "$c11n" serve \
-		--http "127.0.0.1:$PUBLIC_PORT" \
-		--dir "$STATE_DIR/pb_data"
+		--http "127.0.0.1:$PUBLIC_PORT"
 	wait_for c11n "http://127.0.0.1:$PB_PORT/api/health"
 
 	if [ "$FIXTURE" = go ]; then

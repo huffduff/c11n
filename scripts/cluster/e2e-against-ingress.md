@@ -62,12 +62,11 @@ account that can do both. It has nothing to do with the owner's account.
 
 ```
 kubectl exec statefulset/c11n -c c11n -- \
-  /usr/local/bin/c11n superuser upsert e2e-su@c11n.test 'a-long-e2e-password' --dir=/pb/pb_data
+  c11n superuser upsert e2e-su@c11n.test 'a-long-e2e-password'
 ```
 
-`--dir` is required because the container's default data dir comes from the
-CMD's flag, not from the executable. Re-run the command to rotate the password;
-it upserts. `-c c11n` is needed on a resource reference; the pod is `c11n-0` if
+No `--dir`: the container's `C11N_DATA_DIR` is every command's default. Re-run
+the command to rotate the password; it upserts. `-c c11n` is needed on a resource reference; the pod is `c11n-0` if
 you prefer `kubectl exec c11n-0 -- …`.
 
 ## 3. Reach the two origins
@@ -134,10 +133,10 @@ with a reason, and the rest of the file still runs.
 
 | Spec | Skips | Because |
 |---|---|---|
-| `identity.spec` "3.2 bootstrap owner" | whole describe | the one-time link is on the pod's stdout; read it with `kubectl logs statefulset/c11n -c c11n \| grep 'c11n bootstrap'` |
-| `token-logs.spec` | whole file | reads the local stack log for the bootstrap token |
+| `identity.spec` "3.2 the first owner" | whole describe | runs the local `c11n invite` binary against the local stack; on a cluster it is `kubectl exec statefulset/c11n -c c11n -- c11n invite <email> --role owner` |
+| `token-logs.spec` | whole file | reads the local stack log and runs the local `c11n invite` |
 | `topology.spec` "gzip-accepting HTML request" | the direct-upstream half | talks to `127.0.0.1:15174`, the local fixture port; the in-cluster upstream has no published port |
-| `phase3-exit.spec` | nothing | it mints a fresh owner link instead of reading the bootstrap log |
+| `phase3-exit.spec` | nothing | it mints the owner link over the superuser API instead of `c11n invite` |
 
 `globalSetup` in external mode validates the environment, probes both URLs (the
 sign-in page on the proxy, `/api/health` on the admin Service), and then runs an

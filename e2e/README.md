@@ -128,7 +128,7 @@ resolution and would break.
 ## Identity specs (Phase 3)
 
 `specs/identity.spec.ts` covers the backend half of ADR 0006/0008: the
-bootstrap owner (3.2), `POST /api/c11n/invite` (3.3), the magic-link claim
+first owner via `c11n invite` (3.2), `POST /api/c11n/invite` (3.3), the magic-link claim
 (3.4), `session`/`me`/`logout` (3.6) and password auth being off (3.9).
 `specs/token-logs.spec.ts` proves no raw token reaches `_logs`,
 `specs/claim-csrf.spec.ts` covers unfurlers and cross-origin claims, and
@@ -163,23 +163,24 @@ Sign-in helpers, all in `fixtures.ts`:
   browser (`opts.origin` / `opts.contentType` for the CSRF specs).
 - `sessionCookie(email, role?)` — the `c11n_session=…` header for API specs.
 - `userToken(email)` — a bearer via the superuser impersonate endpoint.
-- `bootstrapInviteLink()` — the owner's one-time link from the log.
+- `cliInvite(email, role?)` — a link from the real `c11n invite` command
+  against `.stack/pb_data`, the operator's path (local stack only).
 
-The bootstrap link is read from `.stack/c11n.log` (it is the only copy of
-the token; the binary's bootstrap (`server/internal/hooks`) logs it so an operator can find it with
-`kubectl logs`). Env knobs the specs rely on, all with production defaults and
-overridden by `scripts/stack.sh` for the local stack:
+The server never creates an owner or logs a sign-in link: the specs create
+owners with `cliInvite(email, 'owner')`, as an operator would with
+`kubectl exec … c11n invite --role owner`. Env knobs the specs rely on, all with production
+defaults and overridden by `scripts/stack.sh` for the local stack:
 
 | var | default | local stack |
 | --- | --- | --- |
-| `C11N_OWNER_EMAIL` | unset (hint logged) | `owner@c11n.test` |
-| `C11N_PUBLIC_URL` | request origin | `http://127.0.0.1:18080` (http, so the cookie is not Secure) |
+
+| `C11N_PUBLIC_URL` | a loopback `--http`, else request origin | `http://127.0.0.1:18080` (http, so the cookie is not Secure) |
 | `C11N_LINK_TTL_HOURS` | 72 | 72 |
 | `C11N_SESSION_TTL_DAYS` | 365 | 365 |
 | `C11N_INVITE_RATE_PER_HOUR` | 30 | 30 |
 
-The session cookie is `Secure` unless `C11N_PUBLIC_URL` is explicitly
-`http://` (unset or https: Secure). The local stack sets an http public URL, so
+The session cookie is `Secure` unless the public URL is `http://`: explicitly,
+or derived from a loopback `--http` (unset on any other bind, or https: Secure). The local stack sets an http public URL, so
 `identity.spec.ts` asserts the flag absent on both sign-in and logout;
 `scripts/check-env-validation.mjs` asserts all three cases (https, http, unset).
 

@@ -15,8 +15,6 @@ host: review.example.com
 upstream:
   url: https://staging.example.com
 
-owner:
-  email: owner@example.com
 
 ingress:
   className: traefik

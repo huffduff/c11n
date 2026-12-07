@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import {
   EXTERNAL,
-  bootstrapInviteLink,
   claimInvite,
+  cliInvite,
   createUser,
   createUserWithRole,
   inviteAs,
@@ -15,13 +15,14 @@ import {
   readCreds,
   sessionCookie,
   sessionToken,
+  stackLog,
   superuserTokenFor,
   userByEmail,
   userToken,
 } from '../fixtures'
 
 /**
- * Phase 3 identity, backend half: the bootstrap owner (3.2), the invite route
+ * Phase 3 identity, backend half: the first owner via `c11n invite` (3.2), the invite route
  * (3.3), the magic-link claim (3.4) and the session/me/logout routes (3.6).
  *
  * API-level on purpose: the claim is a POST with a JSON body, so a spec can
@@ -62,66 +63,43 @@ async function freshInvite(
   return { link: res.link!, email, inviteId: rows[0].id }
 }
 
-test.describe('3.2 bootstrap owner', () => {
-  // The bootstrap link is printed to the POD's stdout on a cluster; the suite
-  // has no access to it (docs/runbook.md has the kubectl line). The owner's
-  // existence and the invite row's shape are still covered by 3.3 below, which
-  // mints its own owner.
-  test.skip(EXTERNAL, 'the bootstrap line is in the cluster log, not a local file')
+test.describe('3.2 the first owner (c11n invite)', () => {
+  // `c11n invite` runs the local binary against the local pb_data; on a
+  // cluster it is the same command under kubectl exec (docs/runbook.md). The
+  // invite row's shape is still covered by 3.3 below.
+  test.skip(EXTERNAL, 'runs the local c11n binary against the local stack')
 
-  test('a fresh stack logs a one-time owner invite link', () => {
-    const invite = bootstrapInviteLink()
-    expect(invite.email).toBe('owner@c11n.test')
-    expect(invite.ttlHours).toBe(72)
+  test('the server logs no sign-in link, and its banner names the command', () => {
+    const log = stackLog('c11n')
+    expect(log).not.toMatch(/#t=/)
+    // The stack runs on C11N_DATA_DIR (the default), so the hint has no --dir.
+    expect(log).toMatch(/get a sign-in link: \S+ invite EMAIL( --role owner)?\n/)
+  })
+
+  test('c11n invite --role owner creates the owner and a link the claim accepts', async ({ request }) => {
+    const email = inviteeEmail('cli-owner')
+    const invite = cliInvite(email, 'owner')
+    expect(invite.summary).toContain(`invite for ${email} as owner`)
     expect(invite.link).toMatch(/^http:\/\/127\.0\.0\.1:18080\/__c11n\/auth\/#t=[A-Za-z0-9_-]{43}$/)
-  })
 
-  test('the bootstrap owner exists, verified, with the owner role and no usable password', async ({
-    request,
-  }) => {
-    const creds = readCreds()
-    const headers = { authorization: await superuserTokenFor() }
-    const res = await request.get(
-      `${creds.pbUrl}/api/collections/users/records?filter=${encodeURIComponent("email='owner@c11n.test'")}`,
-      { headers },
-    )
-    expect(res.ok(), await res.text()).toBeTruthy()
-    const body = (await res.json()) as { items: Array<Record<string, unknown>> }
-    expect(body.items).toHaveLength(1)
-    expect(body.items[0].role).toBe('owner')
-    expect(body.items[0].verified).toBe(true)
-    expect(body.items[0].name).toBe('owner')
+    expect((await userByEmail(email))!.role).toBe('owner')
 
-    // Exactly one owner: a restart must not create a second one.
-    const owners = await request.get(
-      `${creds.pbUrl}/api/collections/users/records?filter=${encodeURIComponent("role='owner'")}`,
-      { headers },
-    )
-    expect(((await owners.json()) as { totalItems: number }).totalItems).toBeGreaterThanOrEqual(1)
-  })
-
-  test('the database holds only the sha256 of the bootstrap token', async ({ request }) => {
-    const invite = bootstrapInviteLink()
-    const creds = readCreds()
-    const res = await request.get(
-      `${creds.pbUrl}/api/collections/invites/records?filter=${encodeURIComponent(
-        `email='${invite.email}'`,
-      )}`,
-      { headers: { authorization: await superuserTokenFor() } },
-    )
-    expect(res.ok(), await res.text()).toBeTruthy()
-    const { items } = (await res.json()) as {
-      items: Array<{ tokenHash: string; usedAt: string; expiresAt: string; role: string }>
-    }
-    expect(items).toHaveLength(1)
-    expect(items[0].tokenHash).toBe(sha256(invite.token))
-    expect(items[0].tokenHash).not.toContain(invite.token)
-    expect(items[0].usedAt).toBe('')
-    expect(items[0].role).toBe('owner')
-
-    const ttlMs = new Date(items[0].expiresAt).getTime() - Date.now()
+    const [row] = await invitesFor(email)
+    expect(row.tokenHash).toBe(sha256(invite.token))
+    expect(row.tokenHash).not.toContain(invite.token)
+    expect(row.usedAt).toBe('')
+    expect(row.role).toBe('owner')
+    expect(row.invitedBy).toBe('')
+    const ttlMs = new Date(row.expiresAt).getTime() - Date.now()
     expect(ttlMs).toBeGreaterThan(71.5 * 3600_000)
     expect(ttlMs).toBeLessThan(72.5 * 3600_000)
+
+    // Without --role, a re-run keeps the owner role and closes the older link.
+    const again = cliInvite(email)
+    expect(again.summary).toContain(`invite for ${email} as owner`)
+    expect((await claimInvite(request, invite.link)).status).toBe(410)
+    const claimed = await claimInvite(request, again.link)
+    expect(claimed.status, claimed.body).toBe(200)
   })
 })
 

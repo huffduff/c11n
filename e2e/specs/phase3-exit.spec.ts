@@ -1,8 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import {
   EXTERNAL,
-  bootstrapInviteLink,
-  invitesFor,
+  cliInvite,
   listComments,
   magicLinkFor,
   resetData,
@@ -13,7 +12,7 @@ import {
  * Phase 3 exit (ADR 0006): the whole identity story in one run, in the order a
  * real review happens.
  *
- *   owner (the bootstrap invite) → invites a team member
+ *   owner (created by the operator's `c11n invite --role owner`) → invites a team member
  *   team member → invites a client
  *   client → signs in by link, comments on the page
  *   team member → resolves the thread
@@ -71,20 +70,11 @@ test.describe('Phase 3 exit flow', () => {
     const open: Session[] = []
     try {
       // ---- owner: the operator's path ------------------------------------
-      // The one-time link is read out of the PocketBase log, exactly as the
-      // runbook says. identity.spec consumes it in one test; if that already
-      // happened, mint a fresh link for the same account so this spec stays
-      // order-independent.
-      const owner = (await userByEmail('owner@c11n.test'))!
-      const unused = (await invitesFor(owner.email)).find((row) => !row.usedAt)
-      // External mode has no local log to read the bootstrap link from, so
-      // always mint a fresh owner link there (invites are single use; minting
-      // another for the same account is the documented recovery path).
-      const ownerLink = EXTERNAL
-        ? await magicLinkFor(owner.email, 'owner')
-        : unused
-          ? bootstrapInviteLink().link
-          : await magicLinkFor(owner.email, 'owner')
+      // `c11n invite --role owner`, exactly as the runbook says. External mode
+      // has no local binary pointed at the cluster's data, so it mints the
+      // owner link over the superuser API instead (the documented fallback).
+      const ownerEmail = `owner-${stamp}@example.test`
+      const ownerLink = EXTERNAL ? await magicLinkFor(ownerEmail, 'owner') : cliInvite(ownerEmail, 'owner').link
 
       const asOwner = await openAs(browser, ownerLink)
       open.push(asOwner)

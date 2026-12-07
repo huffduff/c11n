@@ -320,8 +320,10 @@ async function main() {
     const save = /\.Save\s*\(/.exec(code)
     check(save === null, `${name}: no full-record .Save() (found ${save ? save[0] : 'none'})`)
   }
-  const inviteBody = routeBody('invite')
-  const inviteUserSaves = (inviteBody.match(/e\.App\.Save\s*\(\s*target\s*\)/g) || []).length
+  // The invite route and `c11n invite` share issueInvite, the write path.
+  check(/h\.issueInvite\(/.test(stripLineComments(routeBody('invite'))), 'invite writes through issueInvite')
+  const inviteBody = routeBody('issueInvite')
+  const inviteUserSaves = (stripLineComments(inviteBody).match(/\.Save\s*\(\s*target\s*\)/g) || []).length
   check(inviteUserSaves === 1, `invite saves a user only when creating one (found ${inviteUserSaves})`)
   check(
     /UPDATE users SET role = \{:role\}, verified = 1, disabled = 0/.test(inviteBody),

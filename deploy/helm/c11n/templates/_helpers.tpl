@@ -92,9 +92,7 @@ Ingress templates call them too so a bad set never renders a half-chart.
 {{- if not .Values.upstream.url -}}
 {{- fail "c11n: upstream.url is required (the site under review, e.g. --set upstream.url=https://staging.example.com)" -}}
 {{- end -}}
-{{- if not .Values.owner.email -}}
-{{- fail "c11n: owner.email is required (the first owner who receives the bootstrap link, e.g. --set owner.email=you@example.com)" -}}
-{{- end -}}
+
 {{- if not (has .Values.tls.mode (list "certManager" "existingSecret" "none")) -}}
 {{- fail (printf "c11n: tls.mode must be certManager, existingSecret or none (got %q)" .Values.tls.mode) -}}
 {{- end -}}

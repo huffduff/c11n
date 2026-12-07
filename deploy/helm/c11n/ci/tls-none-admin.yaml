@@ -12,8 +12,6 @@ publicUrl: http://c11n.closedcloud.test
 upstream:
   url: http://demo:15174
 
-owner:
-  email: owner@c11n.test
 
 ingress:
   className: traefik

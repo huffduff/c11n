@@ -125,9 +125,8 @@ func TestLoadServeRejectsSharedListener(t *testing.T) {
 	cases := []struct {
 		name, envAdmin, public, wantErr string
 	}{
-		// Both defaults are 127.0.0.1:8090: a bare `c11n serve` must refuse.
-		{"both defaults", "", "", "same listener"},
 		{"explicit same", "127.0.0.1:8090", "127.0.0.1:8090", "same listener"},
+		{"public on the admin default", "", "127.0.0.1:8090", "same listener"},
 		{"wildcard overlaps loopback", "127.0.0.1:8090", "0.0.0.0:8090", "same listener"},
 		{"localhost overlaps loopback", "localhost:8090", "127.0.0.1:8090", "same listener"},
 		{"public is not host:port", "127.0.0.1:8090", "nonsense", "not host:port"},
@@ -143,6 +142,131 @@ func TestLoadServeRejectsSharedListener(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// A bare `c11n serve` (no --http, no C11N_ADMIN_ADDR) is a working config:
+// public 8080, admin 8090, and a local origin derived from the listener.
+func TestLoadServeDefaults(t *testing.T) {
+	cfg, err := LoadServe(envMap(t, nil), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AdminAddr != "127.0.0.1:8090" || cfg.PublicURL != "http://127.0.0.1:8080" {
+		t.Errorf("admin = %q, public URL = %q", cfg.AdminAddr, cfg.PublicURL)
+	}
+	if _, err := LoadServe(envMap(t, map[string]string{"C11N_PUBLIC_URL": "http://localhost:8090"}), "localhost:8080"); err == nil ||
+		!strings.Contains(err.Error(), "admin listener") {
+		t.Errorf("a public URL on the admin port: err = %v", err)
+	}
+}
+
+func TestResolvePublicURL(t *testing.T) {
+	const admin = "127.0.0.1:8090"
+	ok := []struct{ raw, public, want string }{
+		// Unset + loopback --http: a local run, derived.
+		{"", "localhost:8080", "http://localhost:8080"},
+		{"", "127.0.0.1:18080", "http://127.0.0.1:18080"},
+		{"", "[::1]:8080", "http://[::1]:8080"},
+		// Unset + any other bind: unknown, left to the request Host.
+		{"", "0.0.0.0:8080", ""},
+		{"", ":8080", ""},
+		{"", "10.0.0.5:8080", ""},
+		{"", "127.0.0.1:0", ""},
+		// Set: trimmed and kept.
+		{" https://review.example.com/ ", "0.0.0.0:8080", "https://review.example.com"},
+		{"http://localhost:8080", "localhost:8080", "http://localhost:8080"},
+		// Behind a port-forward the public URL's port is the forward's.
+		{"http://127.0.0.1:28080", "0.0.0.0:8080", "http://127.0.0.1:28080"},
+		// 8090 on a remote host is not this machine's admin listener.
+		{"https://review.example.com:8090", "0.0.0.0:8080", "https://review.example.com:8090"},
+	}
+	for _, tc := range ok {
+		got, err := ResolvePublicURL(tc.raw, tc.public, admin)
+		if err != nil || got != tc.want {
+			t.Errorf("ResolvePublicURL(%q, %q) = %q, %v; want %q", tc.raw, tc.public, got, err, tc.want)
+		}
+	}
+
+	bad := []struct{ raw, admin, want string }{
+		{"http://localhost:8090", admin, "admin listener"},
+		{"http://127.0.0.1:8090/", "0.0.0.0:8090", "admin listener"},
+		{"http://localhost", "127.0.0.1:80", "admin listener"},
+		{"localhost:8080", admin, "absolute http or https"},
+		{"ftp://review.example.com", admin, "absolute http or https"},
+		{"https://review.example.com/app", admin, "origin only"},
+		{"https://u:p@review.example.com", admin, "origin only"},
+	}
+	for _, tc := range bad {
+		if _, err := ResolvePublicURL(tc.raw, "localhost:8080", tc.admin); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ResolvePublicURL(%q) err = %v, want %q", tc.raw, err, tc.want)
+		}
+	}
+}
+
+func TestListenURL(t *testing.T) {
+	cases := map[string]string{
+		"localhost:8080": "http://localhost:8080",
+		"0.0.0.0:8080":   "http://127.0.0.1:8080",
+		":8080":          "http://127.0.0.1:8080",
+		"[::]:8090":      "http://127.0.0.1:8090",
+		"[::1]:8090":     "http://[::1]:8090",
+	}
+	for addr, want := range cases {
+		if got := ListenURL(addr); got != want {
+			t.Errorf("ListenURL(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
+func TestBanner(t *testing.T) {
+	cfg, err := Load(envMap(t, map[string]string{"C11N_ADMIN_ADDR": "0.0.0.0:8090"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := BannerInfo{Version: "1.2.3", PublicAddr: "0.0.0.0:8080", Executable: "c11n", InviteArgs: "EMAIL --role owner"}
+
+	// No public URL (a container bind with C11N_PUBLIC_URL unset).
+	got := cfg.Banner(info)
+	for _, want := range []string{
+		"c11n 1.2.3 is serving\n",
+		"review site: http://127.0.0.1:8080\n",
+		"upstream (tls=verify): http://demo:5173\n",
+		"C11N_PUBLIC_URL is unset",
+		"admin UI (superusers only, keep private): http://127.0.0.1:8090/_/\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("banner missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "listening on") || strings.Contains(got, "superuser upsert") || strings.Contains(got, "get a sign-in link") {
+		t.Errorf("unexpected lines:\n%s", got)
+	}
+
+	cfg.PublicURL = "https://review.example.com"
+	info.NeedSuperuser = true
+	got = cfg.Banner(info)
+	for _, want := range []string{
+		"review site: https://review.example.com\n",
+		"listening on: http://127.0.0.1:8080\n",
+		"get a sign-in link: c11n invite EMAIL --role owner\n",
+		"create one with: c11n superuser upsert EMAIL PASS\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("banner missing %q:\n%s", want, got)
+		}
+	}
+
+	// A non-default data directory is spelled out, so the hint still works.
+	info.DirArg = " --dir=/srv/c11n"
+	got = cfg.Banner(info)
+	for _, want := range []string{
+		"get a sign-in link: c11n invite EMAIL --role owner --dir=/srv/c11n\n",
+		"create one with: c11n superuser upsert EMAIL PASS --dir=/srv/c11n\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("banner missing %q:\n%s", want, got)
+		}
 	}
 }
 

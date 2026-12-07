@@ -8,7 +8,7 @@
 #        c11n-demo  from examples/demo-go-server/Dockerfile
 #   2. applies the demo upstream (Deployment + Service "demo")
 #   3. helm upgrade --install the chart, plain http behind Traefik
-#   4. waits for the one StatefulSet and reads the owner bootstrap line
+#   4. waits for the one StatefulSet and mints the owner link (`c11n invite`)
 #   5. prints the owner link, the port-forwards and the admin UI note
 #
 # ONE WORKLOAD: StatefulSet <fullname> runs one pod - PocketBase on 8090 (raw
@@ -262,7 +262,6 @@ run helm upgrade --install "$RELEASE" "$REPO_ROOT/deploy/helm/c11n" \
 	--set "publicUrl=$PUBLIC_URL" \
 	--set "upstream.url=$UPSTREAM_URL" \
 	--set "upstream.tls=verify" \
-	--set "owner.email=$OWNER_EMAIL" \
 	--set "ingress.className=traefik" \
 	--set "tls.mode=none" \
 	--set "persistence.storageClass=gp3" \
@@ -278,26 +277,19 @@ run helm upgrade --install "$RELEASE" "$REPO_ROOT/deploy/helm/c11n" \
 run kubectl rollout status "statefulset/$FULLNAME" -n "$NAMESPACE" --timeout=300s
 
 # ---- 5. the owner link -----------------------------------------------------
-# Printed on the first HTTP request the binary serves (the startup probe is
-# usually that request), so it is normally there by the time --wait returns.
+# The server creates no owner and prints no link: create OWNER_EMAIL as owner
+# and mint the link in the pod. stdout is the link alone. Re-running is safe:
+# it keeps the account and closes its older unused links.
+OWNER_INVITE=(c11n invite "$OWNER_EMAIL" --role owner)
 owner_link() {
-	local i out
-	for i in $(seq 1 40); do
-		out="$(kubectl logs "statefulset/$FULLNAME" -n "$NAMESPACE" -c c11n 2>/dev/null | grep -m1 'c11n bootstrap: owner invite' || true)"
-		if [ -n "$out" ]; then
-			printf '%s\n' "$out"
-			return 0
-		fi
-		sleep 1
-	done
-	return 1
+	kubectl exec "statefulset/$FULLNAME" -n "$NAMESPACE" -c c11n -- "${OWNER_INVITE[@]}" 2>/dev/null
 }
 
 printf '\n'
 if [ "$DRY_RUN" = 1 ]; then
 	printf 'DRY RUN: nothing was built or installed. Re-run without DRY_RUN=1.\n'
-	printf '\nOn the cluster the owner link is:\n'
-	printf "  kubectl logs statefulset/%s -n %s -c c11n | grep 'c11n bootstrap'\n" "$FULLNAME" "$NAMESPACE"
+	printf '\nOn the cluster, create the owner and mint their link with:\n'
+	printf '  kubectl exec statefulset/%s -n %s -c c11n -- %s\n' "$FULLNAME" "$NAMESPACE" "${OWNER_INVITE[*]}"
 	printf '\nAnd the two port-forwards (scripts/cluster/port-forward.sh keeps them alive\nacross a rollout; two different Services, so two commands):\n'
 	printf "  scripts/cluster/port-forward.sh svc/%s %s:8080\n" "$FULLNAME" "$PUBLIC_PORT"
 	printf "  scripts/cluster/port-forward.sh svc/%s-admin %s:8090\n" "$FULLNAME" "$ADMIN_PORT"
@@ -319,11 +311,11 @@ printf '  port-forward (review): scripts/cluster/port-forward.sh svc/%s %s:8080\
 printf '  port-forward (admin):  scripts/cluster/port-forward.sh svc/%s-admin %s:8090\n' "$FULLNAME" "$ADMIN_PORT"
 printf '  network policy: %s (ingressNamespace=kube-system)\n' "$([ "$NETWORK_POLICY" = 1 ] && printf 'ON (default)' || printf 'OFF (NETWORK_POLICY=0)')"
 printf '\n'
-if link_line="$(owner_link)"; then
-	printf 'OWNER SIGN-IN LINK (single use, copy it now):\n'
-	printf '  %s\n' "${link_line##*: }"
+if link="$(owner_link)" && [ -n "$link" ]; then
+	printf 'OWNER SIGN-IN LINK (single use):\n'
+	printf '  %s\n' "$link"
 else
-	printf 'No bootstrap line yet. Get it with:\n'
-	printf "  kubectl logs statefulset/%s -n %s -c c11n | grep 'c11n bootstrap'\n" "$FULLNAME" "$NAMESPACE"
+	printf 'Could not mint the owner link. Try:\n'
+	printf '  kubectl exec statefulset/%s -n %s -c c11n -- %s\n' "$FULLNAME" "$NAMESPACE" "${OWNER_INVITE[*]}"
 fi
 printf '\nNext: scripts/cluster/e2e-against-ingress.md (run the Playwright suite against this install).\n'

@@ -9,7 +9,7 @@
 // deploy/helm/c11n/ci/ is rendered and compared byte-for-byte with a committed
 // snapshot.
 //
-// Also proves the required-input guards: a missing upstream.url or owner.email
+// Also proves the required-input guards: a missing upstream.url or host
 // must fail the render, with a message that names the value (a chart that
 // renders with an empty upstream is a review site that proxies nowhere).
 //
@@ -194,7 +194,7 @@ for (const file of valueFiles) {
 // generic "wrong type" error cannot stand in for a real guard).
 const guards = [
   { name: 'missing upstream.url', args: ['--set', 'upstream.url='], expect: 'upstream.url is required' },
-  { name: 'missing owner.email', args: ['--set', 'owner.email='], expect: 'owner.email is required' },
+
   { name: 'missing host', args: ['--set', 'host='], expect: 'host is required' },
   { name: 'existingSecret without secretName', args: ['--set', 'tls.mode=existingSecret', '--set', 'tls.secretName='], expect: 'tls.secretName is required' },
   { name: 'tls.mode=none without publicUrl', args: ['--set', 'tls.mode=none', '--set', 'publicUrl='], expect: 'set publicUrl explicitly' },

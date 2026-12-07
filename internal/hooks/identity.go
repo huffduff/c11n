@@ -168,26 +168,48 @@ func (h *Hooks) invite(e *core.RequestEvent) error {
 		}
 	}
 
+	// An owner is not revocable (ADR 0008), so the invite route must not
+	// demote one first, or owner -> client via re-invite would make the
+	// account revocable through the front door.
+	if !superuser && target != nil && target.GetString("role") == "owner" && role != "owner" {
+		return msg(e, http.StatusForbidden, "an owner's role cannot be changed by an invite")
+	}
+
+	invitedBy := ""
+	if caller != nil {
+		invitedBy = caller.Id
+	}
+	target, token, invite, err := h.issueInvite(e.App, email, role, target, invitedBy)
+	if err != nil {
+		return err
+	}
+	return e.JSON(http.StatusOK, map[string]any{
+		"link":      h.inviteLink(e, token),
+		"expiresAt": invite.GetDateTime("expiresAt").Time().UTC().Format(isoLayout),
+		"user":      target.Id,
+		"role":      role,
+	})
+}
+
+// issueInvite is the invite's write path, shared by the route and the
+// `c11n invite` command: create or re-enable the user with role, close their
+// older unused links, mint a new one. Authorization is the caller's job.
+// target is the existing user, or nil.
+func (h *Hooks) issueInvite(app core.App, email, role string, target *core.Record, invitedBy string) (*core.Record, string, *core.Record, error) {
 	if target != nil {
-		// An owner is not revocable (ADR 0008), so the invite route must not
-		// demote one first, or owner -> client via re-invite would make the
-		// account revocable through the front door.
-		if !superuser && target.GetString("role") == "owner" && role != "owner" {
-			return msg(e, http.StatusForbidden, "an owner's role cannot be changed by an invite")
-		}
 		// Targeted UPDATE, never a full-record save: a save built from a
 		// snapshot read before a concurrent revoke would write disabled=false
 		// and the OLD tokenKey back, silently undoing the revoke.
-		if _, err := e.App.DB().
+		if _, err := app.DB().
 			NewQuery("UPDATE users SET role = {:role}, verified = 1, disabled = 0 WHERE id = {:id}").
 			Bind(dbx.Params{"role": role, "id": target.Id}).
 			Execute(); err != nil {
-			return err
+			return nil, "", nil, err
 		}
 	} else {
-		users, err := e.App.FindCollectionByNameOrId("users")
+		users, err := app.FindCollectionByNameOrId("users")
 		if err != nil {
-			return err
+			return nil, "", nil, err
 		}
 		target = core.NewRecord(users)
 		target.Set("email", email)
@@ -198,32 +220,23 @@ func (h *Hooks) invite(e *core.RequestEvent) error {
 		// record still needs one, and a non-guessable value keeps a rollback
 		// from becoming a way in.
 		target.SetPassword(security.RandomStringWithAlphabet(40, passAlphabet))
-		if err := e.App.Save(target); err != nil {
-			return err
+		if err := app.Save(target); err != nil {
+			return nil, "", nil, err
 		}
 	}
 
 	// A re-invite revokes the user's older UNUSED links; otherwise "send me a
 	// fresh link" silently widens the window instead of narrowing it. Runs
 	// before the new row exists, so it cannot mark the new link used.
-	if err := spendUnusedInvites(e.App, target.Id); err != nil {
-		return err
+	if err := spendUnusedInvites(app, target.Id); err != nil {
+		return nil, "", nil, err
 	}
 
-	invitedBy := ""
-	if caller != nil {
-		invitedBy = caller.Id
-	}
-	token, invite, err := h.mintInvite(e.App, email, role, target.Id, invitedBy)
+	token, invite, err := h.mintInvite(app, email, role, target.Id, invitedBy)
 	if err != nil {
-		return err
+		return nil, "", nil, err
 	}
-	return e.JSON(http.StatusOK, map[string]any{
-		"link":      h.inviteLink(e, token),
-		"expiresAt": invite.GetDateTime("expiresAt").Time().UTC().Format(isoLayout),
-		"user":      target.Id,
-		"role":      role,
-	})
+	return target, token, invite, nil
 }
 
 // claim is the single-use claim. Public (no auth): the token in the body is

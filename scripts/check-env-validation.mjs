@@ -14,9 +14,10 @@
 //      knob;
 //   2. with valid values (7 days / 5 hours) those values are honoured;
 //   3. the session cookie's `Secure` flag is Secure by DEFAULT and only an
-//      explicit `http://` public URL turns it off: unset and https leave it
-//      Secure; plain http does not (a forced flag is what broke WebKit sign-in
-//      on the plain-http e2e stack, which sets that http URL explicitly).
+//      `http://` public URL turns it off: unset (on a non-loopback bind) and
+//      https leave it Secure; plain http does not (a forced flag is what broke
+//      WebKit sign-in on the plain-http e2e stack);
+//   4. a public URL that points at the admin listener is refused at start-up.
 //
 // Usage: node scripts/check-env-validation.mjs [--keep] [--port 28196]
 //   C11N_BIN overrides the binary; otherwise .tools/c11n, built by
@@ -215,7 +216,10 @@ async function main() {
   //    (forcing it there is what WebKit refused, silently breaking sign-in).
   fs.rmSync(path.join(SCRATCH, 'pb_data'), { recursive: true, force: true })
   fs.mkdirSync(path.join(SCRATCH, 'pb_data'), { recursive: true })
-  const httpOrigin = `http://127.0.0.1:${PORT}`
+  // Not this script's port: that is the admin listener, and serve refuses a
+  // public URL that points at it. The claim passes the same-origin check on
+  // `sec-fetch-site: same-origin`; the Secure flag follows the scheme alone.
+  const httpOrigin = 'http://review.example'
   const valid = await bootAndMeasure(
     'valid env (http public URL)',
     { C11N_SESSION_TTL_DAYS: '7', C11N_LINK_TTL_HOURS: '5', C11N_PUBLIC_URL: httpOrigin },
@@ -240,7 +244,27 @@ async function main() {
     httpOrigin,
   )
   check(unset.secure, 'an unset public URL still sets the cookie Secure')
-  check(unset.stdout.includes('C11N_PUBLIC_URL') === false, 'an unset public URL emits no warning')
+  check(!unset.stdout.includes('ignoring C11N_'), 'an unset public URL emits no warning')
+
+  // 4. the mistake that motivated the check: a public URL on the admin port.
+  //    serve must refuse to start, naming the admin listener.
+  console.log('\npublic URL on the admin listener (refused)')
+  const refused = await new Promise((resolve) => {
+    const child = spawn(resolvePocketbase(), c11nServeArgs(dirs), {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: c11nServeEnv(repoRoot, PORT, serverEnv({ C11N_PUBLIC_URL: `http://127.0.0.1:${PORT}` })),
+    })
+    let out = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (out += d))
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000)
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      resolve({ code, out })
+    })
+  })
+  check(refused.code !== 0, `serve exits nonzero (got ${refused.code})`)
+  check(refused.out.includes('points at the admin listener'), 'the error names the admin listener')
 }
 
 try {

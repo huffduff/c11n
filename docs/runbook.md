@@ -40,7 +40,7 @@ Naming rules worth knowing:
   else is component-suffixed (`-admin`, `-headless`). A release named `c11n`
   therefore has a StatefulSet `c11n` (there is no `c11n-c11n`). If your release
   is named differently, substitute that fullname; `helm template <release>
-  deploy/helm/c11n --set host=… --set upstream.url=… --set owner.email=… | grep
+  deploy/helm/c11n --set host=… --set upstream.url=… | grep
   '^  name:'` prints the exact set.
 - The **claim** name is derived by Kubernetes from the StatefulSet
   (`<template>-<sts>-<ordinal>`), not chosen by the chart: it changes if you
@@ -73,7 +73,6 @@ helm upgrade --install c11n deploy/helm/c11n \
   --namespace <ns> --create-namespace \
   --set host=review.example.com \
   --set upstream.url=https://staging.example.com \
-  --set owner.email=you@example.com \
   --set ingress.className=traefik \
   --set tls.mode=certManager \
   --set tls.issuer=letsencrypt-prod \
@@ -92,8 +91,9 @@ on k3s and closedcloud does), also set `networkPolicy.additionalAllowedCidrs`
 to the node CIDR / InternalIPs — otherwise the policy 502s it. The cluster
 install script detects that case and does it for you.
 
-Three values are required and the render fails without them (by design, with a
-message naming the value): `host`, `upstream.url`, `owner.email`.
+Two values are required and the render fails without them (by design, with a
+message naming the value): `host`, `upstream.url`. The first owner is not a
+value: create them with `c11n invite` after the install (§2).
 
 Where the environment differs, it is a value — nothing is hardcoded:
 
@@ -105,7 +105,7 @@ Where the environment differs, it is a value — nothing is hardcoded:
 | admin UI TLS | `adminIngress.tls.secretName` (default `<adminHost>-tls`, never the review host's Secret) |
 | storage | `persistence.storageClass` (empty = cluster default), `persistence.size` |
 | the reviewed site | `upstream.url`, `upstream.tls` (`verify`\|`insecure`) |
-| identity | `owner.email`, `session.ttlDays`, `invite.ttlHours`, `invite.ratePerHour` (the cookie is Secure unless `publicUrl` is an explicit http URL) |
+| identity | `session.ttlDays`, `invite.ttlHours`, `invite.ratePerHour` (the cookie is Secure unless `publicUrl` is an explicit http URL) |
 | backups | `backup.cron`, `backup.keep`, `backup.s3.*` |
 | mail (inert until post-MVP) | `smtp.*` |
 | the image | `image.repository`, `image.tag`, `image.digest`, `image.pullPolicy` |
@@ -120,34 +120,43 @@ building the image in-cluster. It pins the image by digest
 masked by `IfNotPresent`, and it leaves the admin Ingress **off**
 (`ADMIN_INGRESS=1` turns it on) — the port-forward below is the default way in.
 
-## 2. Getting the owner link (the only way in)
+## 2. The first owner (the only way in)
 
-There is no password, no sign-up and no admin UI on the review host. The first
-owner is created on the binary's **first HTTP request** (its own startup probe
-on `/api/health` triggers it, and so does any gated page view), and its
-single-use sign-in link is printed to the **container's stdout** — not to the
-database.
+There is no password, no sign-up and no admin UI on the review host, and the
+server **never prints a sign-in link**: a link in the pod log would be a
+working credential in every log pipeline it reaches. A fresh install has no
+users at all. Create the first owner and get their link in the running
+container:
 
 ```sh
-kubectl logs statefulset/c11n -n <ns> -c c11n | grep 'c11n bootstrap'
+kubectl exec statefulset/c11n -n <ns> -c c11n -- \
+  c11n invite you@example.com --role owner
 ```
 
-That prints something like:
+No `--dir` is needed: the container sets `C11N_DATA_DIR=/pb/pb_data`, the
+default data directory of every `c11n` command, and `kubectl exec` inherits
+it. The link is the only thing on stdout (a one-line summary goes to stderr), so
+`LINK=$(kubectl exec … )` works. It is not written to the container log: exec
+output is not container output. The database stores only its sha256; it is
+single use and expires after `invite.ttlHours` (72 h default).
+
+Lost the link, or it expired? Run the command again, without `--role` if you
+like (an existing user keeps their role; a new one becomes a `client`). That
+also closes the user's older unused links.
+
+The start-up log says what to run:
 
 ```
-c11n bootstrap: owner invite for you@example.com (single use, expires in 72h): https://review.example.com/__c11n/auth/#t=…
+c11n 0.40.6 is serving
+  review site: https://review.example.com
+  listening on: http://127.0.0.1:8080
+  upstream (tls=verify): https://staging.example.com
+  get a sign-in link: /usr/local/bin/c11n invite EMAIL --role owner
+  admin UI (superusers only, keep private): http://127.0.0.1:8090/_/
 ```
 
-Copy the whole URL **now**: the raw token exists only in that line (the database
-stores its sha256), it is single use, and it expires after `invite.ttlHours`
-(72 h default).
-
-- Pod already restarted? `kubectl logs c11n-0 -n <ns> -c c11n --previous`.
-- Line gone for good? Ask an existing owner/team member for a fresh link
-  (overlay → Invite), or mint one yourself — see §8.
-- Nothing there yet? The line appears on the first request. The liveness probe
-  on 8090 makes one within seconds once PocketBase is serving; if the pod is
-  not ready, see §9.
+(`listening on` and the admin UI are the pod's own addresses; reach them
+through the Ingress and a port-forward.)
 
 Open the link and click **Continue to review**. The token stays in the URL
 fragment, so a link preview or an email scanner cannot spend it.
@@ -278,7 +287,7 @@ gone; that is expected.
    - **Copy the file in**: `kubectl cp ./pb_backup_….zip <ns>/<pod>:/pb/pb_data/backups/ -c c11n`
      (the pod runs as uid 65532; the directory is writable by it).
 3. Restore. It is asynchronous: PocketBase unpacks the zip and re-execs. Watch
-   for restarts and a second "Server started" line:
+   for restarts and a second "c11n … is serving" banner:
    `kubectl logs -f statefulset/c11n -c c11n`.
 4. Verify: sign in with the owner link from that backup (it was single use, so
    mint a new one — §8), and check the overlays' comments are the expected set.
@@ -290,7 +299,7 @@ gone; that is expected.
 | Secret | Where it lives | How to rotate |
 |---|---|---|
 | S3 access key / secret | chart Secret `c11n-secrets` (from values) | change `backup.s3.accessKey/secretKey`, `helm upgrade --reuse-values --set …`; the hook re-applies settings on the next pod start (it is a one-shot per process) |
-| PocketBase superuser password | the database | admin UI → superuser → change password, or `kubectl exec statefulset/c11n -c c11n -- /usr/local/bin/c11n superuser update <email> <password> --dir=/pb/pb_data` |
+| PocketBase superuser password | the database | admin UI → superuser → change password, or `kubectl exec statefulset/c11n -c c11n -- c11n superuser update <email> <password>` |
 | SMTP password | chart Secret (inert today) | change the value; nothing reads it yet |
 | Session cookies | — | rotate `session.ttlDays` (shorter sessions) and restart; existing cookies keep their original expiry. There is no server-side session revocation: a stolen cookie is valid until it expires. Removing the user does invalidate it (the gate re-reads the user). |
 | Invite links | database rows | they are single use and expire; delete unused rows to revoke them |
@@ -337,21 +346,12 @@ If nobody can sign in (or the owner account is gone), mint one from the pod:
 
 ```sh
 kubectl exec statefulset/c11n -n <ns> -c c11n -- \
-  /usr/local/bin/c11n superuser upsert admin@example.com 'a-long-password' --dir=/pb/pb_data
+  c11n invite you@example.com --role owner
 ```
 
-then invite from the admin API:
-
-```sh
-TOKEN=$(curl -s -X POST http://127.0.0.1:8090/api/collections/_superusers/auth-with-password \
-  -H 'content-type: application/json' \
-  -d '{"identity":"admin@example.com","password":"a-long-password"}' | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
-curl -s -X POST http://127.0.0.1:8090/api/c11n/invite \
-  -H "authorization: $TOKEN" -H 'content-type: application/json' \
-  -d '{"email":"you@example.com","role":"owner"}'
-```
-
-The response carries `link` — open it and click Continue.
+`c11n invite` writes the database directly, so it needs no superuser and no
+port-forward. It skips the inviter role table (ADR 0008) because whoever can
+exec into the pod already holds the database.
 
 ## 9. Troubleshooting
 
@@ -482,8 +482,19 @@ full PVC (`kubectl exec … -- df -h /pb/pb_data`) also fails migrations.
 ### The admin listener will not start
 
 `c11n serve` refuses to start when `--http` and `C11N_ADMIN_ADDR` name the same
-listener, with a message naming both. In the image they are 8080 and 8090; if
-you override one, keep the ports different.
+listener, with a message naming both. The defaults (and the image's) are 8080
+and 8090; if you override one, keep the ports different.
+
+### `c11n invite` says "no c11n schema"
+
+It opened a different database from the server's. Every command defaults to
+`C11N_DATA_DIR` (`/pb/pb_data` in the image); a command run with a different
+environment or an explicit `--dir` creates an empty database elsewhere.
+
+It also refuses a `C11N_PUBLIC_URL` that is not a bare origin
+(`scheme://host[:port]`), or that points a loopback host at the admin port
+(`http://localhost:8090`): that listener has no review routes, so every link
+would 404.
 
 ### PVC pending
 

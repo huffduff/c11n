@@ -34,10 +34,11 @@ there is no second process to shape a workload around. This supersedes the
   - the storage class and size
   - resources, node selectors, tolerations and affinity for the one pod
   - the upstream URL and TLS mode
-  - the bootstrap owner email
   - the optional S3 backup target
   - the optional SMTP settings
   - the optional admin Ingress
+  (The first owner is not a value: `c11n invite --role owner`, ADR 0006.)
+  A startup probe
 
   The chart must work on k3s/Traefik and on ingress-nginx with no template
   changes.
@@ -69,7 +70,7 @@ there is no second process to shape a workload around. This supersedes the
 - Ingress with TLS terminates at the cluster. The public listener speaks
   plain HTTP inside the pod.
 - Configuration comes from values and Secrets: upstream URL, public
-  hostname, SMTP, bootstrap owner email, S3 backup target.
+  hostname, SMTP, S3 backup target.
 - The image is versioned as a whole: the overlay, sign-in page, hooks and
   migrations are baked in, and there is no volume mount like compose uses.
 

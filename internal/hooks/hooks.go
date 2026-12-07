@@ -2,11 +2,8 @@ package hooks
 
 import (
 	"fmt"
-	"strings"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/security"
 )
 
 // Hooks is c11n's server-side behaviour, registered on a PocketBase app.
@@ -16,10 +13,12 @@ type Hooks struct {
 
 // Register installs every route and hook on app. Call it before app.Start.
 //
-// Routes and the bootstrap/backup steps hang off OnServe, which runs after the
+// Routes and the backup settings hang off OnServe, which runs after the
 // migrations have been applied (apis.Serve calls RunAllMigrations first), so
-// the schema is guaranteed to exist: the JS version had no OnServe and had to
-// do this work from "first request" middleware.
+// the schema is guaranteed to exist.
+//
+// There is no first-owner bootstrap: the operator creates the first owner the
+// same way as anyone else, with `c11n invite <email> --role owner`.
 func Register(app core.App, cfg Config) *Hooks {
 	h := &Hooks{cfg: cfg}
 	h.registerRecordHooks(app)
@@ -28,79 +27,16 @@ func Register(app core.App, cfg Config) *Hooks {
 		h.registerIdentityRoutes(se.Router)
 		se.Router.POST("/api/c11n/errors", h.overlayError)
 
-		h.bootstrapOwner(se.App)
 		h.applyBackupSettings(se.App)
 		return se.Next()
 	})
 	return h
 }
 
-// bootstrapOwner creates the first owner on a fresh deployment.
-//
-// `users.createRule` is nil (public signup is closed), so nobody can invite
-// anybody until an owner exists. The chicken-and-egg is broken by the
-// deployment itself: with no owner and C11N_OWNER_EMAIL set, create that user
-// with the owner role and mint one copy-link invite, then PRINT THE LINK so the
-// operator can read it with `kubectl logs`.
-//
-// The invite is a normal row in `invites`: single use, the same TTL as any
-// other and the same verifier. The raw token exists only in this log line; the
-// database stores its sha256. A no-op once an owner exists, so a restart never
-// mints a second owner or link.
-//
-// A failure is an operator problem (bad env, DB locked): it is logged and
-// start-up continues.
-func (h *Hooks) bootstrapOwner(app core.App) {
-	owners, err := app.CountRecords("users", dbx.HashExp{"role": "owner"})
-	if err != nil {
-		app.Logger().Error("c11n bootstrap: failed", "error", err.Error())
-		fmt.Printf("c11n bootstrap: failed: %v\n", err)
-		return
-	}
-	if owners > 0 {
-		return
-	}
-	email := h.cfg.OwnerEmail
-	if email == "" {
-		app.Logger().Info("c11n bootstrap: no owner user and C11N_OWNER_EMAIL is unset; set it to bootstrap the first owner")
-		return
-	}
-
-	token, invite, err := h.createOwner(app, email)
-	if err != nil {
-		app.Logger().Error("c11n bootstrap: failed", "error", err.Error())
-		fmt.Printf("c11n bootstrap: failed: %v\n", err)
-		return
-	}
-
-	// STDOUT ONLY. app.Logger() persists to PocketBase's `_logs` table, so
-	// logging the link there would put a working single-use token in a
-	// queryable table. Stdout is where an operator reads it (kubectl logs,
-	// docker logs) and what e2e/fixtures.ts parses. The logger line keeps the
-	// audit trail (which invite was minted) without the secret.
-	link := h.cfg.PublicURL + "/__c11n/auth/#t=" + token
-	fmt.Printf("c11n bootstrap: owner invite for %s (single use, expires in %dh): %s\n", email, h.cfg.LinkTTLHours, link)
-	app.Logger().Info("c11n bootstrap: owner invite minted", "email", email, "invite", invite.Id)
-}
-
-func (h *Hooks) createOwner(app core.App, email string) (string, *core.Record, error) {
-	users, err := app.FindCollectionByNameOrId("users")
-	if err != nil {
-		return "", nil, err
-	}
-	owner := core.NewRecord(users)
-	owner.Set("email", email)
-	owner.Set("name", strings.SplitN(email, "@", 2)[0])
-	owner.Set("role", "owner")
-	owner.Set("verified", true)
-	// Random, never-shared: password auth is off, and the account must not be
-	// password-guessable anyway.
-	owner.SetPassword(security.RandomStringWithAlphabet(40, passAlphabet))
-	if err := app.Save(owner); err != nil {
-		return "", nil, err
-	}
-	return h.mintInvite(app, email, "owner", owner.Id, "")
-}
+// SetPublicURL replaces C11N_PUBLIC_URL as read by LoadConfig with the value
+// `serve` validated or derived (config.ResolvePublicURL). Call it before the
+// listeners serve: handlers read it without a lock.
+func (h *Hooks) SetPublicURL(u string) { h.cfg.PublicURL = u }
 
 // applyBackupSettings configures PocketBase's scheduled S3 backups from the
 // C11N_BACKUP_* environment. When C11N_BACKUP_CRON is empty the settings are

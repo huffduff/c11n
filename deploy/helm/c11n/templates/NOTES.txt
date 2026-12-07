@@ -2,7 +2,6 @@ c11n is up for {{ .Values.host }}.
 
   URL:        {{ include "c11n.publicUrl" . }}
   upstream:   {{ .Values.upstream.url }}
-  owner:      {{ .Values.owner.email }}
 
 {{ if eq .Values.tls.mode "none" -}}
 TLS: terminated in front of the cluster (tls.mode=none). The public listener
@@ -18,17 +17,16 @@ TLS: cert-manager ({{ .Values.tls.issuer }}) -> Secret {{ include "c11n.tlsSecre
 One workload: StatefulSet {{ include "c11n.fullname" . }} (one pod: PocketBase
 and the proxy in one binary, with pb_data on its own claim).
 
-1. THE OWNER SIGN-IN LINK
-   The first owner is created on the FIRST HTTP REQUEST the binary serves (the
-   startup probe triggers it), and the one-time link is printed to the
-   container's stdout. It is in no other place - copy it now:
+1. THE FIRST OWNER
+   Create the owner and mint their sign-in link in the running pod (it prints
+   the link and nothing else; the server never logs one):
 
-     kubectl logs statefulset/{{ include "c11n.fullname" . }} -c c11n | grep 'c11n bootstrap'
+     kubectl exec statefulset/{{ include "c11n.fullname" . }} -c c11n -- \
+       c11n invite you@example.com --role owner
 
-   The pod is {{ include "c11n.fullname" . }}-0 if you prefer to name it. If it
-   has already restarted, use --previous. The link is single use and expires
-   after {{ .Values.invite.ttlHours }}h; if it is lost, mint another from an
-   owner session (Invite in the overlay) - there is no email channel.
+   Lost the link? Run it again without --role (the role is kept); that also
+   closes the older unused link. Links are single use and expire after
+   {{ .Values.invite.ttlHours }}h.
 
 2. SIGN IN
    Open the link, click "Continue to review". Everyone else is invited from the
@@ -46,7 +44,7 @@ and the proxy in one binary, with pb_data on its own claim).
    superuser from the pod instead:
 
      kubectl exec statefulset/{{ include "c11n.fullname" . }} -c c11n -- \
-       /usr/local/bin/c11n superuser upsert <email> <password> --dir=/pb/pb_data
+       c11n superuser upsert <email> <password>
 
 {{ if .Values.backup.cron -}}
 4. BACKUPS

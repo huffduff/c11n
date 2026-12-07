@@ -152,7 +152,7 @@ spec:
         app.kubernetes.io/name: c11n
         app.kubernetes.io/instance: c11n
       annotations:
-        checksum/config: 5dc0a91000ee6e772be88d017bf6cbb3bc5f980482492f81a2e7c336011511c1
+        checksum/config: 73144879ed5f5c6808b64263e72b68169c101dedaabf47b294a214d5dafd9714
     spec:
       # Nothing in this pod talks to the Kubernetes API, so it has no token to
       # misuse if the container is compromised.
@@ -183,14 +183,14 @@ spec:
           # kubelet exec'ing the first arg ("exec: \"serve\": executable file
           # not found in $PATH", found on k3s before). The absolute path also
           # makes the pod independent of the image's ENTRYPOINT, PATH and
-          # WORKDIR, and the dirs are spelled out so a drifting image CMD
-          # cannot move where the data lives.
+          # WORKDIR. The data directory is C11N_DATA_DIR below, not a --dir
+          # flag, so `kubectl exec ... c11n invite` (which inherits the
+          # container's env) opens the same database with no flag.
           command:
             - /usr/local/bin/c11n
           args:
             - serve
             - --http=0.0.0.0:8080
-            - --dir=/pb/pb_data
           ports:
             - name: http
               containerPort: 8080
@@ -209,11 +209,12 @@ spec:
             # reach it; the NetworkPolicy is what keeps it off the review host.
             - name: C11N_ADMIN_ADDR
               value: "0.0.0.0:8090"
+            # The pb_data claim's mount: the default --dir of every command.
+            - name: C11N_DATA_DIR
+              value: /pb/pb_data
             # The overlay and sign-in page are embedded in the c11n binary, so
             # there is nothing to mount or configure for them.
             # ---- identity (ADR 0006) ----
-            - name: C11N_OWNER_EMAIL
-              value: "owner@example.com"
             # Invite links are absolute: this is the origin they point at, and
             # the session cookie's Secure flag follows its scheme.
             - name: C11N_PUBLIC_URL
@@ -256,8 +257,7 @@ spec:
           #
           # The startupProbe gates the liveness probe while the first boot
           # applies migrations (generous: this is the migration window, not a
-          # hang). Its first request is also what creates the first owner and
-          # prints the one-time link (NOTES.txt, runbook section 2).
+          # hang).
           startupProbe:
             httpGet:
               path: /api/health

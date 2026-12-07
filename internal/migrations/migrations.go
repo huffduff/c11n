@@ -90,7 +90,7 @@ func up(app core.App) error {
 }
 
 // migrateUsers closes signup, adds the identity columns and turns passwords
-// off. Users are created only by the invite route, the bootstrap owner, or a
+// off. Users are created only by an invite (the route or `c11n invite`) or a
 // superuser, and sign in with the magic link (ADR 0006). `password` stays in
 // the schema because PocketBase requires it on auth records.
 func migrateUsers(app core.App, users *core.Collection) error {

@@ -15,7 +15,7 @@ ADR 0011).
 
 ---
 
-## 1. Configure the upstream and the first owner
+## 1. Configure the upstream
 
 Navigate to `deploy/` and copy the example environment file:
 
@@ -37,18 +37,17 @@ C11N_UPSTREAM=http://demo:5173
 C11N_UPSTREAM=https://staging.example.com
 ```
 
-Then set the identity values:
+Then set the origin reviewers will use:
 
 ```bash
-# The first owner. Its one-time sign-in link is printed to the c11n log.
-C11N_OWNER_EMAIL=you@example.com
-
-# The origin reviewers will use. Invite links are built from it.
+# The PUBLIC port (8080), never the admin 8090. Invite links are built from it.
 C11N_PUBLIC_URL=http://localhost:8080
 ```
 
-The session cookie's `Secure` flag is Secure by default: only an explicit
-`http://` `C11N_PUBLIC_URL` turns it off (unset, empty and https all keep it).
+The session cookie's `Secure` flag is Secure by default: only an `http://`
+public URL turns it off. That is an explicit `C11N_PUBLIC_URL`, or, when it is
+unset, a loopback `--http` (a local run). Unset on any other bind, and https,
+keep it Secure.
 The local stack is http, so its cookie is not Secure — Chromium would accept
 either on `localhost`, WebKit (hence the WebKit e2e project) only accepts the
 matching one. That is why the stack sets this http URL explicitly rather than
@@ -70,14 +69,15 @@ Services will be available at:
 
 ---
 
-## 3. Sign in as the owner
+## 3. Become the owner
 
-There is no password and no sign-up form. On a fresh database the server
-creates the owner account and writes a single-use sign-in link to its log:
+There is no password and no sign-up form, and the server never writes a
+sign-in link to its log. Create yourself as the owner and get your link in
+one command (the link is the only thing it prints on stdout):
 
 ```bash
-docker compose logs c11n | grep "c11n bootstrap"
-# c11n bootstrap: owner invite for you@example.com (single use, expires in 72h): http://localhost:8080/__c11n/auth/#t=...
+docker compose exec c11n c11n invite you@example.com --role owner
+# http://localhost:8080/__c11n/auth/#t=...
 ```
 
 Open that link. It shows "Continue to review", which signs you in, sets the
@@ -86,8 +86,9 @@ works once; a second visit shows the sign-in page and asks for a new link.
 The token is in the URL fragment, so no server (and no log) sees it, and the
 page removes it from the address bar as soon as it has been read.
 
-Treat the log line as a credential: it is the only copy of the token, and the
-database stores just its hash.
+Treat the link as a credential: the database stores just the token's hash.
+Lost it? Run the command again (`--role` can be left off: an existing user
+keeps their role); that also closes the older unused link.
 
 ---
 
@@ -108,7 +109,8 @@ Roles (ADR 0008):
 The invitee opens the link, is signed in as themselves, and lands on the page
 they were invited to. Links expire after `C11N_LINK_TTL_HOURS` (72 by default)
 and are single use; a team or owner member can mint a fresh one for an existing
-account at any time.
+account at any time, and so can an operator with `c11n invite <email>
+[--role …]`.
 
 ---
 
@@ -146,11 +148,26 @@ off.
 
 ## Running without Docker
 
+The binary needs no port or URL settings for a local run: the review site is
+`--http` (default `127.0.0.1:8080`), the admin UI is `C11N_ADMIN_ADDR`
+(default `127.0.0.1:8090`), and with `C11N_PUBLIC_URL` unset a loopback
+`--http` is used as the origin.
+
+```bash
+C11N_UPSTREAM=http://localhost:5173 ./c11n serve
+# in another shell (it prints the link; the banner shows this command):
+./c11n invite you@example.com --role owner
+```
+
+Every command uses the same data directory: `C11N_DATA_DIR` if set, else
+`pb_data` next to the binary. With a non-default `--dir` or `--http`, pass it
+to `invite` too (the banner's command includes it).
+
 The e2e suite runs the same stack from native binaries:
 
 ```bash
 scripts/stack.sh up     # c11n public :18080, raw PocketBase :18090, demo :15173
-# the bootstrap owner is owner@c11n.test; its link is in .stack/c11n.log
+C11N_PUBLIC_URL=http://127.0.0.1:18080 C11N_DATA_DIR=.stack/pb_data .tools/c11n invite you@example.com --role owner
 scripts/stack.sh down
 ```
 

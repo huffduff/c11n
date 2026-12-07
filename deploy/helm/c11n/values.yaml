@@ -14,7 +14,10 @@
 #
 #   host: review.example.com
 #   upstream.url: https://staging.example.com
-#   owner.email: owner@example.com
+#
+# Then mint the first owner's sign-in link in the pod (NOTES.txt):
+#
+#   kubectl exec statefulset/c11n -c c11n -- c11n invite you@example.com --role owner
 #
 # Everything else has a working default. See docs/runbook.md.
 
@@ -70,12 +73,6 @@ upstream:
   tls: verify
 
 # ---- identity (ADR 0006) ---------------------------------------------------
-owner:
-  # REQUIRED. The first owner, created on the first request against a fresh
-  # database; its one-time sign-in link is printed to the c11n log (see
-  # NOTES.txt). Empty is refused at render time.
-  email: ""
-
 session:
   # Session cookie lifetime in days (C11N_SESSION_TTL_DAYS, 1..400). The
   # session renews while in use; owner/team revoke is the way to end one.

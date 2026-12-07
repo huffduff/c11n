@@ -30,9 +30,8 @@ services:
       - C11N_UPSTREAM_TLS=${C11N_UPSTREAM_TLS:-verify}
 
       # ---- identity (ADR 0006) ----
-      # The first owner is created on a fresh database and its one-time sign-in
-      # link is printed to the container log; see docs/quickstart.md.
-      - C11N_OWNER_EMAIL=${C11N_OWNER_EMAIL:-owner@example.com}
+      # The first owner: `docker compose exec c11n c11n invite you@example.com
+      # --role owner` (docs/quickstart.md).
       # Invite links are built from this origin, and the session cookie is
       # Secure exactly when it is https.
       - C11N_PUBLIC_URL=${C11N_PUBLIC_URL:-http://localhost:8080}

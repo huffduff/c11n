@@ -106,8 +106,12 @@ RUN apk add --no-cache libcap \
  && test -z "$(getcap /usr/local/bin/c11n)" \
  && apk del libcap >/dev/null
 
+# C11N_DATA_DIR is the default --dir for every command (serve, invite,
+# superuser, migrate), so `kubectl exec ... c11n invite <email>` opens the
+# server's database without a flag.
 ENV TZ=UTC \
-    C11N_ADMIN_ADDR=0.0.0.0:8090
+    C11N_ADMIN_ADDR=0.0.0.0:8090 \
+    C11N_DATA_DIR=/pb/pb_data
 
 # 8080 is the public proxy (the review host); 8090 is the raw PocketBase mux
 # (admin UI, superuser API) and must never be published by the review Ingress.
@@ -120,4 +124,4 @@ EXPOSE 8080 8090
 # file not found in $PATH` crash-loop this chart hit on k3s before.
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/c11n"]
-CMD ["serve", "--http=0.0.0.0:8080", "--dir=/pb/pb_data"]
+CMD ["serve", "--http=0.0.0.0:8080"]

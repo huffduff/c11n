@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { EXTERNAL, inviteAs, invitesFor, readCreds, stackLog, superuserTokenFor } from '../fixtures'
+import { EXTERNAL, cliInvite, inviteAs, invitesFor, readCreds, stackLog, superuserTokenFor } from '../fixtures'
 
 /**
  * I3 (security review) — a raw magic token must never reach a log table.
@@ -8,13 +8,14 @@ import { EXTERNAL, inviteAs, invitesFor, readCreds, stackLog, superuserTokenFor 
  * PocketBase persists to `_logs`, and PocketBase's request logger stores every
  * request URL — so a `?t=<token>` link was written to `_logs` on every open.
  *
- * The fixes are (a) stdout only for the one-time bootstrap link, and (b) the
- * token moved out of the request entirely: links carry it in the URL fragment
- * (`#t=`), which browsers never send, and the single-use claim is a POST body.
+ * The fixes are (a) no link in any server log at all: the bootstrap only
+ * creates the owner, and the operator mints a link with `c11n invite`, whose
+ * output goes to their own terminal, and (b) the token moved out of the
+ * request entirely: links carry it in the URL fragment (`#t=`), which browsers
+ * never send, and the single-use claim is a POST body.
  *
- * These specs read `_logs` as superuser and assert that no raw token value
- * appears anywhere in it, and that the operator can still find the bootstrap
- * link in stdout (`.stack/c11n.log`).
+ * These specs read `_logs` as superuser and the server's stdout
+ * (`.stack/c11n.log`) and assert that no raw token value appears in either.
  */
 
 /**
@@ -41,21 +42,18 @@ async function allLogs(request: import('@playwright/test').APIRequestContext): P
 }
 
 test.describe('I3 raw tokens never reach the log tables', () => {
-  // The first spec reads the bootstrap line out of the LOCAL stack log; in
-  // external mode that log is `kubectl logs` on a pod this suite cannot read.
+  // The first spec runs the local `c11n invite` and reads the LOCAL stack
+  // log; in external mode that log is `kubectl logs` on a pod this suite
+  // cannot read.
   // (The claim/legacy specs below would work, but keeping the file together
   // is simpler than half-running a file about log contents.)
   test.skip(EXTERNAL, 'reads the local stack log; use kubectl logs on the cluster')
 
-  test('the bootstrap link is printed to stdout and its token is in no log row', async ({
-    request,
-  }) => {
-    const stdout = stackLog('c11n')
-    // Links are minted as .../__c11n/auth/#t=<token>: the fragment is never
-    // sent to a server, so neither the request log nor the referer can see it.
-    const match = stdout.match(/__c11n\/auth\/#t=([A-Za-z0-9_-]{43})/)
-    expect(match, 'the bootstrap link must be in .stack/c11n.log in fragment form').not.toBeNull()
-    const token = match![1]
+  test('a c11n invite token reaches neither the server stdout nor a log row', async ({ request }) => {
+    const { token } = cliInvite(`i3-cli-${Date.now()}@example.test`)
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(stackLog('c11n')).not.toContain(token)
+    expect(stackLog('c11n')).not.toMatch(/#t=/)
     expect(await allLogs(request)).not.toContain(token)
   })
 

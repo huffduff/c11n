@@ -30,18 +30,12 @@ type Config struct {
 	// AdminAddr is the raw PocketBase listener (C11N_ADMIN_ADDR): admin UI,
 	// superuser API and every PocketBase route at its normal root paths.
 	AdminAddr string
-	// OverlayDir is served at /__c11n/ (C11N_OVERLAY_DIR).
-	OverlayDir string
-	// SigninDir is served at /__c11n/auth/ (C11N_SIGNIN_DIR). It is public.
-	SigninDir string
 }
 
 // Defaults mirror the Caddyfile's per-site options.
 const (
 	DefaultAdminAddr  = "127.0.0.1:8090"
 	DefaultPublicAddr = "127.0.0.1:8090"
-	DefaultOverlay    = "/srv/overlay"
-	DefaultSignin     = "/srv/signin"
 )
 
 // Load reads and validates the environment. getenv is os.Getenv in the binary
@@ -157,33 +151,10 @@ func load(getenv func(string) string) (*Config, error) {
 		return nil, fmt.Errorf("C11N_ADMIN_ADDR %q is not host:port: %v", adminAddr, err)
 	}
 
-	overlayDir := getenv("C11N_OVERLAY_DIR")
-	if overlayDir == "" {
-		overlayDir = DefaultOverlay
-	}
-	signinDir := getenv("C11N_SIGNIN_DIR")
-	if signinDir == "" {
-		signinDir = DefaultSignin
-	}
-	for _, dir := range []struct{ name, path string }{
-		{"C11N_OVERLAY_DIR", overlayDir},
-		{"C11N_SIGNIN_DIR", signinDir},
-	} {
-		info, err := os.Stat(dir.path)
-		if err != nil {
-			return nil, fmt.Errorf("%s %q: %v", dir.name, dir.path, err)
-		}
-		if !info.IsDir() {
-			return nil, fmt.Errorf("%s %q is not a directory", dir.name, dir.path)
-		}
-	}
-
 	return &Config{
 		Upstream:    upstream,
 		UpstreamTLS: tlsMode,
 		AdminAddr:   adminAddr,
-		OverlayDir:  overlayDir,
-		SigninDir:   signinDir,
 	}, nil
 }
 

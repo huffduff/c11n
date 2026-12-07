@@ -1,9 +1,9 @@
 # c11n: one image for one reviewed site.
 #
-# The image is ONE Go binary (`c11n`) built from server/, plus the static
-# assets it serves: the overlay bundle (built from packages/overlay), the
-# sign-in page (packages/signin). The PocketBase hooks and the schema are Go
-# (server/internal/hooks, server/internal/migrations) and compiled in. There is
+# The image is ONE Go binary (`c11n`) with everything compiled in: the overlay
+# bundle (built from packages/overlay and //go:embed-ed by it), the sign-in
+# page (packages/signin, embedded the same way), and the PocketBase hooks and
+# schema (internal/hooks, internal/migrations). There is
 # no Caddy, no xcaddy, no separate PocketBase release zip: PocketBase is a Go
 # module compiled into the binary.
 #
@@ -13,7 +13,8 @@
 #
 # Three stages:
 #   1. overlay - node builds packages/overlay/dist from the workspace
-#   2. build   - go compiles the static binary (CGO_ENABLED=0, pure Go sqlite)
+#   2. build   - go compiles the static binary (CGO_ENABLED=0, pure Go sqlite),
+#                embedding the overlay dist from stage 1
 #   3. runtime - alpine + ca-certificates + tzdata + the binary. Non-root,
 #                read-only-rootfs ready, no file capabilities.
 #
@@ -54,14 +55,20 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
 ARG GO_VERSION
 ARG TARGETOS
 ARG TARGETARCH
-WORKDIR /src/server
+WORKDIR /src
 
 # go.mod/go.sum first: the module download layer survives source edits.
-COPY server/go.mod server/go.sum ./
+COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
-COPY server ./
+COPY cmd ./cmd
+COPY internal ./internal
+# The embedded assets: the sign-in page, and the overlay package's Go file plus
+# the bundle stage 1 built (packages/overlay/dist is not in git or the context).
+COPY packages/signin ./packages/signin
+COPY packages/overlay/embed.go ./packages/overlay/embed.go
+COPY --from=overlay /src/packages/overlay/dist ./packages/overlay/dist
 # -trimpath and -s -w: no build paths and no symbol table in what we ship.
 # CGO_ENABLED=0 is load-bearing: PocketBase's sqlite driver is modernc.org/sqlite
 # (pure Go), so the binary is static and needs no libc in the runtime image.
@@ -79,17 +86,14 @@ ARG ALPINE_VERSION
 # assertion below adds libcap for one layer and removes it again.
 # hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates tzdata \
- && mkdir -p /pb/pb_data /srv/overlay /srv/signin \
+ && mkdir -p /pb/pb_data \
  && addgroup -g 65532 -S nonroot \
  && adduser -u 65532 -S -G nonroot -H -s /sbin/nologin nonroot \
  && chown 65532:65532 /pb/pb_data
 
-# The binary (static, root-owned, world-readable/executable), then the static
-# assets at the paths the binary's defaults name: the chart and compose need no
-# env override for them.
+# The binary (static, root-owned, world-readable/executable). The overlay and
+# sign-in page are inside it: nothing else to copy or mount.
 COPY --from=build --chmod=0755 /out/c11n /usr/local/bin/c11n
-COPY --from=overlay /src/packages/overlay/dist /srv/overlay
-COPY packages/signin /srv/signin
 
 # No file capabilities. The old Caddy image had cap_net_bind_service set on the
 # binary by its base image, and a pod with `capabilities.drop: [ALL]` failed with
@@ -103,9 +107,7 @@ RUN apk add --no-cache libcap \
  && apk del libcap >/dev/null
 
 ENV TZ=UTC \
-    C11N_ADMIN_ADDR=0.0.0.0:8090 \
-    C11N_OVERLAY_DIR=/srv/overlay \
-    C11N_SIGNIN_DIR=/srv/signin
+    C11N_ADMIN_ADDR=0.0.0.0:8090
 
 # 8080 is the public proxy (the review host); 8090 is the raw PocketBase mux
 # (admin UI, superuser API) and must never be published by the review Ingress.

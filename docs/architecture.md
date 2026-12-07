@@ -36,7 +36,7 @@ stakeholder ──▶ c11n binary (public :8080)
 
 ### 1. The c11n binary (delivery, identity enforcement and backend)
 
-The Go binary `server/cmd/c11n` embeds PocketBase 0.40.6 as a library and
+The Go binary `cmd/c11n` embeds PocketBase 0.40.6 as a library and
 serves the public listener. It injects
 `<script src="/__c11n/overlay.js" defer></script>` into proxied HTML
 responses, streams the body, and decides by the **response**
@@ -63,12 +63,12 @@ PocketBase, compiled into the `c11n` binary as a Go library (ADR 0011),
 provides SQLite storage, admin UI and realtime SSE subscriptions. c11n's own
 behaviour on top of it is plain Go, compiled into the same binary:
 
-- `server/internal/hooks` — the identity routes that mint magic-link sessions
+- `internal/hooks` — the identity routes that mint magic-link sessions
   (`identity.go`), the comment/reply guards and the `seq` counter
   (`records.go`), the error beacon (`errors.go`), and the first-owner bootstrap
   and backup settings (`hooks.go`). Its `C11N_*` environment is read once at
   start-up (`config.go`).
-- `server/internal/migrations` — the schema as code, one migration in its final
+- `internal/migrations` — the schema as code, one migration in its final
   state (the project is greenfield, so there is no history to replay).
 
 There is no hooks or migrations directory to ship, mount or point a flag at.

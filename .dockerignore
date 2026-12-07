@@ -3,7 +3,11 @@
 # not name is excluded, so an edit to a test or a log never invalidates a layer.
 #
 # Never exclude: package.json, package-lock.json, packages/overlay (built in the
-# image), packages/signin, or server/ (the binary, hooks and schema included).
+# image), packages/signin, go.mod, go.sum, cmd/ or internal/ (the binary, hooks
+# and schema included).
+#
+# `dist` is excluded below on purpose: the overlay stage rebuilds
+# packages/overlay/dist and the build stage copies it from that stage.
 
 # Dependencies and installs (rebuilt inside the image)
 node_modules

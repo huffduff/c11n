@@ -5,13 +5,13 @@ no build step: `index.html` and `signin.css` are the whole thing.
 
 ## This directory is PUBLIC
 
-`C11N_SIGNIN_DIR` is served by the c11n binary at `/__c11n/auth/*` (its
-built-in static handler, not a config file), and that route is deliberately
+The files named in `embed.go` are compiled into the c11n binary and served at
+`/__c11n/auth/*` (its built-in static handler, not a config file), and that route is deliberately
 outside the session gate: an unauthenticated visitor is exactly who the page
 is for. **Everything in this directory is served to anonymous visitors.** Put
 nothing here that you would not publish — no source maps, no `.env`, no notes,
-no build output. That includes this README: `/__c11n/auth/README.md` is
-reachable.
+no build output. Only files listed in the `//go:embed` line of `embed.go` are
+served, so a new file must be added there to ship (this README is not served).
 
 ## How it works
 

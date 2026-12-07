@@ -8,13 +8,14 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 
-	"github.com/huffduff/c11n/server/internal/hooks"
-	_ "github.com/huffduff/c11n/server/internal/migrations"
+	"github.com/huffduff/c11n/internal/hooks"
+	_ "github.com/huffduff/c11n/internal/migrations"
 )
 
 // The integration test boots a real embedded PocketBase with c11n's Go hooks
@@ -83,8 +84,8 @@ func newRepoProxy(t *testing.T, app *pocketbase.PocketBase, pb http.Handler, ups
 	h, err := New(Options{
 		PocketBase: pb,
 		Upstream:   target,
-		OverlayDir: t.TempDir(),
-		SigninDir:  t.TempDir(),
+		Overlay:    fstest.MapFS{},
+		Signin:     fstest.MapFS{},
 	})
 	if err != nil {
 		t.Fatal(err)

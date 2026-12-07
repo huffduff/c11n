@@ -5,10 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -62,28 +61,20 @@ func (p *routesPB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newRoutes(t *testing.T, pb http.Handler) (*Handler, http.Handler) {
 	t.Helper()
-	overlayDir := t.TempDir()
-	signinDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(overlayDir, "overlay.js"), []byte("/* overlay */"), 0o600); err != nil {
-		t.Fatal(err)
+	overlayFS := fstest.MapFS{
+		"overlay.js": {Data: []byte("/* overlay */")},
 	}
-	if err := os.WriteFile(filepath.Join(signinDir, "index.html"), []byte("<html>sign in</html>"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(signinDir, "signin.css"), []byte("body{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(signinDir, ".env"), []byte("SECRET=1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(signinDir, "sub"), 0o700); err != nil {
-		t.Fatal(err)
+	signinFS := fstest.MapFS{
+		"index.html": {Data: []byte("<html>sign in</html>")},
+		"signin.css": {Data: []byte("body{}")},
+		".env":       {Data: []byte("SECRET=1")},
+		"sub/x.txt":  {Data: []byte("x")},
 	}
 	up, err := url.Parse("http://upstream.invalid")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := New(Options{PocketBase: pb, Upstream: up, OverlayDir: overlayDir, SigninDir: signinDir})
+	h, err := New(Options{PocketBase: pb, Upstream: up, Overlay: overlayFS, Signin: signinFS})
 	if err != nil {
 		t.Fatal(err)
 	}

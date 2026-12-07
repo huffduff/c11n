@@ -17,7 +17,7 @@ import (
 	// registered by importing this package; pocketbase.New does it for the binary.
 	_ "github.com/pocketbase/pocketbase/migrations"
 
-	_ "github.com/huffduff/c11n/server/internal/migrations"
+	_ "github.com/huffduff/c11n/internal/migrations"
 )
 
 type env struct {

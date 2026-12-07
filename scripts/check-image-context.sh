@@ -9,7 +9,7 @@
 #     set of workspace manifests and packages/overlay. A COPY that forgets a
 #     workspace manifest, or a .dockerignore entry that excludes a source dir,
 #     only shows up as a failed `docker build` in CI.
-#   * build   - `go build ./cmd/c11n` in a copy of server/. A missing file, a
+#   * build   - `go build ./cmd/c11n` in a copy of the Go tree + embedded assets. A missing file, a
 #     dependency that only exists in a sibling module, or a CGO assumption only
 #     shows up on the builder.
 #
@@ -42,7 +42,11 @@ COPY_PATHS=(
 	examples/demo-go-server/go.mod
 	e2e/package.json
 	packages/overlay
-	server
+	packages/signin
+	go.mod
+	go.sum
+	cmd
+	internal
 )
 
 command -v npm >/dev/null || { log "error: npm is not on PATH"; exit 1; }
@@ -96,15 +100,16 @@ if [ ! -s "$WORK/packages/overlay/dist/overlay.js" ]; then
 fi
 
 # ---- the c11n binary --------------------------------------------------------
-# deploy/c11n/Dockerfile does `COPY server ./` then
+# deploy/c11n/Dockerfile copies go.mod, cmd, internal, packages/signin and the
+# overlay's embed.go + built dist, then
 # `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/c11n ./cmd/c11n`
-# from /src/server. Reproduce that from the copy: same cwd, same flags, only
+# from /src. The overlay and sign-in page are //go:embed-ed. Reproduce that from the copy: same cwd, same flags, only
 # what the Dockerfile COPYs. CGO_ENABLED=0 is the image's promise (modernc
 # sqlite is pure Go); if it ever stops being true, this fails here.
-log "check-image-context: building server/cmd/c11n from the copied server/"
-if ! ( cd "$WORK/server" \
+log "check-image-context: building cmd/c11n from the copied tree"
+if ! ( cd "$WORK" \
 	&& CGO_ENABLED=0 GOFLAGS=-mod=mod go build -trimpath -ldflags="-s -w" -o "$WORK/c11n" ./cmd/c11n ); then
-	log "error: the c11n binary does not build from the copied server/ tree; check the Dockerfile's COPY set and WORKDIR"
+	log "error: the c11n binary does not build from the copied tree; check the Dockerfile's COPY set and WORKDIR"
 	exit 1
 fi
 if [ ! -s "$WORK/c11n" ]; then

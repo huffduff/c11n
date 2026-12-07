@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 
-	"github.com/huffduff/c11n/server/internal/staticfs"
+	"github.com/huffduff/c11n/internal/staticfs"
 )
 
 const (
@@ -27,8 +29,10 @@ type Options struct {
 	PocketBase  http.Handler
 	Upstream    *url.URL
 	InsecureTLS bool
-	OverlayDir  string
-	SigninDir   string
+	// Overlay is the overlay bundle, served at /__c11n/. Signin is the public
+	// sign-in page, served at /__c11n/auth/. Both are embedded in the binary.
+	Overlay fs.FS
+	Signin  fs.FS
 }
 
 // Handler is the public listener's route table. ServeHTTP reads top to bottom
@@ -41,22 +45,17 @@ type Handler struct {
 	signin   *staticfs.Handler
 }
 
-// New validates the static roots and builds the route table.
+// New builds the route table.
 func New(opts Options) (*Handler, error) {
-	overlay, err := staticfs.New(opts.OverlayDir)
-	if err != nil {
-		return nil, err
-	}
-	signin, err := staticfs.New(opts.SigninDir)
-	if err != nil {
-		return nil, err
+	if opts.Overlay == nil || opts.Signin == nil {
+		return nil, errors.New("proxy: Overlay and Signin file systems are required")
 	}
 	return &Handler{
 		pb:       opts.PocketBase,
 		gate:     NewGate(opts.PocketBase),
 		upstream: NewUpstream(opts.Upstream, opts.InsecureTLS),
-		overlay:  overlay,
-		signin:   signin,
+		overlay:  staticfs.New(opts.Overlay),
+		signin:   staticfs.New(opts.Signin),
 	}, nil
 }
 
@@ -113,7 +112,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. The static sign-in page (public). C11N_SIGNIN_DIR is public: nothing
+	// 5. The static sign-in page (public). The sign-in page is public: nothing
 	// private belongs there.
 	if strings.HasPrefix(p, authPrefix+"/") {
 		h.withCacheControl(w, func(w http.ResponseWriter) {

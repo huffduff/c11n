@@ -209,8 +209,8 @@ spec:
             # reach it; the NetworkPolicy is what keeps it off the review host.
             - name: C11N_ADMIN_ADDR
               value: "0.0.0.0:8090"
-            # C11N_OVERLAY_DIR and C11N_SIGNIN_DIR are baked into the image
-            # (/srv/overlay, /srv/signin) because the assets ship with it.
+            # The overlay and sign-in page are embedded in the c11n binary, so
+            # there is nothing to mount or configure for them.
             # ---- identity (ADR 0006) ----
             - name: C11N_OWNER_EMAIL
               value: "owner@example.com"

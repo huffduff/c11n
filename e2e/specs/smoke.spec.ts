@@ -113,8 +113,6 @@ test.describe('c11n env validation', () => {
       C11N_UPSTREAM: 'http://127.0.0.1:9',
       C11N_UPSTREAM_TLS: 'verify',
       C11N_ADMIN_ADDR: `127.0.0.1:${adminPort}`,
-      C11N_OVERLAY_DIR: path.join(repoRoot, 'packages', 'overlay', 'dist'),
-      C11N_SIGNIN_DIR: path.join(repoRoot, 'packages', 'signin'),
     }
     for (const [key, value] of Object.entries(extra)) {
       if (value === undefined) delete env[key]
@@ -167,10 +165,6 @@ test.describe('c11n env validation', () => {
     await expectRefusal({ C11N_UPSTREAM_TLS: 'nope' }, 'C11N_UPSTREAM_TLS must be')
   })
 
-  test('rejects a missing overlay or sign-in dir', async () => {
-    await expectRefusal({ C11N_OVERLAY_DIR: path.join(repoRoot, '.stack', 'no-such-overlay') }, 'C11N_OVERLAY_DIR')
-    await expectRefusal({ C11N_SIGNIN_DIR: path.join(repoRoot, '.stack', 'no-such-signin') }, 'C11N_SIGNIN_DIR')
-  })
 
   test('rejects a public listener that is also the admin address', async () => {
     const port = await freePort()

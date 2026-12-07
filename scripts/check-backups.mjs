@@ -3,7 +3,7 @@
 //
 // Two different things are proven here, because they fail in different ways:
 //
-//  1. CONFIGURATION (5.4). the binary (server/internal/hooks) applies settings.backups
+//  1. CONFIGURATION (5.4). the binary (internal/hooks) applies settings.backups
 //     from C11N_BACKUP_* on the first request. A scratch PocketBase boots with
 //     the real migrations and hooks, and the superuser settings API is asked
 //     what it actually stored: cron, keep, S3 bucket/endpoint/region and

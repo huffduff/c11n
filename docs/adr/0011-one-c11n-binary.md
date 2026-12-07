@@ -50,9 +50,9 @@ assessment's point 3 under "Where Caddy genuinely helped").
 | 2 | every remaining path except `/__c11n/auth/*` | In-process session gate: calls the JS `/api/c11n/session` hook; 2xx continues, anything else (302 to the sign-in page for HTML, 401 for APIs) is relayed verbatim. |
 | 3 | `/__c11n/auth/magic` | Static 302 to `/__c11n/auth/?reason=legacy`; never reaches PocketBase, whose request log would store the `?t=` token. |
 | 4 | `/__c11n/auth/{claim,logout,renew}` | Rewritten to the hook routes `/api/c11n/auth/{…}`, outside the gate; `Cache-Control: private, no-store`. |
-| 5 | `/__c11n/auth/*` | Static sign-in page (`C11N_SIGNIN_DIR`), public, `private, no-store`. |
+| 5 | `/__c11n/auth/*` | Static sign-in page (embedded from `packages/signin`), public, `private, no-store`. |
 | 6 | `/__c11n/pb/*` | Allow-list; token-minting routes 403; unknown routes 404; `Authorization` set from the first `c11n_session` cookie (a client header is overwritten); `private, no-store`. |
-| 7 | `/__c11n/*` | Overlay bundle (`C11N_OVERLAY_DIR`). |
+| 7 | `/__c11n/*` | Overlay bundle (embedded from `packages/overlay/dist`). |
 | 8 | everything else | Reverse proxy to `C11N_UPSTREAM` with the header policy and streaming HTML injection. |
 
 Two listeners, one process:

@@ -28,11 +28,13 @@ Same-origin by construction: no CORS, no third-party cookies, SSE just works.
 
 ## Repo layout
 
-- `server/` — the `c11n` Go binary: config, proxy, session gate, injection,
-  static files, PocketBase embedded, and c11n's hooks and schema as Go
-  (`internal/hooks`, `internal/migrations`)
-- `packages/overlay/` — Vue 3 overlay, built as a single IIFE bundle
-- `packages/signin/` — the static sign-in page at `/__c11n/auth/`
+- `cmd/c11n/`, `internal/` — the `c11n` Go binary: config, proxy, session gate,
+  injection, static files, PocketBase embedded, and c11n's hooks and schema as
+  Go (`internal/hooks`, `internal/migrations`)
+- `packages/overlay/` — Vue 3 overlay, built as a single IIFE bundle and
+  embedded in the binary (`embed.go`)
+- `packages/signin/` — the static sign-in page at `/__c11n/auth/`, embedded in
+  the binary (`embed.go`)
 - `deploy/` — the one image (`deploy/c11n`), Docker Compose (dev) and the Helm
   chart
 - `examples/demo-vue/` — demo Vue Router app to review
@@ -54,9 +56,9 @@ See [docs/quickstart.md](docs/quickstart.md) for user setup and details.
 ```bash
 asdf install          # nodejs and golang from .tool-versions
 npm install
-npm run build         # builds packages/overlay → dist/overlay.js
+npm run build         # builds packages/overlay → dist/overlay.js (the Go build embeds it)
 npm test
-cd server && go test ./...   # the binary: config, gate, proxy, injection
+go test ./...         # the binary: config, gate, proxy, injection (needs the build above)
 ```
 
 `scripts/fetch-tools.sh` builds `.tools/c11n`; `scripts/stack.sh up` runs the

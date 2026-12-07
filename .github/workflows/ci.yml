@@ -5,8 +5,9 @@
 #     supply-chain pins (scripts/check-pins.mjs, including the one image's
 #     Dockerfile ARGs); uploads the built overlay.js as an artifact. Also lints
 #     the workflows.
-#   - server:  the Go half. gofmt, go vet and `go test -race` on server/, which
-#     is the binary the e2e job and the image run.
+#   - server:  the Go half. gofmt, go vet and `go test -race` on the repo-root
+#     Go module, which is the binary the e2e job and the image run. The overlay
+#     and sign-in page are //go:embed-ed, so the overlay is built first.
 #   - e2e:     the real verification. Runs the whole Playwright suite against
 #     the full stack (one c11n binary + an upstream) once per fixture:
 #     `vite` (dev server) and `go` (the production topology) run the demo
@@ -47,7 +48,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Supply-chain pins, checked without a browser or a stack: server/go.mod,
+      # Supply-chain pins, checked without a browser or a stack: go.mod,
       # the SDK pair, .tool-versions and the one image's Dockerfile ARGs must
       # agree. (scripts/check-pins.mjs; no deps, milliseconds.)
       - name: Check supply-chain pins
@@ -82,8 +83,8 @@ jobs:
           if-no-files-found: error
 
   # The Go half: the binary the e2e suite and the image run. Everything here
-  # gates on server/ alone, so a proxy/config change fails in ~a minute instead
-  # of after a browser install.
+  # gates on the Go module (plus the overlay build it embeds), so a proxy/config
+  # change fails in ~a minute instead of after a browser install.
   #
   # `go test -race` matters more than it looks: the gate calls the session hook
   # in-process while PocketBase serves, and D3 keeps the hooks in goja, so a
@@ -94,19 +95,31 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # packages/overlay/dist is //go:embed-ed: without it the Go packages do
+      # not compile (gofmt does not care, vet and test do).
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: npm
+
+      - name: Build overlay bundle (embedded by the binary)
+        run: |
+          npm ci
+          npm run build
+
       # setup-go reads `.tool-versions` (asdf format); module cache keyed on
-      # server/go.sum so a dependency bump re-downloads and nothing else does.
+      # go.sum so a dependency bump re-downloads and nothing else does.
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
-          cache-dependency-path: server/go.sum
+          cache-dependency-path: go.sum
 
       # gofmt is a hard gate, not advice: an unformatted file in a repo that
       # claims to be formatted is a review comment every time.
       - name: gofmt
-        working-directory: server
         run: |
-          unformatted="$(gofmt -l .)"
+          # Named dirs, not `.`: node_modules and the examples are not ours.
+          unformatted="$(gofmt -l cmd internal packages)"
           if [ -n "$unformatted" ]; then
             echo "::error::gofmt would change:"
             echo "$unformatted"
@@ -114,17 +127,15 @@ jobs:
           fi
 
       - name: go vet
-        working-directory: server
         run: go vet ./...
 
       - name: go test -race
-        working-directory: server
         run: go test -race ./...
 
   # The real verification: the whole suite against the whole stack, once per
   # topology. The actions are pinned to the same runner label as the other
   # jobs; no Docker daemon is involved (scripts/fetch-tools.sh compiles the
-  # c11n binary from server/).
+  # c11n binary).
   #
   # `realworld` is a matrix leg rather than a separate job because every step
   # is the same one the demo fixtures run (`npm test -w e2e` selects the
@@ -164,22 +175,23 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
 
-      # The c11n binary (server/) is compiled by scripts/fetch-tools.sh, so the
-      # module cache is keyed on server/go.sum. setup-go reads `.tool-versions`
+      # The c11n binary is compiled by scripts/fetch-tools.sh, so the
+      # module cache is keyed on go.sum. setup-go reads `.tool-versions`
       # (asdf format; support landed in v6, so v5 and older misparse the file).
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
-          cache-dependency-path: server/go.sum
+          cache-dependency-path: go.sum
 
-      # .tools/c11n is a ~30 s build from server/. Cache it on the sources that
-      # change the binary (module graph + every .go file); fetch-tools.sh
+      # .tools/c11n is a ~30 s build. Cache it on the sources that change the
+      # binary (module graph, every .go file, and the embedded sign-in page and
+      # overlay sources); fetch-tools.sh
       # rebuilds from scratch otherwise, so the cache can only save time, never
       # serve a stale binary for different sources.
       - uses: actions/cache@v6
         with:
           path: .tools
-          key: tools-${{ runner.os }}-${{ hashFiles('server/go.mod', 'server/go.sum', 'server/**/*.go') }}
+          key: tools-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'cmd/**/*.go', 'internal/**/*.go', 'packages/*/embed.go', 'packages/signin/*', 'packages/overlay/src/**', 'packages/overlay/package.json', 'packages/overlay/vite.config.ts') }}
 
       - name: Build the c11n binary
         run: scripts/fetch-tools.sh
@@ -329,7 +341,7 @@ jobs:
           done
 
   # The image compiles from a repo-root context (the overlay workspace and
-  # server/ are both needed). No container is run, so a green job still only
+  # Go module are both needed). No container is run, so a green job still only
   # means "the image builds".
   docker:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -343,12 +355,12 @@ jobs:
           cache: npm
 
       # scripts/check-image-context.sh builds the overlay AND compiles
-      # server/cmd/c11n (the same CGO_ENABLED=0 build the Dockerfile runs), so it
+      # cmd/c11n (the same CGO_ENABLED=0 build the Dockerfile runs), so it
       # needs the pinned go and the module cache.
       - uses: actions/setup-go@v7
         with:
           go-version-file: .tool-versions
-          cache-dependency-path: server/go.sum
+          cache-dependency-path: go.sum
 
       # No daemon on the dev boxes, so the image's two build stages are proven
       # natively: it copies exactly what the Dockerfile COPYs and runs the same

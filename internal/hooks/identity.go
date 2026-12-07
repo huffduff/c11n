@@ -13,7 +13,7 @@ import (
 	"github.com/pocketbase/pocketbase/tools/security"
 	"github.com/pocketbase/pocketbase/tools/types"
 
-	"github.com/huffduff/c11n/server/internal/migrations"
+	"github.com/huffduff/c11n/internal/migrations"
 )
 
 const noStore = "private, no-store"

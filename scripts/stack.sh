@@ -683,7 +683,7 @@ cmd_up() {
 		head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 	[ -n "$pw" ] || die "could not generate a superuser password"
 
-	# Phase 3 identity (ADR 0006). The binary's bootstrap (server/internal/hooks)
+	# Phase 3 identity (ADR 0006). The binary's bootstrap (internal/hooks)
 	# creates the first owner when the users collection has none, and prints a single-use invite
 	# link. The link lands in $STATE_DIR/c11n.log, which is where
 	# e2e/fixtures.ts (bootstrapInviteLink) reads it from — proving an operator
@@ -729,8 +729,7 @@ cmd_up() {
 	# Always "verify": the upstream is plain http (see the guard in up), and an
 	# empty value would make the binary read it as set.
 	export C11N_UPSTREAM_TLS="verify"
-	export C11N_OVERLAY_DIR="$REPO_ROOT/packages/overlay/dist"
-	export C11N_SIGNIN_DIR="$REPO_ROOT/packages/signin"
+
 
 	start_service c11n "$c11n" serve \
 		--http "127.0.0.1:$PUBLIC_PORT" \

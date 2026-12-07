@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // scripts/check-pins.mjs — supply-chain pins, checked without a browser.
 //
-// The e2e stack now runs ONE binary, built from server/, so the pins that
+// The e2e stack now runs ONE binary, built from this Go module, so the pins that
 // matter are the ones that binary and its clients share:
 //
-//   * the PocketBase server version is a Go module version in server/go.mod —
+//   * the PocketBase server version is a Go module version in go.mod —
 //     the only place it is stated (there is no release zip to download);
 //   * the overlay and e2e suites both talk to that server with the same exact
 //     JS SDK release, chosen from a server-minor -> SDK-release mapping;
@@ -51,16 +51,16 @@ function read(rel) {
   }
 }
 
-// ---- server/go.mod --------------------------------------------------------
+// ---- go.mod --------------------------------------------------------
 // The embedded PocketBase version. The module line is the pin; a `replace`
 // would make the binary run something other than the version this file reads.
-const goMod = read('server/go.mod')
+const goMod = read('go.mod')
 const pbModule = goMod.match(/^\s*(?:require\s+)?github\.com\/pocketbase\/pocketbase\s+v(\d+\.\d+\.\d+)\s*$/m)
 const server = pbModule?.[1] ?? ''
-check(/^\d+\.\d+\.\d+$/.test(server), `server/go.mod pins an exact pocketbase module version (got '${server}')`)
+check(/^\d+\.\d+\.\d+$/.test(server), `go.mod pins an exact pocketbase module version (got '${server}')`)
 check(
   !/^replace\s+github\.com\/pocketbase\/pocketbase\b/m.test(goMod),
-  'server/go.mod does not replace the pocketbase module',
+  'go.mod does not replace the pocketbase module',
 )
 
 // ---- .tool-versions vs go.mod --------------------------------------------
@@ -71,14 +71,14 @@ check(
   const toolchain = goMod.match(/^toolchain go(\S+)$/m)?.[1] ?? ''
 
   check(/^\d+\.\d+\.\d+$/.test(golang), `.tool-versions pins an exact golang version (got '${golang}')`)
-  check(goDirective !== '', 'server/go.mod declares a go directive')
+  check(goDirective !== '', 'go.mod declares a go directive')
   // A `toolchain go1.27.2` line names the exact toolchain; otherwise the go
   // directive is a language version and the installed patch release must be
   // that minor (go.mod `go 1.27` + .tool-versions `1.27.2`).
   const goMatches = toolchain !== '' ? golang === toolchain : golang === goDirective || golang.startsWith(`${goDirective}.`)
   check(
     goMatches,
-    `golang ${golang} matches server/go.mod (${toolchain !== '' ? `toolchain go${toolchain}` : `go ${goDirective}`})`,
+    `golang ${golang} matches go.mod (${toolchain !== '' ? `toolchain go${toolchain}` : `go ${goDirective}`})`,
   )
 
   // The overlay bundle baked into the image is built by this node.
@@ -106,7 +106,7 @@ check(
     // and no directory flag for the CMD to carry.
     check(!/pb_hooks|pb_migrations|--hooksDir|--migrationsDir/.test(dockerfile),
       'Dockerfile ships no pb_hooks/pb_migrations (hooks and schema are compiled in)')
-    check(!fs.existsSync(path.join(root, 'deploy/pocketbase')), 'deploy/pocketbase is gone (hooks and schema live in server/)')
+    check(!fs.existsSync(path.join(root, 'deploy/pocketbase')), 'deploy/pocketbase is gone (hooks and schema live in internal/)')
     // No stale packaging: the caddy and pocketbase Dockerfiles are gone, and
     // the one image must not resurrect them by name.
     check(!/c11n-caddy|c11n-pocketbase|deploy\/(caddy|pocketbase)\/Dockerfile/.test(dockerfile),

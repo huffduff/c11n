@@ -295,7 +295,7 @@ async function main() {
   // The invariant that makes the race safe is targeted SQL, so assert it in
   // the source as well as by racing: a mutation that puts a full-record save
   // back into a lifecycle route fails here deterministically.
-  const hookSource = fs.readFileSync(path.join(repoRoot, 'server', 'internal', 'hooks', 'identity.go'), 'utf8')
+  const hookSource = fs.readFileSync(path.join(repoRoot, 'internal', 'hooks', 'identity.go'), 'utf8')
   // A handler's body runs from its `func (h *Hooks) name(` line to the next
   // top-level `func `.
   const routeBody = (name) => {

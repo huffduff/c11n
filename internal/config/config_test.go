@@ -1,20 +1,16 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// envMap turns a map into the getenv shape, with the two directory defaults
-// pointed at real temp directories unless a test overrides them.
+// envMap turns a map into the getenv shape with a valid upstream unless a
+// test overrides it.
 func envMap(t *testing.T, kv map[string]string) func(string) string {
 	t.Helper()
 	base := map[string]string{
-		"C11N_UPSTREAM":    "http://demo:5173",
-		"C11N_OVERLAY_DIR": t.TempDir(),
-		"C11N_SIGNIN_DIR":  t.TempDir(),
+		"C11N_UPSTREAM": "http://demo:5173",
 	}
 	for k, v := range kv {
 		base[k] = v
@@ -42,10 +38,6 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadUpstreamValidation(t *testing.T) {
-	dirs := map[string]string{
-		"C11N_OVERLAY_DIR": t.TempDir(),
-		"C11N_SIGNIN_DIR":  t.TempDir(),
-	}
 	cases := []struct {
 		name, upstream, wantErr string
 	}{
@@ -63,7 +55,7 @@ func TestLoadUpstreamValidation(t *testing.T) {
 				if k == "C11N_UPSTREAM" {
 					return tc.upstream
 				}
-				return dirs[k]
+				return ""
 			}
 			_, err := Load(env)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -166,26 +158,5 @@ func TestLoadServeAcceptsDistinctListeners(t *testing.T) {
 	// (superuser, migrate) never bind one.
 	if _, err := Load(envMap(t, nil)); err != nil {
 		t.Fatalf("Load: err = %v", err)
-	}
-}
-
-func TestLoadDirectoriesMustExist(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, key, value, want string
-	}{
-		{"missing overlay", "C11N_OVERLAY_DIR", filepath.Join(t.TempDir(), "nope"), "no such file"},
-		{"overlay is a file", "C11N_OVERLAY_DIR", file, "is not a directory"},
-		{"missing signin", "C11N_SIGNIN_DIR", filepath.Join(t.TempDir(), "nope"), "no such file"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := Load(envMap(t, map[string]string{tc.key: tc.value}))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want %q", err, tc.want)
-			}
-		})
 	}
 }

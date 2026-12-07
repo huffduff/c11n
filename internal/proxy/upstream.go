@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/huffduff/c11n/server/internal/inject"
+	"github.com/huffduff/c11n/internal/inject"
 )
 
 // NewUpstream builds the reviewed-site proxy with the Caddyfile's request and

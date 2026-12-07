@@ -18,10 +18,12 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 
-	"github.com/huffduff/c11n/server/internal/config"
-	"github.com/huffduff/c11n/server/internal/hooks"
-	_ "github.com/huffduff/c11n/server/internal/migrations" // registers the schema
-	"github.com/huffduff/c11n/server/internal/proxy"
+	"github.com/huffduff/c11n/internal/config"
+	"github.com/huffduff/c11n/internal/hooks"
+	_ "github.com/huffduff/c11n/internal/migrations" // registers the schema
+	"github.com/huffduff/c11n/internal/proxy"
+	"github.com/huffduff/c11n/packages/overlay"
+	"github.com/huffduff/c11n/packages/signin"
 )
 
 func main() {
@@ -44,7 +46,7 @@ func main() {
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		// Validated only for serve, and before se.Next() binds the public
-		// listener: a bad upstream or missing static root is a clear,
+		// listener: a bad upstream is a clear,
 		// nonzero exit, not a half-working review site.
 		cfg, err := config.LoadServe(os.Getenv, se.Server.Addr)
 		if err != nil {
@@ -71,8 +73,8 @@ func main() {
 			PocketBase:  rawPB,
 			Upstream:    cfg.Upstream,
 			InsecureTLS: cfg.InsecureUpstream(),
-			OverlayDir:  cfg.OverlayDir,
-			SigninDir:   cfg.SigninDir,
+			Overlay:     overlay.FS,
+			Signin:      signin.FS,
 		})
 		if err != nil {
 			_ = adminLn.Close()

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -26,8 +27,8 @@ func newProxyTo(t *testing.T, upstream string) *httptest.Server {
 	h, err := New(Options{
 		PocketBase: &routesPB{},
 		Upstream:   target,
-		OverlayDir: t.TempDir(),
-		SigninDir:  t.TempDir(),
+		Overlay:    fstest.MapFS{},
+		Signin:     fstest.MapFS{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +561,7 @@ func TestUpstreamTLSVerifyAndInsecure(t *testing.T) {
 	// verify (default) cannot validate the test certificate: 502.
 	func() {
 		target, _ := url.Parse(upstream.URL)
-		h, err := New(Options{PocketBase: &routesPB{}, Upstream: target, OverlayDir: t.TempDir(), SigninDir: t.TempDir()})
+		h, err := New(Options{PocketBase: &routesPB{}, Upstream: target, Overlay: fstest.MapFS{}, Signin: fstest.MapFS{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -574,7 +575,7 @@ func TestUpstreamTLSVerifyAndInsecure(t *testing.T) {
 
 	// insecure accepts it.
 	target, _ := url.Parse(upstream.URL)
-	h, err := New(Options{PocketBase: &routesPB{}, Upstream: target, InsecureTLS: true, OverlayDir: t.TempDir(), SigninDir: t.TempDir()})
+	h, err := New(Options{PocketBase: &routesPB{}, Upstream: target, InsecureTLS: true, Overlay: fstest.MapFS{}, Signin: fstest.MapFS{}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-module github.com/huffduff/c11n/server
+module github.com/huffduff/c11n
 
 go 1.27
 

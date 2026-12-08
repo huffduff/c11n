@@ -30,27 +30,27 @@ describe('small-screen layout math (6.7)', () => {
 
   it('reserves the MEASURED toolbar band (safe-area inset included)', () => {
     expect(
-      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 78 } }),
-    ).toEqual({ rightInset: 0, bottomInset: 78 })
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 78 }, toolbarEdge: 'bottom' }),
+    ).toEqual({ rightInset: 0, bottomInset: 78, topInset: 0 })
     // A notch adds to the band; the CSS probe is the only place that knows.
     expect(
-      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 98 } })
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 98 }, toolbarEdge: 'bottom' })
         .bottomInset,
     ).toBe(98)
     // Not measured yet (first frame, jsdom) -> the CSS fallback constant.
     expect(
-      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 } })
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 }, toolbarEdge: 'bottom' })
         .bottomInset,
     ).toBe(MOBILE_TOOLBAR_OFFSET)
     expect(
-      chromeInsets({ viewportWidth: 1280, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 } }),
-    ).toEqual({ rightInset: 0, bottomInset: TOOLBAR_RESERVE })
+      chromeInsets({ viewportWidth: 1280, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 }, toolbarEdge: 'bottom' }),
+    ).toEqual({ rightInset: 0, bottomInset: TOOLBAR_RESERVE, topInset: 0 })
   })
 
   it('moves the sidebar reservation to the BOTTOM on mobile (sheet, not a 320px right panel)', () => {
     // The sheet is shorter than its CSS cap here (few comments): the clamp must
     // reserve what is actually painted, not 62% of the viewport.
-    const insets = chromeInsets({ viewportWidth: 375, sidebarOpen: true, measurement: { sheetHeight: 340, toolbarOffset: 72 } })
+    const insets = chromeInsets({ viewportWidth: 375, sidebarOpen: true, measurement: { sheetHeight: 340, toolbarOffset: 72 }, toolbarEdge: 'bottom' })
     // MUTATION GUARD: swapping this back to the desktop 320px right inset
     // (or a viewport-fraction formula) fails here.
     expect(insets.rightInset).toBe(0)
@@ -60,8 +60,21 @@ describe('small-screen layout math (6.7)', () => {
 
   it('keeps the desktop right-hand sidebar reservation at 1280', () => {
     expect(
-      chromeInsets({ viewportWidth: 1280, sidebarOpen: true, measurement: { sheetHeight: 0, toolbarOffset: 0 } }),
-    ).toEqual({ rightInset: SIDEBAR_WIDTH, bottomInset: TOOLBAR_RESERVE })
+      chromeInsets({ viewportWidth: 1280, sidebarOpen: true, measurement: { sheetHeight: 0, toolbarOffset: 0 }, toolbarEdge: 'bottom' }),
+    ).toEqual({ rightInset: SIDEBAR_WIDTH, bottomInset: TOOLBAR_RESERVE, topInset: 0 })
+  })
+
+  it('a top toolbar moves the band to the top; the mobile sheet then sits on the bottom edge', () => {
+    expect(
+      chromeInsets({ viewportWidth: 1280, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 0 }, toolbarEdge: 'top' }),
+    ).toEqual({ rightInset: 0, bottomInset: 0, topInset: TOOLBAR_RESERVE })
+    expect(
+      chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 78 }, toolbarEdge: 'top' }),
+    ).toEqual({ rightInset: 0, bottomInset: 0, topInset: 78 })
+    // MUTATION GUARD: the sheet must not also reserve the (top) toolbar band.
+    expect(
+      chromeInsets({ viewportWidth: 375, sidebarOpen: true, measurement: { sheetHeight: 340, toolbarOffset: 78 }, toolbarEdge: 'top' }),
+    ).toEqual({ rightInset: 0, bottomInset: 340, topInset: 78 })
   })
 
   it('measures the probe height and the rendered sheet box', () => {

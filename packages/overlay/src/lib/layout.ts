@@ -8,8 +8,11 @@
  * clamp that still reserved a 320px right sidebar on a phone would hide pins
  * under a sheet that is actually at the bottom).
  *
+ * The toolbar docks at the top or the bottom (lib/dock.ts); the pins reserve
+ * its band on that edge only.
+ *
  * The mobile sidebar is a bottom sheet: `left:0; right:0`, clear of the
- * toolbar at the bottom. Its height is NOT a formula here: the sheet is capped
+ * toolbar when that is at the bottom. Its height is NOT a formula here: the sheet is capped
  * in CSS (`min(62dvh, …)`) but a short list makes it shorter, so the clamp
  * reserves the sheet's measured `getBoundingClientRect().height` (lib/chrome.ts
  * reads it from the shadow root). Likewise the toolbar band — 64px plus
@@ -17,6 +20,7 @@
  * computed, so a notched phone and the CSS cannot disagree.
  */
 import { PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from './pins'
+import type { DockEdge } from './dock'
 
 /** Below this width the overlay switches to the phone layout (styles.css). */
 export const MOBILE_BREAKPOINT = 600
@@ -51,30 +55,41 @@ export interface ChromeMeasurement {
 export interface ChromeInsets {
   /** Space reserved on the right by fixed chrome (the desktop sidebar). */
   rightInset: number
-  /** Space reserved at the bottom by fixed chrome (toolbar, mobile sheet). */
+  /** Space reserved at the bottom by fixed chrome (bottom toolbar, mobile sheet). */
   bottomInset: number
+  /** Space reserved at the top by fixed chrome (a top toolbar). */
+  topInset: number
 }
 
 /**
- * Fixed chrome a pin must stay clear of. On mobile the sidebar is at the
- * bottom, so its reservation moves to `bottomInset`; on desktop it is a
- * right-hand panel, so it stays `rightInset`. The sheet starts above the
- * toolbar, so its reservation is the MEASURED sheet height PLUS the measured
- * toolbar band.
+ * Fixed chrome a pin must stay clear of. The toolbar band is reserved on the
+ * edge it is docked to. On mobile the sidebar is a bottom sheet, so its
+ * reservation is at the bottom: the MEASURED sheet height, plus the toolbar
+ * band when the toolbar is below the sheet. On desktop the sidebar is a
+ * right-hand panel and stays `rightInset`.
  */
 export function chromeInsets(input: {
   viewportWidth: number
   sidebarOpen: boolean
   measurement: ChromeMeasurement
+  toolbarEdge: DockEdge
 }): ChromeInsets {
   const mobile = isMobileLayout(input.viewportWidth)
+  const top = input.toolbarEdge === 'top'
   if (!mobile) {
-    return { rightInset: input.sidebarOpen ? SIDEBAR_WIDTH : 0, bottomInset: TOOLBAR_RESERVE }
+    return {
+      rightInset: input.sidebarOpen ? SIDEBAR_WIDTH : 0,
+      bottomInset: top ? 0 : TOOLBAR_RESERVE,
+      topInset: top ? TOOLBAR_RESERVE : 0,
+    }
   }
   const toolbar = input.measurement.toolbarOffset > 0 ? input.measurement.toolbarOffset : MOBILE_TOOLBAR_OFFSET
-  if (!input.sidebarOpen) return { rightInset: 0, bottomInset: toolbar }
-  const sheet = Math.max(0, input.measurement.sheetHeight)
-  return { rightInset: 0, bottomInset: toolbar + sheet }
+  const sheet = input.sidebarOpen ? Math.max(0, input.measurement.sheetHeight) : 0
+  return {
+    rightInset: 0,
+    bottomInset: (top ? 0 : toolbar) + sheet,
+    topInset: top ? toolbar : 0,
+  }
 }
 
 /**

@@ -38,18 +38,51 @@ Made while planning (say if you disagree):
 
 | # | Item | Status |
 |---|---|---|
-| P0 | `people` store; Sidebar split | NOT STARTED |
-| R1 | Author names for every author (users view rule, redaction hook, realtime `expand`) | NOT STARTED |
-| R2 | `internal/hooks/realtime.go`: topic authorisation + broadcast helper | NOT STARTED |
-| R3 | `c11n/presence` topic | NOT STARTED |
-| R4 | `c11n/members` topic | NOT STARTED |
-| U1 | `Avatar.vue`, `AvatarStack.vue` | NOT STARTED |
-| U2 | `PeopleDialog.vue` (online, members, invite) | NOT STARTED |
-| U3 | Self menu (name, email, Sign out) | NOT STARTED |
-| T1 | `lib/dock.ts` + dock state | NOT STARTED |
-| T2 | Drag handle | NOT STARTED |
-| T3 | Dock-aware layout (pins, banner, sidebar, phone panels) | NOT STARTED |
-| X1 | Docs | NOT STARTED |
+| P0 | `people` store; Sidebar split | DONE 2026-12-07 |
+| R1 | Author names for every author (users view rule, redaction hook, realtime `expand`) | DONE 2026-12-07 |
+| R2 | `internal/hooks/realtime.go`: topic authorisation + broadcast helper | DONE 2026-12-07 |
+| R3 | `c11n/presence` topic | DONE 2026-12-07 |
+| R4 | `c11n/members` topic | DONE 2026-12-07 |
+| U1 | `Avatar.vue` + the stack in `Toolbar.vue` | DONE 2026-12-07 |
+| U2 | `PeopleDialog.vue` (online, members, invite) | DONE 2026-12-07 |
+| U3 | Self menu (name, email, Sign out) | DONE 2026-12-07 |
+| T1 | `lib/dock.ts` + `stores/ui.ts` | DONE 2026-12-07 |
+| T2 | Drag handle | DONE 2026-12-07 |
+| T3 | Dock-aware layout (pins, banner, sidebar, phone panels) | DONE 2026-12-07 |
+| X1 | Docs | DONE 2026-12-07 |
+
+### As built: where it differs from the plan below
+
+- **Topic authorisation drops, it does not refuse.** R2 said "refuse the
+  whole request (403)". The SDK re-sends every subscription in one POST, so a
+  403 for `c11n/members` would also cost the comment stream (a team member
+  demoted to client, on the next reconnect). The hook filters the list
+  instead; `TestRealtimeTopicAccess` pins what each role ends up with.
+- **No coalescing.** R3's 250 ms broadcast batching was not needed: sends are
+  per change and each carries a version (Unix ms at process start, then +1),
+  so the client drops a late snapshot and a restart never looks older.
+- **No `AvatarStack.vue`.** The stack is a dozen lines in `Toolbar.vue`;
+  `stores/people.ts` owns `stack`/`overflow`.
+- **Rename/role change** also broadcast, from `OnRecordAfterUpdateSuccess("users")`
+  (a self-service rename, a superuser edit), and refresh the online list.
+- **Esc and `c` with the dialog open:** the dialog's `cancel` event closes it;
+  App.vue's key handler stands down while it is open, so `c` cannot start
+  comment mode behind a modal.
+
+### Verification (2026-12-07)
+
+- `go test -race ./...`, `go vet`, gofmt: green. New: `TestUsersRedaction`,
+  `TestRealtimeTopicAccess`, `TestPresence`, `TestMembersTopic`
+  (`internal/hooks/realtime_test.go`, driving PocketBase's real realtime
+  handlers).
+- Overlay: `vue-tsc` clean, 386 unit tests green (new `people.spec.ts`,
+  `dock.spec.ts`).
+- e2e: `vite` 240/240 and `go` 250/250 (Chromium, incl. `-scrollbars`). New
+  `people-realtime.spec.ts`, `toolbar-dock.spec.ts`. The `-webkit` projects
+  could not launch on the dev box (missing system libraries,
+  `playwright install-deps` needs root); CI installs them. `realworld` not
+  run locally.
+- `check:*` scripts green.
 
 Order: P0 → R1 → R2–R4 → U1–U3 → T1–T3 → X1. The toolbar's content (U1, U3)
 changes its width, so docking CSS is written last, against the final bar.

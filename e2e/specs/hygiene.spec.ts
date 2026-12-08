@@ -8,6 +8,7 @@ import {
   resetData,
   sessionCookie,
   signInAs,
+  signOutViaUi,
   superuserTokenFor,
 } from '../fixtures'
 
@@ -141,7 +142,7 @@ test.describe('M-4 any 401 sends the overlay to the sign-in page', () => {
 
     // Sign out in tab 1: the cookie is cleared here and the user's tokenKey is
     // rotated server-side, so tab 2's next request is a 401.
-    await page.locator('.c11n-signout').click()
+    await signOutViaUi(page)
     await page.waitForURL(/\/__c11n\/auth\//)
 
     // A write in tab 2 (creating a comment) is not `me()`: the 401 has to be

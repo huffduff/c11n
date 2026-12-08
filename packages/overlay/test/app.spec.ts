@@ -37,6 +37,7 @@ function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
+    subscribePeople: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   }
 }
@@ -74,14 +75,31 @@ describe('App.vue auth states', () => {
     expect(wrapper.find('.c11n-toolbar').exists()).toBe(false)
   })
 
-  it('signed in: shows the toolbar with the user name + sign out', async () => {
+  it('signed in: shows the toolbar with my avatar; Sign out is in its menu', async () => {
     setBackend(makeMockBackend({ me: vi.fn().mockResolvedValue(tom) }))
     const wrapper = mountApp()
     await vi.waitFor(() => expect(wrapper.find('.c11n-toolbar').exists()).toBe(true))
 
     expect(wrapper.find('.c11n-signin-chip').exists()).toBe(false)
-    expect(wrapper.find('.c11n-toolbar').text()).toContain('Tom')
+    expect(wrapper.find('.c11n-self-toggle').attributes('aria-label')).toBe('Account: Tom')
+    expect(wrapper.find('.c11n-signout').exists()).toBe(false)
+    await wrapper.find('.c11n-self-toggle').trigger('click')
     expect(wrapper.find('.c11n-signout').exists()).toBe(true)
+  })
+
+  it('signed in: subscribes to presence and stops on unmount', async () => {
+    const unsubscribe = vi.fn()
+    const mock = makeMockBackend({
+      me: vi.fn().mockResolvedValue(tom),
+      subscribePeople: vi.fn().mockReturnValue(unsubscribe),
+    })
+    setBackend(mock)
+    const wrapper = mountApp()
+    await vi.waitFor(() => expect(wrapper.find('.c11n-toolbar').exists()).toBe(true))
+    // tom is team: the roster topic too.
+    expect(mock.subscribePeople).toHaveBeenCalledWith(expect.any(Object), { members: true })
+    wrapper.unmount()
+    expect(unsubscribe).toHaveBeenCalled()
   })
 
   it('sign out clears the cookie through the backend and drops the toolbar', async () => {
@@ -90,6 +108,7 @@ describe('App.vue auth states', () => {
     const wrapper = mountApp()
     await vi.waitFor(() => expect(wrapper.find('.c11n-toolbar').exists()).toBe(true))
 
+    await wrapper.find('.c11n-self-toggle').trigger('click')
     await wrapper.find('.c11n-signout').trigger('click')
 
     expect(mock.logout).toHaveBeenCalled()
@@ -295,6 +314,17 @@ describe('App.vue comment mode integration', () => {
     expect(comments.items).toContainEqual(saved)
     expect(comments.mode).toBe('off')
     expect(document.querySelector('.c11n-capture-layer')).toBeNull() // layer torn down after save
+  })
+
+  it('with the People dialog open, `c` does not start comment mode', async () => {
+    await mountAuthed()
+    const comments = useCommentsStore()
+    const { usePeopleStore } = await import('../src/stores/people')
+    usePeopleStore().openDialog()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(comments.mode).toBe('off')
   })
 
   it('unmount tears the capture layer down', async () => {

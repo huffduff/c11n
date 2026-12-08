@@ -5,8 +5,8 @@
  * full-width element (a hero band, a footer) `right + gap` lands at or past the
  * viewport edge, and the pin is unreachable. clampPin() keeps it fully inside
  * the viewport, with a margin, while reserving the fixed overlay chrome on the
- * right (the open sidebar) and along the bottom (the toolbar) — a pin under
- * either is just as lost as one off-screen.
+ * right (the open sidebar) and along the toolbar's edge (top or bottom, see
+ * lib/dock.ts) — a pin under either is just as lost as one off-screen.
  *
  * Pure on purpose: jsdom has no layout, so the numbers are unit-tested here and
  * the browser e2e (ADR 0007) proves the pins actually land on screen.
@@ -37,8 +37,10 @@ export interface PinClampOptions {
   gap?: number
   /** Extra space reserved on the right by fixed chrome (the open sidebar). */
   rightInset?: number
-  /** Extra space reserved at the bottom by fixed chrome (the toolbar). */
+  /** Extra space reserved at the bottom by fixed chrome (a bottom toolbar). */
   bottomInset?: number
+  /** Extra space reserved at the top by fixed chrome (a top toolbar). */
+  topInset?: number
 }
 
 /** .c11n-pin is 22×22 (styles.css). */
@@ -86,7 +88,7 @@ export function paintableViewport(doc: Document): ViewportSize {
 export const PIN_MARGIN = 4
 /** .c11n-sidebar width (styles.css). */
 export const SIDEBAR_WIDTH = 320
-/** The toolbar is bottom:16, ~34px tall; keep pins out from under it. */
+/** The toolbar is 16px from its edge, ~34px tall; keep pins out from under it. */
 export const TOOLBAR_RESERVE = 56
 
 /**
@@ -108,13 +110,14 @@ export function clampPin(rect: RectLike, options: PinClampOptions): PinPlacement
     return null
   }
 
+  const minTop = margin + (options.topInset ?? 0)
   const maxLeft = options.viewportWidth - margin - (options.rightInset ?? 0) - size
   const maxTop = options.viewportHeight - margin - (options.bottomInset ?? 0) - size
 
   // Math.max keeps the floor authoritative on a viewport too small for both
   // insets (375px with the 320px sidebar open still has 55px to work with).
   const left = Math.min(Math.max(rect.right + gap, margin), Math.max(maxLeft, margin))
-  const top = Math.min(Math.max(rect.top - gap, margin), Math.max(maxTop, margin))
+  const top = Math.min(Math.max(rect.top - gap, minTop), Math.max(maxTop, minTop))
 
   return { left, top }
 }

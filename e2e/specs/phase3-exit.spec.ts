@@ -4,7 +4,9 @@ import {
   cliInvite,
   listComments,
   magicLinkFor,
+  openPeople,
   resetData,
+  selfAvatar,
   userByEmail,
 } from '../fixtures'
 
@@ -21,21 +23,22 @@ import {
  * reviewers never share one.
  */
 
-/** Invite someone through the sidebar UI and return the link it renders. */
+/** Invite someone through the People dialog and return the link it renders. */
 async function inviteViaUi(
   page: Page,
   email: string,
   role?: 'team' | 'client' | 'owner',
 ): Promise<string> {
-  await page.locator('.c11n-sidebar-toggle').click()
-  const invite = page.locator('.c11n-invite')
+  const invite = (await openPeople(page)).locator('.c11n-invite')
   await expect(invite).toBeVisible()
   await invite.locator('.c11n-invite-email').fill(email)
   if (role) await invite.locator('.c11n-invite-role').selectOption(role)
   await invite.locator('.c11n-invite-submit').click()
   const linkInput = invite.locator('.c11n-invite-link')
   await expect(linkInput).toBeVisible()
-  return linkInput.inputValue()
+  const link = await linkInput.inputValue()
+  await page.locator('.c11n-people-close').click()
+  return link
 }
 
 interface Session {
@@ -78,7 +81,7 @@ test.describe('Phase 3 exit flow', () => {
 
       const asOwner = await openAs(browser, ownerLink)
       open.push(asOwner)
-      await expect(asOwner.page.locator('.c11n-toolbar')).toContainText('owner')
+      await expect(selfAvatar(asOwner.page)).toHaveAttribute('aria-label', /owner/)
 
       const teamLink = await inviteViaUi(asOwner.page, teamEmail, 'team')
       expect((await userByEmail(teamEmail))!.role).toBe('team')
@@ -86,7 +89,7 @@ test.describe('Phase 3 exit flow', () => {
       // ---- team: invites the client --------------------------------------
       const asTeam = await openAs(browser, teamLink)
       open.push(asTeam)
-      await expect(asTeam.page.locator('.c11n-toolbar')).toContainText('team-' + stamp)
+      await expect(selfAvatar(asTeam.page)).toHaveAttribute('aria-label', `Account: team-${stamp}`)
 
       const clientLink = await inviteViaUi(asTeam.page, clientEmail) // default role: client
       expect((await userByEmail(clientEmail))!.role).toBe('client')
@@ -94,7 +97,7 @@ test.describe('Phase 3 exit flow', () => {
       // ---- client: signs in and leaves a comment -------------------------
       const asClient = await openAs(browser, clientLink)
       open.push(asClient)
-      await expect(asClient.page.locator('.c11n-toolbar')).toContainText('client-' + stamp)
+      await expect(selfAvatar(asClient.page)).toHaveAttribute('aria-label', `Account: client-${stamp}`)
 
       await asClient.page.locator('.c11n-mode-toggle').click()
       await expect(asClient.page.locator('.c11n-capture-layer')).toBeVisible()

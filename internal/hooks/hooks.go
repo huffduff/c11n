@@ -8,7 +8,8 @@ import (
 
 // Hooks is c11n's server-side behaviour, registered on a PocketBase app.
 type Hooks struct {
-	cfg Config
+	cfg      Config
+	presence *presence
 }
 
 // Register installs every route and hook on app. Call it before app.Start.
@@ -22,6 +23,7 @@ type Hooks struct {
 func Register(app core.App, cfg Config) *Hooks {
 	h := &Hooks{cfg: cfg}
 	h.registerRecordHooks(app)
+	h.registerRealtimeHooks(app)
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		h.registerIdentityRoutes(se.Router)

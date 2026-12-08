@@ -1,0 +1,371 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { nextTick } from 'vue'
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { setBackend } from '../src/lib/backend'
+import type { C11nBackend, Member, OnlineUser, PeopleHandlers, Role } from '../src/lib/api'
+import { canManageMembers, canRevoke, invitableRoles } from '../src/lib/permissions'
+import { usePeopleStore, STACK_LIMIT } from '../src/stores/people'
+import { useSessionStore } from '../src/stores/session'
+import PeopleDialog from '../src/components/PeopleDialog.vue'
+import Toolbar from '../src/components/Toolbar.vue'
+
+function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
+  return {
+    invite: vi.fn(),
+    renew: vi.fn().mockResolvedValue(undefined),
+    listMembers: vi.fn().mockResolvedValue([]),
+    revokeMember: vi.fn().mockResolvedValue(undefined),
+    logout: vi.fn().mockResolvedValue(undefined),
+    me: vi.fn().mockReturnValue(null),
+    listComments: vi.fn().mockResolvedValue([]),
+    createComment: vi.fn(),
+    setResolved: vi.fn().mockResolvedValue(undefined),
+    deleteComment: vi.fn().mockResolvedValue(undefined),
+    editComment: vi.fn(),
+    editReply: vi.fn(),
+    deleteReply: vi.fn().mockResolvedValue(undefined),
+    listReplies: vi.fn().mockResolvedValue([]),
+    createReply: vi.fn(),
+    subscribe: vi.fn().mockReturnValue(() => {}),
+    subscribePeople: vi.fn().mockReturnValue(() => {}),
+    ...overrides,
+  }
+}
+
+const members: Member[] = [
+  { id: 'u1', email: 'me@example.com', name: 'Me', role: 'owner', disabled: false },
+  { id: 'u2', email: 'team@example.com', name: 'Team', role: 'team', disabled: false },
+  { id: 'u3', email: 'client@example.com', name: 'Client', role: 'client', disabled: false },
+  { id: 'u4', email: 'boss@example.com', name: 'Boss', role: 'owner', disabled: false },
+  { id: 'u5', email: 'gone@example.com', name: 'Gone', role: 'client', disabled: true },
+]
+
+function signInAs(role: Role, id = 'u1') {
+  useSessionStore().me = { id, email: `${role}@example.com`, name: `My ${role}`, role }
+}
+
+describe('people permissions (ADR 0008)', () => {
+  it('owner and team manage members; client and agent do not', () => {
+    expect(canManageMembers('owner')).toBe(true)
+    expect(canManageMembers('team')).toBe(true)
+    expect(canManageMembers('client')).toBe(false)
+    expect(canManageMembers('agent')).toBe(false)
+    expect(canManageMembers(undefined)).toBe(false)
+  })
+
+  it('team invites clients only; the owner team/client/owner; nobody an agent', () => {
+    expect(invitableRoles('team')).toEqual(['client'])
+    expect(invitableRoles('owner')).toEqual(['team', 'client', 'owner'])
+    expect(invitableRoles('client')).toEqual([])
+    expect(invitableRoles('agent')).toEqual([])
+  })
+
+  it('revoke: owner any non-owner, team clients, nobody themselves or a revoked account', () => {
+    const owner = { id: 'u1', role: 'owner' as Role }
+    const team = { id: 'u2', role: 'team' as Role }
+    const revocable = (me: { id: string; role: Role }) =>
+      members.filter((m) => canRevoke(me, m)).map((m) => m.email)
+    expect(revocable(owner)).toEqual(['team@example.com', 'client@example.com'])
+    expect(revocable(team)).toEqual(['client@example.com'])
+    expect(revocable({ id: 'u3', role: 'client' })).toEqual([])
+    expect(canRevoke(null, members[2])).toBe(false)
+  })
+})
+
+describe('people store', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  function wire(role: Role) {
+    let handlers: PeopleHandlers = {}
+    const unsubscribe = vi.fn()
+    const subscribePeople = vi.fn((h: PeopleHandlers) => {
+      handlers = h
+      return unsubscribe
+    })
+    setBackend(makeMockBackend({ subscribePeople }))
+    signInAs(role)
+    const people = usePeopleStore()
+    people.start()
+    return { people, subscribePeople, unsubscribe, handlers: () => handlers }
+  }
+
+  it('asks for the roster topic only as owner/team', () => {
+    expect(wire('client').subscribePeople).toHaveBeenCalledWith(expect.any(Object), { members: false })
+    setActivePinia(createPinia())
+    expect(wire('team').subscribePeople).toHaveBeenCalledWith(expect.any(Object), { members: true })
+  })
+
+  it('start is idempotent and stop tears down', () => {
+    const { people, subscribePeople, unsubscribe } = wire('client')
+    people.start()
+    expect(subscribePeople).toHaveBeenCalledTimes(1)
+    people.stop()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(people.online).toEqual([])
+  })
+
+  it('the stack is everyone online but me, capped with an overflow count', () => {
+    const { people, handlers } = wire('client')
+    const users: OnlineUser[] = [
+      { id: 'u1', name: 'My client', role: 'client' },
+      ...Array.from({ length: STACK_LIMIT + 2 }, (_, i) => ({ id: `o${i}`, name: `Other ${i}`, role: 'team' as Role })),
+    ]
+    handlers().onPresence!({ version: 1, users })
+    expect(people.others.map((u) => u.id)).not.toContain('u1')
+    expect(people.stack).toHaveLength(STACK_LIMIT)
+    expect(people.overflow).toBe(2)
+  })
+
+  it('a pushed member upserts into the roster', () => {
+    const { people, handlers } = wire('owner')
+    people.members = [members[2]]
+    handlers().onMember!({ ...members[2], disabled: true })
+    handlers().onMember!(members[1])
+    expect(people.members.map((m) => [m.id, m.disabled])).toEqual([
+      ['u3', true],
+      ['u2', false],
+    ])
+  })
+
+  it('revoke marks the row revoked without refetching', async () => {
+    const listMembers = vi.fn().mockResolvedValue(members)
+    const revokeMember = vi.fn().mockResolvedValue(undefined)
+    setBackend(makeMockBackend({ listMembers, revokeMember }))
+    signInAs('owner')
+    const people = usePeopleStore()
+    await people.loadMembers()
+
+    await people.revoke(members[2])
+    expect(revokeMember).not.toHaveBeenCalled() // first call only arms
+    await people.revoke(members[2])
+    expect(revokeMember).toHaveBeenCalledWith('u3')
+    expect(listMembers).toHaveBeenCalledTimes(1)
+    expect(people.members.find((m) => m.id === 'u3')!.disabled).toBe(true)
+  })
+})
+
+describe('PeopleDialog.vue', () => {
+  let pinia: Pinia
+  let wrapper: VueWrapper | null = null
+
+  beforeEach(() => {
+    setActivePinia((pinia = createPinia()))
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    vi.unstubAllGlobals()
+  })
+
+  async function mountAs(role: Role, overrides: Partial<C11nBackend> = {}, id = 'u1') {
+    const mock = makeMockBackend({ listMembers: vi.fn().mockResolvedValue(members), ...overrides })
+    setBackend(mock)
+    signInAs(role, id)
+    const people = usePeopleStore()
+    people.online = [
+      { id, name: `My ${role}`, role },
+      { id: 'u9', name: 'Ana', role: 'client' },
+    ]
+    people.openDialog()
+    wrapper = mount(PeopleDialog, { global: { plugins: [pinia] } })
+    await nextTick()
+    return { mock, wrapper, people }
+  }
+
+  function optionTexts(w: VueWrapper): string[] {
+    return w.findAll('.c11n-invite-role option').map((o) => o.text())
+  }
+
+  function revocable(w: VueWrapper): string[] {
+    return w
+      .findAll('.c11n-member')
+      .filter((row) => row.find('.c11n-member-revoke').exists())
+      .map((row) => row.attributes('data-member-email') ?? '')
+  }
+
+  it('every role sees who is online, me marked', async () => {
+    const { wrapper } = await mountAs('client')
+    const rows = wrapper.findAll('.c11n-online-user')
+    expect(rows.map((r) => r.find('.c11n-online-name').text())).toEqual(['My client', 'Ana'])
+    expect(rows[0].find('.c11n-online-you').exists()).toBe(true)
+  })
+
+  it('a client sees no Invite or Members and never asks for the roster', async () => {
+    for (const role of ['client', 'agent'] as Role[]) {
+      setActivePinia((pinia = createPinia()))
+      const { mock, wrapper: w } = await mountAs(role)
+      expect(w.find('.c11n-invite').exists()).toBe(false)
+      expect(w.find('.c11n-members').exists()).toBe(false)
+      expect(mock.listMembers).not.toHaveBeenCalled()
+      w.unmount()
+      wrapper = null
+    }
+  })
+
+  it('team may invite clients only; the owner team/client/owner', async () => {
+    const team = await mountAs('team', {}, 'u2')
+    expect(optionTexts(team.wrapper)).toEqual(['client'])
+    team.wrapper.unmount()
+
+    setActivePinia((pinia = createPinia()))
+    const owner = await mountAs('owner')
+    expect(optionTexts(owner.wrapper)).toEqual(['team', 'client', 'owner'])
+  })
+
+  it('creating an invite shows the returned link; Copy copies it', async () => {
+    const link = 'http://127.0.0.1:18080/__c11n/auth/#t=abc'
+    const { mock, wrapper } = await mountAs('team', {
+      invite: vi.fn().mockResolvedValue({ link, expiresAt: '2026-11-28T00:00:00.000Z' }),
+    }, 'u2')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+    await wrapper.find('.c11n-invite-email').setValue('client@example.com')
+    await wrapper.find('.c11n-invite-form').trigger('submit')
+
+    await vi.waitFor(() => expect(wrapper.find('.c11n-invite-link').exists()).toBe(true))
+    expect(mock.invite).toHaveBeenCalledWith('client@example.com', 'client')
+    expect((wrapper.find('.c11n-invite-link').element as HTMLInputElement).value).toBe(link)
+
+    await wrapper.find('.c11n-invite-copy').trigger('click')
+    expect(writeText).toHaveBeenCalledWith(link)
+    await vi.waitFor(() => expect(wrapper.find('.c11n-invite-copy').text()).toBe('Copied'))
+  })
+
+  it('shows the server message when the invite is refused', async () => {
+    const err = Object.assign(new Error('team members can only invite clients'), { status: 403 })
+    const { wrapper } = await mountAs('team', { invite: vi.fn().mockRejectedValue(err) }, 'u2')
+
+    await wrapper.find('.c11n-invite-email').setValue('boss@example.com')
+    await wrapper.find('.c11n-invite-form').trigger('submit')
+
+    await vi.waitFor(() => expect(wrapper.find('.c11n-invite-error').exists()).toBe(true))
+    expect(wrapper.find('.c11n-invite-error').text()).toContain('cannot invite that user')
+    expect(wrapper.find('.c11n-invite-link').exists()).toBe(false)
+  })
+
+  it('offers Revoke exactly where ADR 0008 allows it, and lists revoked rows', async () => {
+    const { wrapper } = await mountAs('owner')
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+    expect(revocable(wrapper)).toEqual(['team@example.com', 'client@example.com'])
+    expect(wrapper.find('[data-member-email="gone@example.com"] .c11n-member-disabled-tag').text()).toBe(
+      'revoked',
+    )
+  })
+
+  it('revokes only after the second click', async () => {
+    const revokeMember = vi.fn().mockResolvedValue(undefined)
+    const { wrapper } = await mountAs('owner', { revokeMember })
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+
+    const row = () => wrapper.find('[data-member-email="client@example.com"]')
+    await row().find('.c11n-member-revoke').trigger('click')
+    expect(revokeMember).not.toHaveBeenCalled()
+    await row().find('.c11n-member-revoke-confirm').trigger('click')
+    await vi.waitFor(() => expect(row().find('.c11n-member-disabled-tag').exists()).toBe(true))
+    expect(revokeMember).toHaveBeenCalledWith('u3')
+  })
+
+  it('shows a clear message when the server refuses the revoke', async () => {
+    const revokeMember = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('team members can only revoke clients'), { status: 403 }))
+    const { wrapper } = await mountAs('team', { revokeMember }, 'u2')
+    await vi.waitFor(() => expect(wrapper.findAll('.c11n-member')).toHaveLength(5))
+
+    const row = wrapper.find('[data-member-email="client@example.com"]')
+    await row.find('.c11n-member-revoke').trigger('click')
+    await row.find('.c11n-member-revoke-confirm').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.c11n-members-error').exists()).toBe(true))
+    expect(wrapper.find('.c11n-members-error').text()).toContain('cannot revoke that member')
+  })
+
+  it('Esc (the dialog cancel event) and the close button close it', async () => {
+    const { wrapper, people } = await mountAs('client')
+    await wrapper.find('dialog').trigger('cancel')
+    expect(people.dialogOpen).toBe(false)
+
+    people.openDialog()
+    await wrapper.find('.c11n-people-close').trigger('click')
+    expect(people.dialogOpen).toBe(false)
+  })
+})
+
+describe('Toolbar.vue people and self menu', () => {
+  let pinia: Pinia
+  let wrapper: VueWrapper | null = null
+
+  beforeEach(() => {
+    setActivePinia((pinia = createPinia()))
+    setBackend(makeMockBackend())
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+  })
+
+  function mountToolbar() {
+    wrapper = mount(Toolbar, { global: { plugins: [pinia] }, attachTo: document.body })
+    return wrapper
+  }
+
+  it('shows my avatar, not my name, and the others as an overlapping stack', async () => {
+    signInAs('team')
+    const people = usePeopleStore()
+    people.online = [
+      { id: 'u1', name: 'My team', role: 'team' },
+      { id: 'a', name: 'Ana Lima', role: 'client' },
+      { id: 'b', name: 'Bot', role: 'agent' },
+    ]
+    const w = mountToolbar()
+    await nextTick()
+
+    expect(w.find('.c11n-self-toggle').attributes('aria-label')).toBe('Account: My team')
+    expect(w.find('.c11n-self-toggle .c11n-avatar').text()).toBe('MT')
+    const stack = w.findAll('.c11n-stack-avatar')
+    expect(stack.map((a) => a.attributes('aria-label'))).toEqual(['Ana Lima', 'Bot'])
+    expect(stack[0].text()).toBe('AL')
+    expect(stack[1].find('.c11n-avatar-bot').exists()).toBe(true)
+    expect(w.find('.c11n-people-toggle').attributes('aria-label')).toBe('People (2 others online)')
+  })
+
+  it('shows +N past the stack limit', async () => {
+    signInAs('client')
+    usePeopleStore().online = Array.from({ length: STACK_LIMIT + 3 }, (_, i) => ({
+      id: `o${i}`,
+      name: `Other ${i}`,
+      role: 'client' as Role,
+    }))
+    const w = mountToolbar()
+    await nextTick()
+    expect(w.findAll('.c11n-stack-avatar')).toHaveLength(STACK_LIMIT)
+    expect(w.find('.c11n-stack-more').text()).toBe('+3')
+  })
+
+  it('the stack opens the People dialog', async () => {
+    signInAs('client')
+    const w = mountToolbar()
+    await w.find('.c11n-people-toggle').trigger('click')
+    expect(usePeopleStore().dialogOpen).toBe(true)
+  })
+
+  it('my avatar opens a menu with name, email and Sign out', async () => {
+    signInAs('client')
+    const session = useSessionStore()
+    const logout = vi.spyOn(session, 'logout').mockResolvedValue(undefined)
+    const w = mountToolbar()
+    expect(w.find('.c11n-self-menu').exists()).toBe(false)
+
+    await w.find('.c11n-self-toggle').trigger('click')
+    const menu = w.find('.c11n-self-menu')
+    expect(menu.text()).toContain('My client')
+    expect(menu.text()).toContain('client@example.com')
+    await menu.find('.c11n-signout').trigger('click')
+    expect(logout).toHaveBeenCalled()
+  })
+})

@@ -2,9 +2,12 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   createUser,
   invitesFor,
+  openPeople,
   readCreds,
+  selfAvatar,
   sessionCookie,
   signInAs,
+  signOutViaUi,
   superuserTokenFor,
   userByEmail,
 } from '../fixtures'
@@ -118,7 +121,7 @@ test.describe('3.8 the session gate', () => {
 
     expect(res?.status()).toBe(200)
     expect(await page.content()).toContain('/__c11n/overlay.js')
-    await expect(page.locator('.c11n-toolbar')).toContainText(user.name)
+    await expect(selfAvatar(page)).toHaveAttribute('aria-label', `Account: ${user.name}`)
     // The admin surface stays closed even to a signed-in user.
     const admin = await page.goto('/__c11n/pb/_/')
     expect(admin?.status()).toBe(404)
@@ -128,17 +131,22 @@ test.describe('3.8 the session gate', () => {
     await signInAs(page)
 
     // Iterate every key, not a known name: a future SDK default would add a
-    // different one.
+    // different one. The one key the overlay does own (ADR 0004) is the
+    // toolbar dock, and its value must be nothing but a dock name.
+    await page.locator('.c11n-grip').focus()
+    await page.keyboard.press('ArrowUp') // writes the dock key
     const dump = await localStorageDump(page)
-    expect(dump.filter((entry) => /c11n|pocketbase|pb_auth|auth/i.test(entry))).toEqual([])
+    expect(dump).toContain('c11n:toolbar-dock=top-right')
+    const others = dump.filter((entry) => !entry.startsWith('c11n:toolbar-dock='))
+    expect(others.filter((entry) => /c11n|pocketbase|pb_auth|auth/i.test(entry))).toEqual([])
   })
 
   test('logout clears the cookie and the next navigation is gated again', async ({ page, context }) => {
     await signInAs(page)
     expect((await context.cookies()).some((c) => c.name === 'c11n_session')).toBe(true)
 
-    // The overlay's sign-out is a chip in the toolbar: drive the real path.
-    await page.locator('.c11n-signout').click()
+    // The overlay's sign-out is in my avatar's menu: drive the real path.
+    await signOutViaUi(page)
     await expect(page).toHaveURL(/\/__c11n\/auth\/\?reason=signed-out/)
 
     const cookies = await context.cookies()
@@ -169,9 +177,9 @@ test.describe('3.8 the session gate', () => {
 test.describe('3.9 overlay identity and invites', () => {
   test('a team user sees Invite, a client user does not', async ({ page }) => {
     await signInAs(page, undefined, 'client')
-    await page.locator('.c11n-sidebar-toggle').click()
-    await expect(page.locator('.c11n-sidebar')).toBeVisible()
-    expect(await page.locator('.c11n-invite').count()).toBe(0)
+    const people = await openPeople(page)
+    await expect(people.locator('.c11n-online')).toBeVisible()
+    await expect(people.locator('.c11n-invite')).toHaveCount(0)
   })
 
   test('team invites a client through the UI; the link signs a fresh browser in', async ({
@@ -179,9 +187,7 @@ test.describe('3.9 overlay identity and invites', () => {
     browser,
   }) => {
     await signInAs(page, undefined, 'team')
-    await page.locator('.c11n-sidebar-toggle').click()
-
-    const invite = page.locator('.c11n-invite')
+    const invite = (await openPeople(page)).locator('.c11n-invite')
     await expect(invite).toBeVisible()
 
     // ADR 0008: team cannot create team (or owner) accounts.
@@ -213,7 +219,7 @@ test.describe('3.9 overlay identity and invites', () => {
       // The page does not sign in on GET: the reviewer clicks Continue, and the
       // page POSTs the claim (unfurlers cannot burn the link).
       await invitee.locator('#signin-continue').click()
-      await expect(invitee.locator('.c11n-toolbar')).toContainText(email.split('@')[0])
+      await expect(selfAvatar(invitee)).toHaveAttribute('aria-label', `Account: ${email.split('@')[0]}`)
       // Signed in as the client, not as the inviter.
       const who = await invitee.evaluate(async () => {
         const r = await fetch('/__c11n/pb/api/c11n/me')
@@ -241,9 +247,7 @@ test.describe('3.9 overlay identity and invites', () => {
 
   test('an owner can invite a team member (role select offers team)', async ({ page }) => {
     await signInAs(page, undefined, 'owner')
-    await page.locator('.c11n-sidebar-toggle').click()
-
-    const invite = page.locator('.c11n-invite')
+    const invite = (await openPeople(page)).locator('.c11n-invite')
     const roles = await invite.locator('.c11n-invite-role option').allTextContents()
     expect(roles).toEqual(['team', 'client', 'owner'])
 

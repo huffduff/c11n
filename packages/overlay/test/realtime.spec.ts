@@ -1,12 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { setBackend } from '../src/lib/backend'
-import type { C11nBackend, CommentRec, Me, RealtimeHandlers, ReplyRec } from '../src/lib/api'
+import type { C11nBackend, CommentRec, RealtimeHandlers, ReplyRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
-import { useSessionStore } from '../src/stores/session'
-
-const tom: Me = { id: 'u1', email: 'tom@hfdf.io', name: 'Tom', role: 'team' }
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
   return {
@@ -17,8 +14,8 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     anchorMeta: null,
     body: 'Too expensive',
     author: 'u2',
-    // Live events never carry expand.author — authorName arrives undefined.
-    authorName: undefined,
+    // The stream subscribes with expand=author, so live events carry it.
+    authorName: 'Ana',
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -32,7 +29,7 @@ function replyRec(overrides: Partial<ReplyRec> = {}): ReplyRec {
     comment: 'c1',
     body: 'Agreed',
     author: 'u2',
-    authorName: undefined,
+    authorName: 'Ana',
     created: '2026-08-19 10:05:00',
     ...overrides,
   }
@@ -56,6 +53,7 @@ function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
+    subscribePeople: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   }
 }
@@ -145,34 +143,23 @@ describe('comments store realtime', () => {
     })
   })
 
-  describe('author backfill (live events carry no expand.author)', () => {
-    it("backfills authorName from the session when the event's author is me", () => {
-      const session = useSessionStore()
+  describe('author names (every record arrives expanded)', () => {
+    it("keeps any author's name from the event, not only my own", () => {
       const { store, handlers } = wire()
-      session.me = tom
+      handlers().onCommentCreate!(rec({ id: 'c-theirs', author: 'u2', authorName: 'Ana' }))
+      expect(store.items[0].authorName).toBe('Ana')
+      expect(store.sidebarComments[0].authorName).toBe('Ana')
 
-      handlers().onCommentCreate!(rec({ id: 'c-mine', author: tom.id }))
-      expect(store.items[0].authorName).toBe('Tom')
-      expect(store.sidebarComments[0].authorName).toBe('Tom')
-    })
-
-    it('leaves authorName undefined for other authors (UI falls back)', () => {
-      const session = useSessionStore()
-      const { store, handlers } = wire()
-      session.me = tom
-
-      handlers().onCommentCreate!(rec({ id: 'c-theirs', author: 'u2' }))
-      expect(store.items[0].authorName).toBeUndefined()
-    })
-
-    it('backfills reply authorName for own replies in a known thread', () => {
-      const session = useSessionStore()
-      const { store, handlers } = wire()
-      session.me = tom
       store.replies.set('c1', [])
+      handlers().onReplyCreate!(replyRec({ id: 'r-theirs', authorName: 'Ana' }))
+      expect(store.replies.get('c1')![0].authorName).toBe('Ana')
+    })
 
-      handlers().onReplyCreate!(replyRec({ id: 'r-mine', author: tom.id }))
-      expect(store.replies.get('c1')![0].authorName).toBe('Tom')
+    it('an update replaces the record, renamed author included', () => {
+      const { store, handlers } = wire()
+      handlers().onCommentCreate!(rec({ id: 'c1', authorName: 'Ana' }))
+      handlers().onCommentUpdate!(rec({ id: 'c1', authorName: 'Ana B.' }))
+      expect(store.items[0].authorName).toBe('Ana B.')
     })
   })
 

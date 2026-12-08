@@ -183,6 +183,11 @@ func (h *Hooks) invite(e *core.RequestEvent) error {
 	if err != nil {
 		return err
 	}
+	// Re-read: an existing user was changed with a targeted UPDATE, so the
+	// record in hand still has the old role and disabled flag.
+	if fresh, err := e.App.FindRecordById("users", target.Id); err == nil {
+		h.broadcastMember(e.App, fresh)
+	}
 	return e.JSON(http.StatusOK, map[string]any{
 		"link":      h.inviteLink(e, token),
 		"expiresAt": invite.GetDateTime("expiresAt").Time().UTC().Format(isoLayout),
@@ -430,6 +435,7 @@ func (h *Hooks) logout(e *core.RequestEvent) error {
 			if n := dropRealtimeClients(e.App, user.Id); n > 0 {
 				fmt.Printf("c11n: logout closed %d realtime client(s)\n", n)
 			}
+			h.presence.forget(user.Id)
 		}
 	}
 	// Max-Age<0 with the same name/path/attributes as the session cookie: a
@@ -507,13 +513,7 @@ func (h *Hooks) members(e *core.RequestEvent) error {
 	}
 	items := make([]map[string]any, 0, len(users))
 	for _, u := range users {
-		items = append(items, map[string]any{
-			"id":       u.Id,
-			"email":    u.GetString("email"),
-			"name":     u.GetString("name"),
-			"role":     u.GetString("role"),
-			"disabled": u.GetBool("disabled"),
-		})
+		items = append(items, memberJSON(u))
 	}
 	return e.JSON(http.StatusOK, map[string]any{"items": items, "hasMore": hasMore})
 }
@@ -601,6 +601,8 @@ func (h *Hooks) revoke(e *core.RequestEvent) error {
 	if closed > 0 {
 		fmt.Printf("c11n: revoke closed %d realtime client(s)\n", closed)
 	}
+	h.presence.forget(targetID)
+	h.broadcastMember(e.App, confirmed)
 
 	// The session is already dead; a leftover unused link is harmless because
 	// claim refuses a disabled account.

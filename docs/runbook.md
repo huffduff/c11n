@@ -163,7 +163,8 @@ fragment, so a link preview or an email scanner cannot spend it.
 
 ## 3. Inviting people
 
-Owners and team members invite from the overlay's sidebar (**Invite**). The MVP
+Owners and team members invite from the overlay's **People** dialog (the
+avatars in the toolbar), which also lists members and revokes them. The MVP
 is copy-the-link: the overlay shows a URL you pass on through Slack or email.
 There is no outbound mail yet, and `smtp.*` values are wired into the environment
 but nothing reads them (ADR 0006, MVP scope).

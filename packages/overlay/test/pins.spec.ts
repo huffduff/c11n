@@ -78,6 +78,7 @@ function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
+    subscribePeople: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   }
 }
@@ -517,6 +518,11 @@ describe('clampPin', () => {
     // Element at the bottom: pin would sit under the toolbar.
     const bottom = clampPin(box(10, 700, 50, 20), { ...desktop, bottomInset: TOOLBAR_RESERVE })!
     expect(bottom.top).toBe(720 - 4 - TOOLBAR_RESERVE - PIN_SIZE)
+  })
+
+  it('keeps the pin below a top-docked toolbar', () => {
+    const placed = clampPin(box(10, 0, 50, 20), { ...desktop, topInset: TOOLBAR_RESERVE })!
+    expect(placed.top).toBe(4 + TOOLBAR_RESERVE)
   })
 
   it('returns null when the anchor is entirely outside the viewport', () => {

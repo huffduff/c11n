@@ -59,7 +59,7 @@ built: the operator CLI" at the end.
 ### UX
 
 1. An owner or team member invites people by email from the overlay
-   ("Invite" in the sidebar) or with the CLI (`c11n invite <email> --role
+   ("Invite" in the People dialog) or with the CLI (`c11n invite <email> --role
    client`).
 2. The invitee gets an email with a link to
    `https://<review-host>/__c11n/auth/#t=<token>`.

@@ -94,7 +94,8 @@ keeps their role); that also closes the older unused link.
 
 ## 4. Invite everyone else
 
-Open the **sidebar** (≡ in the toolbar) and use the **Invite** section:
+Click the avatars (or the people icon) in the toolbar to open **People**, and
+use the **Invite** section:
 enter an email, pick a role, and copy the link it produces. Send it however you
 normally talk to that person (Slack, email, …). There is no SMTP in the MVP.
 

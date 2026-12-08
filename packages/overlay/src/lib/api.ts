@@ -7,12 +7,31 @@ import type {
   Me,
   Member,
   NewComment,
+  OnlineUser,
+  PeopleHandlers,
+  PresenceSnapshot,
   RealtimeHandlers,
   ReplyRec,
   Role,
 } from './types'
 
-export type { CommentRec, InviteResult, Me, Member, NewComment, RealtimeHandlers, ReplyRec, Role }
+export type {
+  CommentRec,
+  InviteResult,
+  Me,
+  Member,
+  NewComment,
+  OnlineUser,
+  PeopleHandlers,
+  PresenceSnapshot,
+  RealtimeHandlers,
+  ReplyRec,
+  Role,
+}
+
+/** c11n's own realtime topics (internal/hooks/realtime.go). */
+const TOPIC_PRESENCE = 'c11n/presence'
+const TOPIC_MEMBERS = 'c11n/members'
 
 /**
  * Swappable data-access layer for the overlay. The UI only ever talks to
@@ -59,6 +78,11 @@ export interface C11nBackend {
   /** Author only: delete a reply; the thread (and its other replies) stay. */
   deleteReply(id: string): Promise<void>
   subscribe(project: string, handlers: RealtimeHandlers): () => void
+  /**
+   * Who is online (every role) and, with `members`, roster changes (owner/team;
+   * the server refuses the topic to anyone else).
+   */
+  subscribePeople(handlers: PeopleHandlers, options: { members: boolean }): () => void
 }
 
 // PocketBase records are loosely typed; this is the minimal shape we read.
@@ -191,10 +215,28 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     throw err
   }
 
-  /** Display name from an expanded author relation, if present. */
+  /**
+   * Display name from the expanded author. Every member may view every user
+   * (name only; the server hides the rest), so this is set whenever the author
+   * still exists. A deleted author leaves no expand: undefined.
+   */
   function expandedAuthorName(r: AnyRecord): string | undefined {
-    const a = r.expand?.author
-    return a ? a.name || a.email : undefined
+    const name = r.expand?.author?.name
+    return typeof name === 'string' && name ? name : undefined
+  }
+
+  function mapMember(r: AnyRecord): Member {
+    return {
+      id: r.id,
+      email: r.email ?? '',
+      name: r.name || r.email || '',
+      role: (r.role as Role) ?? 'client',
+      disabled: !!r.disabled,
+    }
+  }
+
+  function mapOnlineUser(r: AnyRecord): OnlineUser {
+    return { id: r.id, name: r.name || '', role: (r.role as Role) ?? 'client' }
   }
 
   /** PB json fields arrive parsed; guard against string-encoded edge cases. */
@@ -337,13 +379,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
         })
       }
       const body = (await res.json()) as { items?: AnyRecord[] }
-      return (body.items ?? []).map((r) => ({
-        id: r.id,
-        email: r.email ?? '',
-        name: r.name || r.email || '',
-        role: (r.role as Role) ?? 'client',
-        disabled: !!r.disabled,
-      }))
+      return (body.items ?? []).map(mapMember)
     },
 
     revokeMember(id: string) {
@@ -379,9 +415,8 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     async createComment(input) {
       const me = requireAuth()
       const projectId = await resolveProjectId(input.project)
-      // Expand the author: the create response is upserted over the realtime
-      // echo, and the echo carries no expand — without this the HTTP record
-      // (authorName undefined) would blank the name backfilled from session.
+      // Every write expands the author, like the lists and the realtime
+      // stream, so every copy of a record the store holds carries the name.
       const rec = await guard(() =>
         pb
           .collection('comments')
@@ -395,8 +430,6 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     },
 
     async editComment(id, body) {
-      // Expand the author for the same reason as createComment: the response
-      // is upserted over records that already carry a display name.
       const rec = await guard(() =>
         pb.collection('comments').update(id, { body }, { expand: 'author' }),
       )
@@ -427,8 +460,6 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
 
     async createReply(commentId, body) {
       const me = requireAuth()
-      // Same reason as createComment: keep the display name on the record the
-      // caller upserts over the (unexpanded) realtime echo.
       const rec = await guard(() =>
         pb.collection('replies').create(
           {
@@ -491,14 +522,18 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
             else if (e.action === 'delete') handlers.onCommentDelete?.(rec)
           }
 
+          // expand=author: the server expands per subscriber, so a live event
+          // carries the author's name exactly like a list response.
           pb.collection('comments')
             .subscribe('*', onComment, {
               filter: pb.filter('project = {:projectId}', { projectId }),
+              expand: 'author',
             })
             .catch((err) => console.warn('c11n: comments subscribe failed', err))
           pb.collection('replies')
             .subscribe('*', onReply, {
               filter: pb.filter('comment.project = {:projectId}', { projectId }),
+              expand: 'author',
             })
             .catch((err) => console.warn('c11n: replies subscribe failed', err))
         })
@@ -510,6 +545,38 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
           .catch(() => { /* already disconnected */ })
         pb.collection('replies').unsubscribe('*')
           .catch(() => { /* already disconnected */ })
+      }
+    },
+
+    subscribePeople(handlers, options) {
+      // The server answers a presence subscription with the current list, and
+      // re-sends the whole list on every change. Sends are asynchronous on the
+      // server, so an older snapshot can arrive after a newer one: keep the
+      // highest version.
+      let latest = -1
+      const onPresence = (data: AnyRecord) => {
+        const version = typeof data.version === 'number' ? data.version : 0
+        if (version < latest) return
+        latest = version
+        const users = Array.isArray(data.users) ? data.users.map(mapOnlineUser) : []
+        handlers.onPresence?.({ version, users })
+      }
+      const onMember = (data: AnyRecord) => {
+        if (data.member) handlers.onMember?.(mapMember(data.member))
+      }
+
+      const unsubscribers: Promise<() => Promise<void>>[] = [
+        pb.realtime.subscribe(TOPIC_PRESENCE, onPresence),
+      ]
+      if (options.members) unsubscribers.push(pb.realtime.subscribe(TOPIC_MEMBERS, onMember))
+      for (const pending of unsubscribers) {
+        pending.catch((err) => console.warn('c11n: people subscribe failed', err))
+      }
+
+      return () => {
+        for (const pending of unsubscribers) {
+          pending.then((unsubscribe) => unsubscribe()).catch(() => { /* already disconnected */ })
+        }
       }
     },
   }

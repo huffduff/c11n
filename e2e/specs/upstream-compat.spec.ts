@@ -769,7 +769,7 @@ test.describe('realworld upstream compatibility', () => {
     await expect(page.getByRole('link', { name: 'plumrx', exact: true })).toHaveCount(0)
     // ...with the overlay alive throughout, and its gate session untouched.
     await expect(page.locator('.c11n-toolbar')).toBeVisible()
-    await expect(page.locator('.c11n-user')).not.toBeEmpty()
+    await expect(page.locator('.c11n-self-toggle')).toHaveAttribute('aria-label', /^Account: .+/)
     expect(mocked.unmocked, 'API requests with no mock').toEqual([])
   })
 

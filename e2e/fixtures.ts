@@ -6,7 +6,7 @@
  * on the proxy under test, and superuser calls are the only way to create
  * users once public signup is closed (Phase 2).
  */
-import { request, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, request, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -558,6 +558,28 @@ export async function signInAs(page: Page, email?: string, role: Role = 'client'
   const link = await magicLinkFor(user.email, (user.role as Role) ?? role)
   await openMagicLinkInPage(page, link)
   return { user, link }
+}
+
+/**
+ * My account button on the toolbar. Its accessible name is `Account: <name>`,
+ * so `toHaveAttribute('aria-label', ...)` checks who the overlay thinks I am.
+ */
+export function selfAvatar(page: Page): Locator {
+  return page.locator('.c11n-self-toggle')
+}
+
+/** Sign out the way a reviewer does: my avatar, then Sign out in its menu. */
+export async function signOutViaUi(page: Page): Promise<void> {
+  await selfAvatar(page).click()
+  await page.locator('.c11n-self-menu .c11n-signout').click()
+}
+
+/** Open the People dialog from the toolbar's avatar stack; returns the dialog. */
+export async function openPeople(page: Page): Promise<Locator> {
+  await page.locator('.c11n-people-toggle').click()
+  const dialog = page.locator('dialog.c11n-people')
+  await expect(dialog).toBeVisible()
+  return dialog
 }
 
 /**

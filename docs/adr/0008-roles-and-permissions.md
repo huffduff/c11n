@@ -30,6 +30,25 @@ There is one `role` field on `users`, with these values:
 | Revoke a `team` member or an `agent` | ✓ | – | – | – |
 | Revoke an `owner` | – | – | – | – |
 | Revoke yourself | – | – | – | – |
+| See who is online, and any member's name and role | ✓ | ✓ | ✓ | ✓ |
+| See member emails and revoked status (the roster) | ✓ | ✓ | – | – |
+
+### Who can see whom (2026-12-07, Tom)
+
+Every member may view every user: `users.viewRule` is
+`@request.auth.id != "" && @request.auth.role != ""` (gated on `disabled`), so
+`expand: author` names every author, in lists and on the live stream alike.
+What a view says is cut by an `OnRecordEnrich("users")` hook
+(`internal/hooks/records.go`): `email`, `emailVisibility`, `verified` and
+`disabled` are hidden from everyone but a superuser, on direct views,
+expanded relations and realtime messages. `listRule` stays own-row; the
+roster (emails, revoked flags) is `/api/c11n/members`, owner/team only.
+`TestUsersRedaction` pins the exact key set a member sees.
+
+Presence (`c11n/presence`) is open to every role; roster pushes
+(`c11n/members`) to owner/team. Both are custom realtime topics, which
+PocketBase does not check itself: `internal/hooks/realtime.go` drops a topic
+the caller may not hear from the subscription list.
 
 ### Agent role
 

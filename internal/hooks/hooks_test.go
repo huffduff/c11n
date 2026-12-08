@@ -25,6 +25,7 @@ type env struct {
 	app *core.BaseApp
 	h   *Hooks
 	mux http.Handler
+	su  string // superuser token, minted on first use
 }
 
 func newEnv(t *testing.T, vars map[string]string) *env {

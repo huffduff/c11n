@@ -1,6 +1,6 @@
 import type { AnchorMeta } from './anchor'
 
-/** ADR 0008 roles. The overlay only uses this to gate the invite UI. */
+/** ADR 0008 roles. */
 export type Role = 'owner' | 'team' | 'client' | 'agent'
 
 /** The signed-in user, as exposed to the UI. */
@@ -25,6 +25,22 @@ export interface Member {
   role: Role
   /** Revoked accounts stay listed until re-invited. */
   disabled: boolean
+}
+
+/** Someone with an overlay open right now (the c11n/presence topic). */
+export interface OnlineUser {
+  id: string
+  name: string
+  role: Role
+}
+
+/**
+ * The whole online list, as the server sends it on every change. `version`
+ * orders snapshots: delivery is asynchronous, so a client keeps the newest.
+ */
+export interface PresenceSnapshot {
+  version: number
+  users: OnlineUser[]
 }
 
 /** A comment record as stored in the backend, mapped for the UI. */
@@ -74,4 +90,11 @@ export interface RealtimeHandlers {
   onReplyCreate?: (reply: ReplyRec) => void
   onReplyUpdate?: (reply: ReplyRec) => void
   onReplyDelete?: (reply: ReplyRec) => void
+}
+
+/** c11n's own topics, next to the collection events on the same stream. */
+export interface PeopleHandlers {
+  onPresence?: (snapshot: PresenceSnapshot) => void
+  /** Owner/team only: one roster row each time it changes. */
+  onMember?: (member: Member) => void
 }

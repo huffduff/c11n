@@ -40,6 +40,7 @@ function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
+    subscribePeople: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   }
 }

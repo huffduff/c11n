@@ -106,6 +106,12 @@ func migrateUsers(app core.App, users *core.Collection) error {
 			" && @request.body.verified:isset = false" +
 			" && @request.body.disabled:isset = false",
 	)
+	// Any member may view any user, so `expand: author` (lists and realtime
+	// both check this rule) resolves every author's name, and the overlay can
+	// show who is online. Listing stays own-row: the roster is
+	// /api/c11n/members. What a view exposes is cut down by the users enrich
+	// hook in internal/hooks (name, role, avatar, timestamps only).
+	users.ViewRule = gated(authed + " && " + hasRole)
 	users.PasswordAuth.Enabled = false
 
 	users.Fields.Add(

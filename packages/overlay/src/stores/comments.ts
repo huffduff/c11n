@@ -2,7 +2,6 @@ import { defineStore } from 'pinia'
 import { backend } from '../lib/backend'
 import { PROJECT } from '../lib/project'
 import { resolveAnchor } from '../lib/anchor'
-import { useSessionStore } from './session'
 import type { Anchor, AnchorMeta } from '../lib/anchor'
 import type { CommentRec, ReplyRec } from '../lib/types'
 
@@ -24,16 +23,6 @@ const EMPTY_META: AnchorMeta = { tag: '', text: '', rect: { x: 0, y: 0, width: 0
  */
 const DELETED_IDS_LIMIT = 200
 
-/**
- * Keep the display name across an upsert: `rec` is the fresher record, but
- * realtime events and unexpanded create responses arrive without an author
- * name while the record already in the store may have been backfilled from
- * the session. Prefer the incoming name, fall back to the one we hold.
- */
-function withAuthorName<T extends { authorName?: string }>(rec: T, prev?: T): T {
-  if (rec.authorName !== undefined) return rec
-  return prev ? { ...rec, authorName: prev.authorName } : rec
-}
 
 /**
  * Comments for the current page + the comment-mode state machine.
@@ -198,17 +187,12 @@ export const useCommentsStore = defineStore('comments', {
       }
     },
 
-    /**
-     * Upsert by id. Realtime events carry no `expand.author`, but the store
-     * backfills our own records from the session; a later unexpanded record
-     * (e.g. a create response) must not erase that name — the UI would fall
-     * back to the literal "author".
-     */
+    /** Upsert by id: the HTTP response and the realtime echo are one record. */
     upsertFromRealtime(rec: CommentRec) {
       if (this.deletedIds.has(rec.id)) return
       const i = this.items.findIndex((c) => c.id === rec.id)
       if (i === -1) this.items.push(rec)
-      else this.items[i] = withAuthorName(rec, this.items[i])
+      else this.items[i] = rec
     },
 
     removeFromRealtime(id: string) {
@@ -223,7 +207,7 @@ export const useCommentsStore = defineStore('comments', {
       if (this.deletedIds.has(rec.id)) return
       const i = this.sidebarComments.findIndex((c) => c.id === rec.id)
       if (i === -1) this.sidebarComments.push(rec)
-      else this.sidebarComments[i] = withAuthorName(rec, this.sidebarComments[i])
+      else this.sidebarComments[i] = rec
     },
 
     // ------------------------------------------------------------------
@@ -262,31 +246,16 @@ export const useCommentsStore = defineStore('comments', {
      * Subscribe to live comment/reply events for PROJECT. Idempotent: a
      * second call while subscribed is a no-op (`_unsubRealtime` is the guard).
      *
-     * Live events never carry `expand.author`, so `authorName` arrives
-     * undefined. When the event's author is the signed-in user we backfill
-     * the name from the session store (the useSessionStore() call is made
-     * inside the action so the store is only instantiated on demand); for
-     * other authors the UI falls back to 'author'.
-     *
      * The replies stream is project-UNSCOPED (documented backend deviation:
      * replies carry no project field), so reply events are filtered here:
      * only threads already in the replies cache are patched.
      */
     startRealtime() {
       if (this._unsubRealtime) return
-      const session = useSessionStore()
-
-      const backfill = <T extends { author: string; authorName?: string }>(rec: T): T => {
-        if (rec.authorName === undefined && session.me && rec.author === session.me.id) {
-          return { ...rec, authorName: session.me.name }
-        }
-        return rec
-      }
 
       const onCommentUpsert = (rec: CommentRec) => {
-        const filled = backfill(rec)
-        this.upsertFromRealtime(filled)
-        this.upsertSidebarComment(filled)
+        this.upsertFromRealtime(rec)
+        this.upsertSidebarComment(rec)
       }
 
       this._unsubRealtime = backend.subscribe(PROJECT, {
@@ -302,12 +271,12 @@ export const useCommentsStore = defineStore('comments', {
           if (!cached) return // unknown thread — unscoped stream, ignore
           // Same upsert as addReply: whichever of echo/HTTP lands second is
           // an update, so our own reply never renders twice.
-          this.upsertReply(reply.comment, backfill(reply))
+          this.upsertReply(reply.comment, reply)
         },
         onReplyUpdate: (reply) => {
           const cached = this.replies.get(reply.comment)
           if (!cached) return
-          this.upsertReply(reply.comment, backfill(reply))
+          this.upsertReply(reply.comment, reply)
         },
         onReplyDelete: (reply) => {
           // Recorded before the cache check: an unknown thread must still
@@ -413,7 +382,7 @@ export const useCommentsStore = defineStore('comments', {
       const next = [...this.replies.get(commentId)!]
       const i = next.findIndex((r) => r.id === reply.id)
       if (i === -1) next.push(reply)
-      else next[i] = withAuthorName(reply, next[i])
+      else next[i] = reply
       this.replies.set(commentId, next)
     },
 

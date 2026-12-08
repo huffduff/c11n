@@ -21,6 +21,9 @@ import (
 // so an update never needs to re-check it.
 const maxAnchorMetaBytes = 4096
 
+// privateUserFields never leave the collection API except to a superuser.
+var privateUserFields = []string{"email", "emailVisibility", "verified", "disabled"}
+
 func badRequest(message string) error { return router.NewBadRequestError(message, nil) }
 
 // changed reports whether a field differs from its stored value. Both sides
@@ -72,6 +75,21 @@ func stampEdit(record *core.Record) {
 // comment is an admin job, and the exemption is HasSuperuserAuth (a superuser
 // request carries no @request.auth record, so the rule strings never see it).
 func (h *Hooks) registerRecordHooks(app core.App) {
+	// users: every member may view every user (the collection's viewRule), so
+	// what a view says is decided here. PocketBase runs enrich hooks on direct
+	// reads, on expanded relations (`expand=author`) and on realtime messages,
+	// so this one hook covers every way a users record leaves through the
+	// collection API. There is no exemption for your own record or for
+	// owner/team: the overlay reads itself from /api/c11n/me and the roster
+	// from /api/c11n/members, which are not enriched. `email` is hidden
+	// explicitly rather than trusting `emailVisibility` to stay false.
+	app.OnRecordEnrich("users").BindFunc(func(e *core.RecordEnrichEvent) error {
+		if e.RequestInfo == nil || !e.RequestInfo.HasSuperuserAuth() {
+			e.Record.Hide(privateUserFields...)
+		}
+		return e.Next()
+	})
+
 	// users: a user cannot change their own privileged fields.
 	app.OnRecordUpdateRequest("users").BindFunc(func(e *core.RecordRequestEvent) error {
 		if e.HasSuperuserAuth() {

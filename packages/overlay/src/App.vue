@@ -10,8 +10,12 @@ import Composer from './components/Composer.vue'
 import PinLayer from './components/PinLayer.vue'
 import ThreadPopover from './components/ThreadPopover.vue'
 import Sidebar from './components/Sidebar.vue'
+import PeopleDialog from './components/PeopleDialog.vue'
 import { useSessionStore } from './stores/session'
 import { useCommentsStore } from './stores/comments'
+import { usePeopleStore } from './stores/people'
+import { useUiStore } from './stores/ui'
+import { dockEdge } from './lib/dock'
 import { createAnchor } from './lib/anchor'
 import { startPicking, isCommentShortcut, setLastPickedElement } from './lib/picker'
 import { setKeySession } from './lib/global-input'
@@ -20,6 +24,8 @@ import { normalizePath, onNavigate } from './lib/url'
 
 const session = useSessionStore()
 const comments = useCommentsStore()
+const people = usePeopleStore()
+const ui = useUiStore()
 
 let stopPicking: (() => void) | null = null
 let stopNav: (() => void) | null = null
@@ -36,13 +42,30 @@ watch(
       comments.setPath(normalizePath(location.href))
       stopNav = onNavigate((path) => comments.setPath(path))
       comments.startRealtime()
+      people.start()
     } else {
       stopNav?.()
       stopNav = null
       comments.exitPickMode()
       comments.stopRealtime()
+      people.stop()
     }
   },
+)
+
+// The phone layout (and with it the effective dock) follows the viewport.
+const onResize = () => ui.setViewportWidth(window.innerWidth)
+window.addEventListener('resize', onResize)
+
+// The comment-mode banner (created by the picker, outside Vue) takes the edge
+// opposite the toolbar; the attribute on the host's root lets the CSS do it.
+watch(
+  () => dockEdge(ui.effectiveDock),
+  (edge) => {
+    const root = document.getElementById('c11n-root')
+    root?.setAttribute('data-c11n-toolbar-edge', edge)
+  },
+  { immediate: true },
 )
 
 // Sidebar opening triggers the project-wide load (kept out of toggleSidebar
@@ -55,7 +78,10 @@ watch(
 )
 
 // Belt-and-braces: close the SSE connection on full page unload too.
-const onBeforeUnload = () => comments.stopRealtime()
+const onBeforeUnload = () => {
+  comments.stopRealtime()
+  people.stop()
+}
 window.addEventListener('beforeunload', onBeforeUnload)
 
 // Comment-mode shortcut (task 6.3): `c` enters, `Esc` leaves. The keydown
@@ -74,6 +100,9 @@ window.addEventListener('beforeunload', onBeforeUnload)
 // earlier that calls stopImmediatePropagation().
 function handleKeydown(e: KeyboardEvent): boolean {
   if (!session.isAuthed) return false
+  // The People dialog is modal: its own Esc closes it, and `c` must not start
+  // comment mode behind it.
+  if (people.dialogOpen) return false
   if (e.key === 'Escape') {
     if (comments.mode !== 'pick') return false
     if (comments.pendingAnchor) comments.cancelCompose()
@@ -114,8 +143,10 @@ onBeforeUnmount(() => {
   stopPicking?.()
   stopNav?.()
   comments.stopRealtime()
+  people.stop()
   setKeySession(null)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  window.removeEventListener('resize', onResize)
 })
 </script>
 
@@ -136,5 +167,6 @@ onBeforeUnmount(() => {
       v-if="comments.activeCommentId"
       :key="comments.activeCommentId"
     />
+    <PeopleDialog v-if="people.dialogOpen" />
   </template>
 </template>

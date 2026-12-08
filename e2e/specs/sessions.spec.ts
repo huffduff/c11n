@@ -5,6 +5,7 @@ import {
   createUserWithRole,
   inviteAs,
   membersAs,
+  openPeople,
   readCreds,
   renewSession,
   revokeAs,
@@ -96,7 +97,7 @@ test.describe('6.9 revoke', () => {
     await expect(pins).toHaveCount(2)
   })
 
-  test('an owner revokes a client in the Members panel; the client is bounced to sign-in', async ({
+  test('an owner revokes a client in the People dialog; the client is bounced to sign-in', async ({
     browser,
   }) => {
     const owner = await createUser(undefined, 'Members Owner', 'owner')
@@ -112,9 +113,9 @@ test.describe('6.9 revoke', () => {
     const pageB = await ctxB.newPage()
     await signInAs(pageB, owner.email, 'owner')
     await pageB.goto(creds.baseUrl + '/')
-    await pageB.locator('.c11n-sidebar-toggle').click()
+    const people = await openPeople(pageB)
 
-    const row = pageB.locator(`.c11n-member[data-member-email="${client.email}"]`)
+    const row = people.locator(`.c11n-member[data-member-email="${client.email}"]`)
     await expect(row).toBeVisible()
     await expect(row.locator('.c11n-member-role')).toHaveText('client')
 
@@ -147,10 +148,10 @@ test.describe('6.9 revoke', () => {
     const client = await createUser(undefined, 'No Panel Client', 'client')
     await signInAs(page, client.email, 'client')
     await page.goto(creds.baseUrl + '/')
-    await page.locator('.c11n-sidebar-toggle').click()
+    const people = await openPeople(page)
 
-    await expect(page.locator('.c11n-sidebar-tabs')).toBeVisible()
-    await expect(page.locator('.c11n-members')).toHaveCount(0)
+    await expect(people.locator('.c11n-online')).toBeVisible()
+    await expect(people.locator('.c11n-members')).toHaveCount(0)
   })
 
   test('revoke kills the unused link, blocks the claim, and a re-invite clears it', async ({

@@ -3,7 +3,9 @@
 **Status:** Accepted 2026-08-19 (Tom). Unchanged 2026-11-25, with the
 DOM-mutation rule tightened. **Amended by [ADR 0010](0010-page-identity-hash-routes.md)**
 (2026-12-01): page identity now also includes a hash-router fragment
-(`#/route`, `#!/route`); nothing else in this ADR changes.
+(`#/route`, `#!/route`); nothing else in this ADR changes. **Amended
+2026-12-07 (Tom):** the toolbar is movable and the overlay keeps one
+namespaced key in the reviewed site's `localStorage` (below).
 
 ## Decision
 
@@ -53,6 +55,23 @@ Two caveats on this rule:
   (`main.ts` creates the host before mounting anything), never in normal
   operation. jsdom unit tests mount without a host and take the same
   fallback silently (no warning under `MODE === 'test'`).
+
+## The one storage key on the reviewed origin
+
+The overlay runs on the reviewed site's origin, so anything it stores lands in
+that site's storage. It stores exactly one thing: the toolbar dock
+(`c11n:toolbar-dock`, one of `top|bottom-left|center|right`, from
+`lib/dock.ts`). Never a credential (the session is the httpOnly cookie, ADR
+0006, and the PocketBase SDK runs on an in-memory auth store), never
+comment content. Every read and write is guarded: blocked or full storage
+means the dock is not remembered, never an error. `identity-gate.spec.ts`
+asserts the key holds nothing but a dock name and that no other
+c11n/PocketBase key exists.
+
+The dock decides which edge the toolbar's band is reserved on: pins clamp
+below a top toolbar and above a bottom one, the comment-mode banner takes the
+opposite edge, and on a phone (where only top/bottom apply) the bottom sheet
+and panels stay clear of the bar only when it is at the bottom.
 
 ## Comment-mode input ownership
 
@@ -169,10 +188,10 @@ and Vue covers rendering.
   top document only; an anchor inside an iframe's document gets a resolved
   selector it cannot measure (the pin hides), and hovering into an iframe
   leaves the ring at the iframe's own rect.
-- **The toolbar reserve can push a pin above its element.** `clampPin`
-  reserves `TOOLBAR_RESERVE` at the bottom, so an anchor whose corner is under
-  the toolbar gets a pin above the anchor's top edge rather than under the
-  chrome. It points at the right element, just not at the exact corner.
+- **The toolbar reserve can push a pin off its element's corner.** `clampPin`
+  reserves `TOOLBAR_RESERVE` along the toolbar's edge (the whole width, not
+  just the bar), so an anchor whose corner is in that band gets a pin moved
+  out of it. It points at the right element, just not at the exact corner.
 
 ## Consequences
 

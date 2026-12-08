@@ -47,6 +47,7 @@ function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
     listReplies: vi.fn().mockResolvedValue([]),
     createReply: vi.fn(),
     subscribe: vi.fn().mockReturnValue(() => {}),
+    subscribePeople: vi.fn().mockReturnValue(() => {}),
     ...overrides,
   }
 }
@@ -258,14 +259,11 @@ describe('useCommentsStore', () => {
     })
   })
 
-  // Review fix: the realtime echo is backfilled from `session.me`, while the
-  // HTTP create response carries no expanded author (`authorName: undefined`).
-  // Whichever lands second must not erase the name, or the UI falls back to
-  // the literal "author".
+  // The realtime echo and the HTTP create response are the same record, both
+  // expanded (the stream subscribes with expand=author). Whichever lands
+  // second is an update: one row, and the name stays.
   describe('author name across the echo/HTTP race', () => {
     const me = { id: 'u1', email: 'alice@example.com', name: 'Alice', role: 'client' as const }
-    /** A record as the backend maps it without `expand: 'author'`. */
-    const noName = <T extends { authorName?: string }>(r: T): T => ({ ...r, authorName: undefined })
 
     const replyRec = (overrides: Partial<ReplyRec> = {}): ReplyRec => ({
       id: 'r2',
@@ -283,7 +281,7 @@ describe('useCommentsStore', () => {
 
     /** Save a comment while the realtime echo arrives before/after the write. */
     async function saveCommentWithEcho(order: 'echo-first' | 'http-first') {
-      const saved = rec({ id: 'c-new', body: 'hi' })
+      const saved = rec({ id: 'c-new', body: 'hi', authorName: 'Alice' })
       let handlers: RealtimeHandlers = {}
       const mock = makeMockBackend({
         subscribe: vi.fn((_project: string, h: RealtimeHandlers) => {
@@ -291,8 +289,8 @@ describe('useCommentsStore', () => {
           return () => {}
         }),
         createComment: vi.fn(async () => {
-          if (order === 'echo-first') handlers.onCommentCreate!(noName(saved))
-          return noName(saved)
+          if (order === 'echo-first') handlers.onCommentCreate!(saved)
+          return saved
         }),
       })
       setBackend(mock)
@@ -303,7 +301,7 @@ describe('useCommentsStore', () => {
       store.beginCompose(anchor)
 
       await store.saveComment('hi')
-      if (order === 'http-first') handlers.onCommentCreate!(noName(saved))
+      if (order === 'http-first') handlers.onCommentCreate!(saved)
       return store
     }
 
@@ -318,8 +316,8 @@ describe('useCommentsStore', () => {
           return () => {}
         }),
         createReply: vi.fn(async () => {
-          if (order === 'echo-first') handlers.onReplyCreate!(noName(created))
-          return noName(created)
+          if (order === 'echo-first') handlers.onReplyCreate!(created)
+          return created
         }),
       })
       setBackend(mock)
@@ -328,7 +326,7 @@ describe('useCommentsStore', () => {
       await store.loadReplies('c1')
 
       await store.addReply('c1', 'echo me')
-      if (order === 'http-first') handlers.onReplyCreate!(noName(created))
+      if (order === 'http-first') handlers.onReplyCreate!(created)
       return store
     }
 

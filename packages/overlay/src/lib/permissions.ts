@@ -1,4 +1,4 @@
-import type { Role } from './types'
+import type { Member, Role } from './types'
 
 /**
  * The ADR 0008 matrix, as far as the overlay uses it.
@@ -25,4 +25,31 @@ export function canResolve(role: Role | undefined, isAuthor: boolean): boolean {
 export function canDelete(role: Role | undefined, isAuthor: boolean): boolean {
   if (role === undefined) return false
   return role === 'owner' || isAuthor
+}
+
+/** See the roster and invite: owner and team. */
+export function canManageMembers(role: Role | undefined): boolean {
+  return role === 'owner' || role === 'team'
+}
+
+/**
+ * The roles an inviter may hand out: team invites clients only, the owner
+ * team/client/owner. `agent` is nobody's to invite by hand.
+ */
+export function invitableRoles(role: Role | undefined): Role[] {
+  if (role === 'owner') return ['team', 'client', 'owner']
+  if (role === 'team') return ['client']
+  return []
+}
+
+/**
+ * Revoke: ADR 0008's invite rows read as management rows. The owner manages
+ * team/client/agent, team manages clients; nobody revokes an owner, themselves,
+ * or an account that is already revoked.
+ */
+export function canRevoke(me: { id: string; role: Role } | null, member: Member): boolean {
+  if (!me || member.disabled || member.id === me.id) return false
+  if (me.role === 'owner') return member.role !== 'owner'
+  if (me.role === 'team') return member.role === 'client'
+  return false
 }

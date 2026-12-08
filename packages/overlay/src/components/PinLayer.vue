@@ -12,6 +12,8 @@
 // - Disconnected targets get no rect from the tracker → pin hidden.
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useCommentsStore } from '../stores/comments'
+import { useUiStore } from '../stores/ui'
+import { dockEdge } from '../lib/dock'
 import { trackElements } from '../lib/tracker'
 import { clampPin, paintableViewport } from '../lib/pins'
 import { chromeInsets, pinSizeFor } from '../lib/layout'
@@ -20,6 +22,7 @@ import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
 
 const store = useCommentsStore()
+const ui = useUiStore()
 
 // Pin order mirrors resolvePins (created asc) → stable numbering.
 const pinned = ref<CommentRec[]>([])
@@ -102,8 +105,8 @@ onBeforeUnmount(() => {
 /**
  * Pin geometry: just outside the element's top-right corner, then clamped into
  * the viewport (6.2). A full-width element's `right + 4` is off-screen; the
- * clamp also keeps clear of the open sidebar and the toolbar, both of which are
- * fixed chrome over the right/bottom edge. `rects` is reactive and the tracker
+ * clamp also keeps clear of the open sidebar (right edge) and the toolbar (the
+ * edge it is docked to), both fixed chrome. `rects` is reactive and the tracker
  * recomputes it on scroll/resize, so the clamp is re-applied there too.
  */
 function pinStyle(id: string): Record<string, string> {
@@ -122,6 +125,7 @@ function pinStyle(id: string): Record<string, string> {
     // are measured from the overlay's own shadow root, not derived from a
     // viewport fraction that CSS could disagree with.
     measurement: measureChrome(overlayRoot()),
+    toolbarEdge: dockEdge(ui.effectiveDock),
   })
   const placement = clampPin(r, {
     viewportWidth: vp.width,
@@ -129,6 +133,7 @@ function pinStyle(id: string): Record<string, string> {
     pinSize: pinSizeFor(vp.width),
     rightInset: insets.rightInset,
     bottomInset: insets.bottomInset,
+    topInset: insets.topInset,
   })
   if (!placement) return { display: 'none' } // anchor scrolled fully out of view
   return { left: `${placement.left}px`, top: `${placement.top}px` }

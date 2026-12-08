@@ -38,6 +38,10 @@ const h = vi.hoisted(() => {
   class MockPocketBase {
     baseUrl: string
     authStore: any
+    realtime = {
+      // Resolves to an unsubscribe fn, like the SDK's RealtimeService.
+      subscribe: vi.fn(async () => vi.fn().mockResolvedValue(undefined)),
+    }
     private cols = new Map<string, ReturnType<typeof makeCollection>>()
 
     constructor(baseUrl: string, authStore?: any) {
@@ -426,7 +430,7 @@ describe('listComments', () => {
     })
   })
 
-  it('maps records, pulling authorName from expand.author (name, then email)', async () => {
+  it('maps records, pulling authorName from expand.author (the server sends name only)', async () => {
     const { backend, pb } = setup()
     const anchorMeta = {
       tag: 'h1',
@@ -459,7 +463,8 @@ describe('listComments', () => {
         resolved: true,
         created: '2026-01-03 00:00:00Z',
         updated: '2026-01-03 00:00:00Z',
-        expand: { author: { id: 'u2', email: 'bob@example.com', name: '' } },
+        // A users view never carries email (the server's enrich hook).
+        expand: { author: { id: 'u2', name: '' } },
       },
       {
         id: 'c3',
@@ -492,7 +497,7 @@ describe('listComments', () => {
         created: '2026-01-01 00:00:00Z',
         updated: '2026-01-02 00:00:00Z',
       },
-      expect.objectContaining({ id: 'c2', authorName: 'bob@example.com', resolved: true }),
+      expect.objectContaining({ id: 'c2', authorName: undefined, resolved: true }),
       expect.objectContaining({ id: 'c3', authorName: undefined }),
     ])
   })
@@ -530,9 +535,7 @@ describe('createComment', () => {
 
     // The relation field gets the record id, NOT the slug the overlay sends —
     // sending the slug 400s against real PocketBase (missing_rel_records).
-    // The create expands the author so the returned record carries the display
-    // name itself: the realtime echo path backfills from the session, the HTTP
-    // path must not need that crutch.
+    // Every write expands the author, like the lists and the stream.
     expect(pb.collection('comments').create).toHaveBeenCalledWith(
       {
         ...input,
@@ -662,10 +665,11 @@ describe('subscribe', () => {
   it('scopes both collections to the resolved project id (S3: replies via the comment relation)', async () => {
     const { pb } = await wire()
 
+    // expand=author: live events carry the author's name like a list does.
     expect(pb.collection('comments').subscribe).toHaveBeenCalledWith(
       '*',
       expect.any(Function),
-      { filter: 'project = "pid1"' },
+      { filter: 'project = "pid1"', expand: 'author' },
     )
     // `replies` has no project field; the project lives on the parent comment.
     // Without this filter every authenticated subscriber receives every reply
@@ -673,7 +677,7 @@ describe('subscribe', () => {
     expect(pb.collection('replies').subscribe).toHaveBeenCalledWith(
       '*',
       expect.any(Function),
-      { filter: 'comment.project = "pid1"' },
+      { filter: 'comment.project = "pid1"', expand: 'author' },
     )
   })
 
@@ -746,6 +750,63 @@ describe('subscribe', () => {
     unsubscribe()
     expect(pb.collection('comments').unsubscribe).toHaveBeenCalledWith('*')
     expect(pb.collection('replies').unsubscribe).toHaveBeenCalledWith('*')
+  })
+})
+
+describe('subscribePeople', () => {
+  it('subscribes to presence always and to members only when asked', async () => {
+    const { backend, pb } = setup()
+    backend.subscribePeople({}, { members: false })
+    expect(pb.realtime.subscribe.mock.calls.map((c: unknown[]) => c[0])).toEqual(['c11n/presence'])
+
+    const second = setup()
+    second.backend.subscribePeople({}, { members: true })
+    expect(second.pb.realtime.subscribe.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'c11n/presence',
+      'c11n/members',
+    ])
+  })
+
+  it('maps snapshots and drops one older than the last it delivered', () => {
+    const { backend, pb } = setup()
+    const onPresence = vi.fn()
+    backend.subscribePeople({ onPresence }, { members: false })
+    const deliver = pb.realtime.subscribe.mock.calls[0][1]
+
+    deliver({ version: 5, users: [{ id: 'u1', name: 'Ann', role: 'client' }] })
+    deliver({ version: 4, users: [] }) // late: sends are asynchronous server-side
+    deliver({ version: 6, users: [] })
+
+    expect(onPresence.mock.calls.map((c) => c[0])).toEqual([
+      { version: 5, users: [{ id: 'u1', name: 'Ann', role: 'client' }] },
+      { version: 6, users: [] },
+    ])
+  })
+
+  it('maps a pushed member row', () => {
+    const { backend, pb } = setup()
+    const onMember = vi.fn()
+    backend.subscribePeople({ onMember }, { members: true })
+    const deliver = pb.realtime.subscribe.mock.calls[1][1]
+    deliver({ member: { id: 'u2', email: 'c@x.test', name: '', role: 'client', disabled: true } })
+    expect(onMember).toHaveBeenCalledWith({
+      id: 'u2',
+      email: 'c@x.test',
+      name: 'c@x.test',
+      role: 'client',
+      disabled: true,
+    })
+  })
+
+  it('the returned function unsubscribes every topic', async () => {
+    const { backend, pb } = setup()
+    const stop = backend.subscribePeople({}, { members: true })
+    const unsubscribers = await Promise.all(
+      pb.realtime.subscribe.mock.results.map((r: { value: Promise<() => void> }) => r.value),
+    )
+    stop()
+    await flushAsync()
+    for (const unsubscribe of unsubscribers) expect(unsubscribe).toHaveBeenCalled()
   })
 })
 

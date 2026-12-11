@@ -14,13 +14,14 @@ import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, Me } from '../src/lib/api'
 import { useSessionStore } from '../src/stores/session'
 
-const tom: Me = { id: 'u1', email: 'tom@hfdf.io', name: 'Tom', role: 'team' }
+const tom: Me = { id: 'u1', email: 'tom@hfdf.io', name: 'Tom', nameConfirmed: true, role: 'team' }
 
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     me: vi.fn().mockResolvedValue(null),
     logout: vi.fn().mockResolvedValue(undefined),
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),

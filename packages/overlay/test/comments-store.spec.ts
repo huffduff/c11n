@@ -6,10 +6,11 @@ import type { Anchor } from '../src/lib/anchor'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
 import { useSessionStore } from '../src/stores/session'
+import { anchorMeta } from './anchor-meta'
 
 const anchor: Anchor = {
   selector: '#hero',
-  meta: { tag: 'button', text: 'Buy now', rect: { x: 1, y: 2, width: 30, height: 40 } },
+  meta: anchorMeta({ tag: 'button', text: 'Buy now', rect: { x: 1, y: 2, width: 30, height: 40 } }),
 }
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
@@ -20,8 +21,7 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     selector: '#hero',
     anchorMeta: anchor.meta,
     body: 'Too expensive',
-    author: 'u1',
-    authorName: 'Tom',
+    author: { id: 'u1', name: 'Tom', role: 'client' },
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -32,6 +32,7 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),
@@ -263,14 +264,13 @@ describe('useCommentsStore', () => {
   // expanded (the stream subscribes with expand=author). Whichever lands
   // second is an update: one row, and the name stays.
   describe('author name across the echo/HTTP race', () => {
-    const me = { id: 'u1', email: 'alice@example.com', name: 'Alice', role: 'client' as const }
+    const me = { id: 'u1', email: 'alice@example.com', name: 'Alice', nameConfirmed: true, role: 'client' as const }
 
     const replyRec = (overrides: Partial<ReplyRec> = {}): ReplyRec => ({
       id: 'r2',
       comment: 'c1',
       body: 'echo me',
-      author: 'u1',
-      authorName: 'Alice',
+      author: { id: 'u1', name: 'Alice', role: 'client' },
       created: '2026-08-19 10:05:00',
       ...overrides,
     })
@@ -281,7 +281,7 @@ describe('useCommentsStore', () => {
 
     /** Save a comment while the realtime echo arrives before/after the write. */
     async function saveCommentWithEcho(order: 'echo-first' | 'http-first') {
-      const saved = rec({ id: 'c-new', body: 'hi', authorName: 'Alice' })
+      const saved = rec({ id: 'c-new', body: 'hi', author: { id: 'u1', name: 'Alice', role: 'client' } })
       let handlers: RealtimeHandlers = {}
       const mock = makeMockBackend({
         subscribe: vi.fn((_project: string, h: RealtimeHandlers) => {
@@ -334,28 +334,28 @@ describe('useCommentsStore', () => {
       const store = await saveCommentWithEcho('echo-first')
 
       expect(store.items).toHaveLength(1)
-      expect(store.items[0].authorName).toBe('Alice')
+      expect(store.items[0].author.name).toBe('Alice')
     })
 
     it('keeps the author name on a comment when the HTTP response lands first', async () => {
       const store = await saveCommentWithEcho('http-first')
 
       expect(store.items).toHaveLength(1)
-      expect(store.items[0].authorName).toBe('Alice')
+      expect(store.items[0].author.name).toBe('Alice')
     })
 
     it('keeps the author name on a reply when the echo lands first', async () => {
       const store = await addReplyWithEcho('echo-first')
 
       expect(store.replies.get('c1')).toHaveLength(1)
-      expect(store.replies.get('c1')![0].authorName).toBe('Alice')
+      expect(store.replies.get('c1')![0].author.name).toBe('Alice')
     })
 
     it('keeps the author name on a reply when the HTTP response lands first', async () => {
       const store = await addReplyWithEcho('http-first')
 
       expect(store.replies.get('c1')).toHaveLength(1)
-      expect(store.replies.get('c1')![0].authorName).toBe('Alice')
+      expect(store.replies.get('c1')![0].author.name).toBe('Alice')
     })
   })
 
@@ -367,8 +367,7 @@ describe('useCommentsStore', () => {
       id: 'r2',
       comment: 'c1',
       body: 'gone already',
-      author: 'u1',
-      authorName: 'Tom',
+      author: { id: 'u1', name: 'Tom', role: 'client' },
       created: '2026-08-19 10:05:00',
       ...overrides,
     })
@@ -579,8 +578,7 @@ describe('useCommentsStore', () => {
         id: 'r1',
         comment: 'c1',
         body: 'Agreed',
-        author: 'u2',
-        authorName: 'Ana',
+        author: { id: 'u2', name: 'Ana', role: 'client' },
         created: '2026-08-19 10:05:00',
         ...overrides,
       }

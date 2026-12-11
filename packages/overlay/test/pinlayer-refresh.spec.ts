@@ -7,6 +7,7 @@ import type { C11nBackend, CommentRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
 import PinLayer from '../src/components/PinLayer.vue'
+import { anchorMeta } from './anchor-meta'
 
 // Wrap the real tracker so the test can observe PinLayer's calls into it
 // (behaviour is unchanged — every call is delegated).
@@ -36,10 +37,9 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     project: PROJECT,
     path: '/pricing',
     selector: '#alpha',
-    anchorMeta: { tag: 'div', text: 'Alpha section', rect: { x: 0, y: 0, width: 10, height: 10 } },
+    anchorMeta: anchorMeta({ tag: 'div', text: 'Alpha section' }),
     body: 'Comment',
-    author: 'u1',
-    authorName: 'Tom',
+    author: { id: 'u1', name: 'Tom', role: 'client' },
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -50,6 +50,7 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),

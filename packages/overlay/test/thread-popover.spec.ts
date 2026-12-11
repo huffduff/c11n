@@ -8,6 +8,7 @@ import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
 import { useSessionStore } from '../src/stores/session'
 import ThreadPopover from '../src/components/ThreadPopover.vue'
+import { anchorMeta } from './anchor-meta'
 
 vi.mock('@floating-ui/dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@floating-ui/dom')>()
@@ -23,10 +24,9 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     project: PROJECT,
     path: '/pricing',
     selector: '#alpha',
-    anchorMeta: { tag: 'div', text: 'Alpha section', rect: { x: 0, y: 0, width: 10, height: 10 } },
+    anchorMeta: anchorMeta({ tag: 'div', text: 'Alpha section' }),
     body: 'Too expensive',
-    author: 'u1',
-    authorName: 'Tom',
+    author: { id: 'u1', name: 'Tom', role: 'client' },
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -39,8 +39,7 @@ function reply(overrides: Partial<ReplyRec> = {}): ReplyRec {
     id: 'r1',
     comment: 'c1',
     body: 'Agreed, way too much',
-    author: 'u2',
-    authorName: 'Ana',
+    author: { id: 'u2', name: 'Ana', role: 'client' },
     created: '2026-08-19 10:05:00',
     ...overrides,
   }
@@ -49,6 +48,7 @@ function reply(overrides: Partial<ReplyRec> = {}): ReplyRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),
@@ -96,7 +96,7 @@ describe('ThreadPopover.vue', () => {
     // The actions are role-gated (task 3.10). These tests are about the
     // popover's mechanics, so sign in as the comment's author (role=client),
     // which is allowed to resolve and delete its own thread.
-    useSessionStore().me = { id: comment.author, email: 'tom@hfdf.io', name: 'Tom', role: 'client' }
+    useSessionStore().me = { id: comment.author.id, email: 'tom@hfdf.io', name: 'Tom', nameConfirmed: true, role: 'client' }
     const store = useCommentsStore()
     store.currentPath = comment.path
     store.items = [comment]
@@ -121,10 +121,13 @@ describe('ThreadPopover.vue', () => {
     expect(seq.text()).toBe('#7')
   })
 
-  it("falls back to 'author' when authorName is missing", async () => {
-    const { wrapper } = await mountPopover(rec({ authorName: undefined }))
-
-    expect(wrapper.find('.c11n-popover-author').text()).toBe('author')
+  it('shows the captured context with the raw UA as its title', async () => {
+    const { wrapper } = await mountPopover(
+      rec({ anchorMeta: anchorMeta({ viewport: { width: 390, height: 844 }, devicePixelRatio: 3, userAgent: 'curl/8' }) }),
+    )
+    const line = wrapper.find('.c11n-context')
+    expect(line.text()).toBe('390×844 @3x · Unknown browser')
+    expect(line.attributes('title')).toBe('curl/8')
   })
 
   it('loads replies on open and renders them', async () => {
@@ -138,7 +141,7 @@ describe('ThreadPopover.vue', () => {
   })
 
   it('submits a reply through the backend and appends it to the thread', async () => {
-    const newReply = reply({ id: 'r2', body: 'Sounds good', authorName: 'Tom' })
+    const newReply = reply({ id: 'r2', body: 'Sounds good', author: { id: 'u1', name: 'Tom', role: 'client' } })
     const { mock, wrapper } = await mountPopover(rec(), {
       createReply: vi.fn().mockResolvedValue(newReply),
     })
@@ -381,7 +384,7 @@ describe('ThreadPopover.vue', () => {
 
   it('does not submit a reply edit on an IME Enter', async () => {
     const { mock, wrapper } = await mountPopover(rec(), {
-      listReplies: vi.fn().mockResolvedValue([reply({ author: 'u1', authorName: 'Tom' })]),
+      listReplies: vi.fn().mockResolvedValue([reply({ author: { id: 'u1', name: 'Tom', role: 'client' } })]),
       editReply: vi.fn().mockResolvedValue(reply({ body: 'edited reply' })),
     })
     await wrapper.find('.c11n-reply-edit').trigger('click')
@@ -406,7 +409,7 @@ describe('ThreadPopover.vue', () => {
   })
 
   it('skips positioning when the anchor no longer resolves', async () => {
-    await mountPopover(rec({ selector: '#gone', anchorMeta: null }))
+    await mountPopover(rec({ selector: '#gone', anchorMeta: anchorMeta({ tag: 'div', text: 'Nowhere' }) }))
 
     expect(computePosition).not.toHaveBeenCalled()
   })
@@ -415,7 +418,7 @@ describe('ThreadPopover.vue', () => {
     const mock = makeMockBackend()
     setBackend(mock)
     const comment = rec()
-    useSessionStore().me = { id: comment.author, email: 'tom@hfdf.io', name: 'Tom', role: 'client' }
+    useSessionStore().me = { id: comment.author.id, email: 'tom@hfdf.io', name: 'Tom', nameConfirmed: true, role: 'client' }
     const store = useCommentsStore()
     store.currentPath = comment.path
     // The click happened, the page's comment list has not answered yet.

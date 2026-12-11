@@ -128,8 +128,14 @@ func (h *Hooks) invite(e *core.RequestEvent) error {
 	body := requestBody(e)
 	email := strings.ToLower(strings.TrimSpace(str(body["email"])))
 	role := strings.TrimSpace(str(body["role"]))
+	name := normalizeName(str(body["name"]))
 	if email == "" || strings.Index(email, "@") <= 0 {
 		return msg(e, http.StatusBadRequest, "a valid email is required")
+	}
+	if name != "" {
+		if problem := validName(name); problem != "" {
+			return msg(e, http.StatusBadRequest, problem)
+		}
 	}
 	if !contains(migrations.Roles, role) {
 		return msg(e, http.StatusBadRequest, "role must be one of "+strings.Join(migrations.Roles, "/"))
@@ -179,7 +185,7 @@ func (h *Hooks) invite(e *core.RequestEvent) error {
 	if caller != nil {
 		invitedBy = caller.Id
 	}
-	target, token, invite, err := h.issueInvite(e.App, email, role, target, invitedBy)
+	target, token, invite, err := h.issueInvite(e.App, email, name, role, target, invitedBy)
 	if err != nil {
 		return err
 	}
@@ -200,7 +206,13 @@ func (h *Hooks) invite(e *core.RequestEvent) error {
 // `c11n invite` command: create or re-enable the user with role, close their
 // older unused links, mint a new one. Authorization is the caller's job.
 // target is the existing user, or nil.
-func (h *Hooks) issueInvite(app core.App, email, role string, target *core.Record, invitedBy string) (*core.Record, string, *core.Record, error) {
+//
+// name is the inviter's suggestion ("" for none) and applies to a NEW user
+// only: an existing user may have chosen their own name, and an invite must
+// not overwrite it. Without one the users create hook derives it from the
+// email. Either way the person confirms or changes it on first sign-in
+// (nameConfirmed).
+func (h *Hooks) issueInvite(app core.App, email, name, role string, target *core.Record, invitedBy string) (*core.Record, string, *core.Record, error) {
 	if target != nil {
 		// Targeted UPDATE, never a full-record save: a save built from a
 		// snapshot read before a concurrent revoke would write disabled=false
@@ -218,7 +230,7 @@ func (h *Hooks) issueInvite(app core.App, email, role string, target *core.Recor
 		}
 		target = core.NewRecord(users)
 		target.Set("email", email)
-		target.Set("name", strings.SplitN(email, "@", 2)[0])
+		target.Set("name", name)
 		target.Set("role", role)
 		target.Set("verified", true)
 		// An unusable random password: password auth is off, but an auth
@@ -400,14 +412,15 @@ func (h *Hooks) me(e *core.RequestEvent) error {
 	if user == nil || user.GetBool("disabled") {
 		return msg(e, http.StatusUnauthorized, "not signed in")
 	}
-	return e.JSON(http.StatusOK, map[string]any{
-		"id":    user.Id,
-		"email": user.GetString("email"),
-		"name":  user.GetString("name"),
-		"role":  user.GetString("role"),
+	return e.JSON(http.StatusOK, me{
+		ID:            user.Id,
+		Email:         user.GetString("email"),
+		Name:          user.GetString("name"),
+		Role:          user.GetString("role"),
+		NameConfirmed: user.GetBool("nameConfirmed"),
 		// Tell the page whether THIS session is old enough to renew: the token
 		// owns its issue time, so one device's renewal cannot reset another's.
-		"renew": sessionNeedsRenewal(token, h.cfg.SessionTTLDays, time.Now()),
+		Renew: sessionNeedsRenewal(token, h.cfg.SessionTTLDays, time.Now()),
 	})
 }
 
@@ -511,9 +524,9 @@ func (h *Hooks) members(e *core.RequestEvent) error {
 	if hasMore {
 		users = users[:500]
 	}
-	items := make([]map[string]any, 0, len(users))
+	items := make([]member, 0, len(users))
 	for _, u := range users {
-		items = append(items, memberJSON(u))
+		items = append(items, memberOf(u))
 	}
 	return e.JSON(http.StatusOK, map[string]any{"items": items, "hasMore": hasMore})
 }

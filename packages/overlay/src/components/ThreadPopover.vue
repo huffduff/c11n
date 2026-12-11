@@ -19,10 +19,7 @@ import { formatAnchorContext } from '../lib/context'
 import { clampPanelPosition } from '../lib/layout'
 import { paintableViewport } from '../lib/pins'
 import { useIsMobileLayout, useKeyboardInset } from '../lib/viewport'
-import type { AnchorMeta } from '../lib/anchor'
-import type { CommentRec } from '../lib/types'
-
-const EMPTY_META: AnchorMeta = { tag: '', text: '', rect: { x: 0, y: 0, width: 0, height: 0 } }
+import type { CommentRec, ReplyRec } from '../lib/types'
 
 const store = useCommentsStore()
 const session = useSessionStore()
@@ -63,21 +60,16 @@ const replies = computed(() =>
   comment.value ? (store.replies.get(comment.value.id) ?? []) : [],
 )
 
-// 6.4: the reviewer's viewport/DPR/UA, captured at anchor time. Empty for a
-// legacy comment that stored no context, in which case the line is hidden.
-const contextLine = computed(() => formatAnchorContext(comment.value?.anchorMeta))
-const rawUserAgent = computed(() => comment.value?.anchorMeta?.userAgent ?? '')
-
 // ADR 0008: resolve/reopen is owner+team on any thread, client on its own,
 // never the agent; delete is the owner on anyone's, everyone else on their own.
-const isAuthor = computed(() => !!comment.value && comment.value.author === session.me?.id)
+const isAuthor = computed(() => !!comment.value && comment.value.author.id === session.me?.id)
 const mayResolve = computed(() => canResolve(session.me?.role, isAuthor.value))
 const mayDelete = computed(() => canDelete(session.me?.role, isAuthor.value))
 /** Edit is the author's alone (ADR 0008); the owner's extra right is Delete. */
 const mayEdit = isAuthor
 
-function isMyReply(r: { author: string }): boolean {
-  return !!session.me && r.author === session.me.id
+function isMyReply(r: ReplyRec): boolean {
+  return !!session.me && r.author.id === session.me.id
 }
 
 /** `editedAt` exists only when the backend rewrote the body (6.6). */
@@ -121,7 +113,7 @@ async function position(c: CommentRec) {
   }
   // Re-resolve rather than reaching into PinLayer internals — same ladder,
   // same element. Orphaned threads keep the default (stylesheet) position.
-  const reference = resolveAnchor({ selector: c.selector, meta: c.anchorMeta ?? EMPTY_META })
+  const reference = resolveAnchor({ selector: c.selector, meta: c.anchorMeta })
   if (!reference) return
   const { x, y } = await computePosition(reference, card.value, {
     placement: 'bottom-start',
@@ -149,9 +141,7 @@ watch(mobile, async (isMobile) => {
   }
 })
 
-function displayName(name?: string): string {
-  return name || 'author'
-}
+
 
 function displayDate(created: string): string {
   const d = new Date(created.replace(' ', 'T'))
@@ -311,7 +301,7 @@ function cancelReplyDelete() {
     <div class="c11n-popover-header">
       <span class="c11n-popover-author">
         <span v-if="comment.seq" class="c11n-popover-seq">#{{ comment.seq }}</span>
-        {{ displayName(comment.authorName) }}
+        {{ comment.author.name }}
       </span>
       <span class="c11n-popover-date">{{ displayDate(comment.created) }}</span>
       <span v-if="wasEdited(comment)" class="c11n-edited">(edited)</span>
@@ -358,7 +348,10 @@ function cancelReplyDelete() {
     </div>
     <p v-else class="c11n-popover-body">{{ comment.body }}</p>
 
-    <p v-if="contextLine" class="c11n-context" :title="rawUserAgent">{{ contextLine }}</p>
+    <!-- 6.4: the reviewer's viewport, DPR and UA, captured at anchor time. -->
+    <p class="c11n-context" :title="comment.anchorMeta.userAgent">
+      {{ formatAnchorContext(comment.anchorMeta) }}
+    </p>
 
     <ul v-if="replies.length" class="c11n-popover-replies">
       <li v-for="r in replies" :key="r.id" class="c11n-popover-reply">
@@ -394,7 +387,7 @@ function cancelReplyDelete() {
           </div>
         </template>
         <template v-else>
-          <span class="c11n-popover-author">{{ displayName(r.authorName) }}</span>
+          <span class="c11n-popover-author">{{ r.author.name }}</span>
           <span class="c11n-popover-reply-body">{{ r.body }}</span>
           <span v-if="wasEdited(r)" class="c11n-edited">(edited)</span>
           <span v-if="isMyReply(r)" class="c11n-reply-actions">

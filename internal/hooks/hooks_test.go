@@ -430,6 +430,21 @@ func TestRenew(t *testing.T) {
 	wantStatus(t, v.do(req{method: "POST", path: "/api/c11n/auth/renew", cookie: old, body: "{}"}), 403)
 }
 
+// testAnchorMeta is a complete anchorMeta, as the overlay's createAnchor
+// captures it.
+const testAnchorMeta = `{"tag":"h1","text":"Title","rect":{"x":0,"y":0,"width":100,"height":20},` +
+	`"viewport":{"width":1280,"height":720},"devicePixelRatio":1,"userAgent":"go-test"}`
+
+// commentJSON is a create body for a comment on / by author, with a complete
+// anchorMeta unless extra supplies its own.
+func commentJSON(project, author, extra string) string {
+	meta := `,"anchorMeta":` + testAnchorMeta
+	if strings.Contains(extra, `"anchorMeta"`) {
+		meta = ""
+	}
+	return `{"project":"` + project + `","path":"/","selector":"h1","body":"hi","author":"` + author + `"` + meta + extra + `}`
+}
+
 func (v *env) project() string {
 	v.t.Helper()
 	p, err := v.app.FindFirstRecordByFilter("projects", "slug = 'default'")
@@ -448,7 +463,7 @@ func TestCommentsSeqAndImmutability(t *testing.T) {
 
 	create := func(tok, author, extra string) *httptest.ResponseRecorder {
 		return v.do(req{method: "POST", path: "/api/collections/comments/records", auth: tok,
-			body: `{"project":"` + project + `","path":"/","selector":"h1","body":"hi","author":"` + author + `"` + extra + `}`})
+			body: commentJSON(project, author, extra)})
 	}
 
 	first := create(clientTok, client.Id, "")
@@ -472,12 +487,13 @@ func TestCommentsSeqAndImmutability(t *testing.T) {
 		t.Errorf("posting as someone else = %d", c)
 	}
 	// anchorMeta is capped at create time.
-	big := `,"anchorMeta":{"x":"` + strings.Repeat("a", 5000) + `"}`
-	if c := create(clientTok, client.Id, big).Code; c != 400 {
+	withText := func(n int) string {
+		return `,"anchorMeta":` + strings.Replace(testAnchorMeta, `"Title"`, `"`+strings.Repeat("a", n)+`"`, 1)
+	}
+	if c := create(clientTok, client.Id, withText(5000)).Code; c != 400 {
 		t.Errorf("oversized anchorMeta = %d", c)
 	}
-	small := `,"anchorMeta":{"x":"` + strings.Repeat("a", 3000) + `"}`
-	wantStatus(t, create(clientTok, client.Id, small), 200)
+	wantStatus(t, create(clientTok, client.Id, withText(3000)), 200)
 	// A client-claimed editedAt on create is dropped.
 	rec := create(clientTok, client.Id, `,"editedAt":"2020-01-01 00:00:00.000Z"`)
 	wantStatus(t, rec, 200)
@@ -532,6 +548,56 @@ func TestCommentsSeqAndImmutability(t *testing.T) {
 	wantStatus(t, v.do(req{method: "DELETE", path: "/api/collections/comments/records/" + id, auth: ownerTok}), 204)
 }
 
+// TestAnchorMetaIsRequired: a comment always comes from a picked element, so
+// the API refuses one without a complete anchorMeta, superusers included (the
+// overlay must be able to render every row).
+func TestAnchorMetaIsRequired(t *testing.T) {
+	v := newEnv(t, nil)
+	client, tok := v.user("client@example.com", "client")
+	project := v.project()
+	create := func(auth, meta string) *httptest.ResponseRecorder {
+		body := `{"project":"` + project + `","path":"/","selector":"h1","body":"hi","author":"` + client.Id + `"` + meta + `}`
+		return v.do(req{method: "POST", path: "/api/collections/comments/records", auth: auth, body: body})
+	}
+	without := func(field string) string {
+		var m map[string]any
+		_ = json.Unmarshal([]byte(testAnchorMeta), &m)
+		delete(m, field)
+		b, _ := json.Marshal(m)
+		return `,"anchorMeta":` + string(b)
+	}
+
+	wantStatus(t, create(tok, `,"anchorMeta":`+testAnchorMeta), 200)
+
+	refused := map[string]string{
+		"missing":          "",
+		"null":             `,"anchorMeta":null`,
+		"empty object":     `,"anchorMeta":{}`,
+		"not an object":    `,"anchorMeta":"h1"`,
+		"no tag":           without("tag"),
+		"no text":          without("text"),
+		"no rect":          without("rect"),
+		"no viewport":      without("viewport"),
+		"no dpr":           without("devicePixelRatio"),
+		"no userAgent":     without("userAgent"),
+		"partial rect":     `,"anchorMeta":` + strings.Replace(testAnchorMeta, `"height":20`, `"h":20`, 1),
+		"zero dpr":         `,"anchorMeta":` + strings.Replace(testAnchorMeta, `"devicePixelRatio":1`, `"devicePixelRatio":0`, 1),
+		"rect as a string": `,"anchorMeta":` + strings.Replace(testAnchorMeta, `{"x":0,"y":0,"width":100,"height":20}`, `"0,0,100,20"`, 1),
+	}
+	for name, meta := range refused {
+		if rec := create(tok, meta); rec.Code != 400 {
+			t.Errorf("%s: create = %d, want 400: %s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	su := v.superuser()
+	wantStatus(t, create(su, ""), 400)
+	wantStatus(t, create(su, `,"anchorMeta":{"tag":"h1"}`), 400)
+	// ...but the size cap is the API's only: a superuser may store a big one.
+	big := strings.Replace(testAnchorMeta, `"Title"`, `"`+strings.Repeat("a", 5000)+`"`, 1)
+	wantStatus(t, create(su, `,"anchorMeta":`+big), 200)
+}
+
 func TestDisabledAccountLosesTheDataPlane(t *testing.T) {
 	v := newEnv(t, nil)
 	rec, tok := v.user("ann@example.com", "client")
@@ -571,6 +637,20 @@ func TestUsersCannotSelfPromote(t *testing.T) {
 	if c := v.do(req{method: "PATCH", path: path, auth: tok, body: `{"name":"` + strings.Repeat("a", 81) + `"}`}).Code; c == 200 {
 		t.Errorf("an 81-char name = %d", c)
 	}
+	// A name cannot be blanked, and whitespace is folded.
+	for _, blank := range []string{`""`, `"   "`, `"\n\t"`} {
+		if c := v.do(req{method: "PATCH", path: path, auth: tok, body: `{"name":` + blank + `}`}).Code; c == 200 {
+			t.Errorf("a blank name %s = %d", blank, c)
+		}
+	}
+	got := decode(t, v.do(req{method: "PATCH", path: path, auth: tok, body: `{"name":"  Ann \n  Lee ","nameConfirmed":true}`}))
+	if got["name"] != "Ann Lee" {
+		t.Errorf("normalized name = %q", got["name"])
+	}
+	me := decode(t, v.do(req{method: "GET", path: "/api/c11n/me", auth: tok}))
+	if me["nameConfirmed"] != true {
+		t.Errorf("nameConfirmed is self-service: me = %v", me)
+	}
 	// Public signup is closed.
 	if c := v.do(req{method: "POST", path: "/api/collections/users/records", body: `{"email":"new@example.com","password":"0123456789","passwordConfirm":"0123456789"}`}).Code; c == 200 {
 		t.Errorf("anonymous signup = %d", c)
@@ -587,6 +667,60 @@ func TestUserCreateNormalisesAndDefaultsRole(t *testing.T) {
 	if got["email"] != "mixed@example.com" || got["role"] != "client" {
 		t.Errorf("created user = %v", got)
 	}
+	// No name given: derived from the email, never empty.
+	if got["name"] != "Mixed" || got["nameConfirmed"] != false {
+		t.Errorf("default name = %v, confirmed = %v", got["name"], got["nameConfirmed"])
+	}
+}
+
+func TestNameFromEmail(t *testing.T) {
+	for email, want := range map[string]string{
+		"jane.doe@x.test":        "Jane Doe",
+		"j.smith+review@x.test":  "J Smith",
+		"design-team@x.test":     "Design Team",
+		"ann_lee@x.test":         "Ann Lee",
+		"info@x.test":            "Info",
+		"élodie@x.test":          "Élodie",
+		"1234@x.test":            "1234",
+		"...@x.test":             "...",
+		"@x.test":                "Reviewer",
+		strings.Repeat("a", 100): strings.Repeat("A", 1) + strings.Repeat("a", 79),
+	} {
+		if got := nameFromEmail(email); got != want {
+			t.Errorf("nameFromEmail(%q) = %q, want %q", email, got, want)
+		}
+	}
+}
+
+// TestInviteName: the inviter may name a new user; an existing user's name is
+// theirs and survives any re-invite.
+func TestInviteName(t *testing.T) {
+	v := newEnv(t, nil)
+	_, owner := v.user("owner@example.com", "owner")
+	invite := func(body string) *httptest.ResponseRecorder {
+		return v.do(req{method: "POST", path: "/api/c11n/invite", auth: owner, body: body})
+	}
+	nameOf := func(email string) string {
+		u, err := v.app.FindAuthRecordByEmail("users", email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.GetString("name")
+	}
+
+	wantStatus(t, invite(`{"email":"jane.doe@example.com","role":"client"}`), 200)
+	if n := nameOf("jane.doe@example.com"); n != "Jane Doe" {
+		t.Errorf("derived = %q", n)
+	}
+	wantStatus(t, invite(`{"email":"kim@example.com","role":"client","name":" Kim  Park "}`), 200)
+	if n := nameOf("kim@example.com"); n != "Kim Park" {
+		t.Errorf("named = %q", n)
+	}
+	wantStatus(t, invite(`{"email":"kim@example.com","role":"client","name":"Not Kim"}`), 200)
+	if n := nameOf("kim@example.com"); n != "Kim Park" {
+		t.Errorf("a re-invite renamed the user to %q", n)
+	}
+	wantStatus(t, invite(`{"email":"long@example.com","role":"client","name":"`+strings.Repeat("x", 81)+`"}`), 400)
 }
 
 func TestErrorBeacon(t *testing.T) {
@@ -646,11 +780,11 @@ func TestInviteFromCLI(t *testing.T) {
 	v := newEnv(t, map[string]string{"C11N_PUBLIC_URL": "http://review.test"})
 	const origin = "https://review.test"
 
-	inv, err := v.h.InviteFromCLI(v.app, origin, "  Ann@Example.com ", "")
+	inv, err := v.h.InviteFromCLI(v.app, origin, "  Ann@Example.com ", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inv.Email != "ann@example.com" || inv.Role != "client" || inv.PreviousRole != "" {
+	if inv.Email != "ann@example.com" || inv.Name != "Ann" || inv.Role != "client" || inv.PreviousRole != "" {
 		t.Errorf("new user: %+v", inv)
 	}
 	if !strings.HasPrefix(inv.Link, "https://review.test/__c11n/auth/#t=") {
@@ -659,13 +793,14 @@ func TestInviteFromCLI(t *testing.T) {
 	first := strings.SplitN(inv.Link, "#t=", 2)[1]
 
 	// Promote, then a no-role re-invite keeps the new role.
-	if inv, err = v.h.InviteFromCLI(v.app, origin, "ann@example.com", "owner"); err != nil || inv.Role != "owner" || inv.PreviousRole != "client" {
+	// A name on a re-invite does not rename an existing user.
+	if inv, err = v.h.InviteFromCLI(v.app, origin, "ann@example.com", "Someone Else", "owner"); err != nil || inv.Role != "owner" || inv.PreviousRole != "client" || inv.Name != "Ann" {
 		t.Fatalf("promote: %+v %v", inv, err)
 	}
 	if _, err := v.app.DB().NewQuery("UPDATE users SET disabled = 1 WHERE email = 'ann@example.com'").Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if inv, err = v.h.InviteFromCLI(v.app, origin, "ann@example.com", ""); err != nil || inv.Role != "owner" {
+	if inv, err = v.h.InviteFromCLI(v.app, origin, "ann@example.com", "", ""); err != nil || inv.Role != "owner" {
 		t.Fatalf("keep role: %+v %v", inv, err)
 	}
 	latest := strings.SplitN(inv.Link, "#t=", 2)[1]
@@ -679,15 +814,20 @@ func TestInviteFromCLI(t *testing.T) {
 		t.Errorf("me = %v", me)
 	}
 
-	for name, args := range map[string][2]string{
-		"bad email": {"not-an-email", ""},
-		"bad role":  {"bob@example.com", "admin"},
+	for name, args := range map[string][3]string{
+		"bad email":     {"not-an-email", "", ""},
+		"bad role":      {"bob@example.com", "", "admin"},
+		"name too long": {"bob@example.com", strings.Repeat("b", 81), ""},
 	} {
-		if _, err := v.h.InviteFromCLI(v.app, origin, args[0], args[1]); err == nil {
+		if _, err := v.h.InviteFromCLI(v.app, origin, args[0], args[1], args[2]); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
 	}
-	if _, err := v.h.InviteFromCLI(v.app, "", "bob@example.com", ""); err == nil || !strings.Contains(err.Error(), "C11N_PUBLIC_URL") {
+	// A new user named by the operator.
+	if inv, err := v.h.InviteFromCLI(v.app, origin, "cat@example.com", "  Cat   Ng ", ""); err != nil || inv.Name != "Cat Ng" {
+		t.Errorf("named new user: %+v %v", inv, err)
+	}
+	if _, err := v.h.InviteFromCLI(v.app, "", "bob@example.com", "", ""); err == nil || !strings.Contains(err.Error(), "C11N_PUBLIC_URL") {
 		t.Errorf("no public URL: err = %v", err)
 	}
 }

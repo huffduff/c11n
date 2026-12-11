@@ -23,6 +23,8 @@
 package migrations
 
 import (
+	"errors"
+
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 )
@@ -114,11 +116,26 @@ func migrateUsers(app core.App, users *core.Collection) error {
 	users.ViewRule = gated(authed + " && " + hasRole)
 	users.PasswordAuth.Enabled = false
 
+	// Every member has a display name: it is what the overlay shows on every
+	// comment, reply and avatar. A create without one is given a name derived
+	// from the email (internal/hooks), so Required never refuses a create; it
+	// stops a later save from blanking it. 80 runes, as the hooks enforce.
+	name, ok := users.Fields.GetByName("name").(*core.TextField)
+	if !ok {
+		return errors.New("users.name is not a text field")
+	}
+	name.Required = true
+	name.Max = 80
+
 	users.Fields.Add(
 		&core.SelectField{Name: "role", Required: true, MaxSelect: 1, Values: Roles},
 		// `disabled` is the revoked flag. The role survives a revoke, so
 		// re-inviting restores the same account.
 		&core.BoolField{Name: "disabled"},
+		// Set once the person has chosen (or kept) their display name in the
+		// overlay. Until then the overlay asks them on sign-in. Users write it
+		// themselves (it is not privileged); it is hidden from other members.
+		&core.BoolField{Name: "nameConfirmed"},
 	)
 	return app.Save(users)
 }
@@ -183,10 +200,13 @@ func saveComments(app core.App, projects, users *core.Collection) (*core.Collect
 		&core.RelationField{Name: "project", Required: true, CollectionId: projects.Id, MaxSelect: 1},
 		&core.TextField{Name: "path", Required: true},
 		&core.TextField{Name: "selector", Required: true},
-		// 50 KB is the storage ceiling. The 4 KB cap is a create-time hook:
-		// PocketBase validates the whole record on every save, so a field-level
-		// cap would make any older oversized row unrepairable.
-		&core.JSONField{Name: "anchorMeta", MaxSize: 50000},
+		// Every comment is anchored to an element the reviewer picked, so the
+		// anchor's metadata always exists; Required refuses null, {} and "".
+		// Its shape is checked by a create hook (internal/hooks). 50 KB is the
+		// storage ceiling. The 4 KB cap is that same hook: PocketBase validates
+		// the whole record on every save, so a field-level cap would make any
+		// older oversized row unrepairable.
+		&core.JSONField{Name: "anchorMeta", Required: true, MaxSize: 50000},
 		&core.TextField{Name: "body", Required: true},
 		&core.RelationField{Name: "author", Required: true, CollectionId: users.Id, MaxSelect: 1},
 		&core.BoolField{Name: "resolved"},

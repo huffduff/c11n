@@ -14,10 +14,8 @@ import { useSessionStore } from '../stores/session'
 import { canResolve } from '../lib/permissions'
 import { resolveAnchor } from '../lib/anchor'
 import { createHighlightBox } from '../lib/highlight'
-import type { AnchorMeta } from '../lib/anchor'
 import type { CommentRec } from '../lib/types'
 
-const EMPTY_META: AnchorMeta = { tag: '', text: '', rect: { x: 0, y: 0, width: 0, height: 0 } }
 const FLASH_MS = 1200
 const FLASH_COLOR = '#f5a94f'
 
@@ -67,9 +65,6 @@ function truncate(body: string): string {
   return body.length > 80 ? `${body.slice(0, 79)}…` : body
 }
 
-function displayName(name?: string): string {
-  return name || 'author'
-}
 
 function displayDate(created: string): string {
   const d = new Date(created.replace(' ', 'T'))
@@ -101,7 +96,7 @@ const highlight = createHighlightBox()
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 
 function flash(c: CommentRec) {
-  const el = resolveAnchor({ selector: c.selector, meta: c.anchorMeta ?? EMPTY_META })
+  const el = resolveAnchor({ selector: c.selector, meta: c.anchorMeta })
   if (!(el instanceof HTMLElement)) return
   el.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
 
@@ -126,7 +121,7 @@ onBeforeUnmount(() => {
 const session = useSessionStore()
 
 function canReopen(c: CommentRec): boolean {
-  return c.resolved && canResolve(session.me?.role, c.author === session.me?.id)
+  return c.resolved && canResolve(session.me?.role, c.author.id === session.me?.id)
 }
 
 async function reopen(c: CommentRec) {
@@ -190,7 +185,7 @@ async function reopen(c: CommentRec) {
               {{ truncate(c.body) }}
             </span>
             <span class="c11n-sidebar-row-meta">
-              <span class="c11n-sidebar-row-author">{{ displayName(c.authorName) }}</span>
+              <span class="c11n-sidebar-row-author">{{ c.author.name }}</span>
               <span class="c11n-sidebar-row-date">{{ displayDate(c.created) }}</span>
               <span v-if="isOrphan(c)" class="c11n-orphan-flag">⚠ element not found</span>
             </span>

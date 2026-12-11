@@ -9,6 +9,7 @@ import {
   seedReply,
   sessionCookie,
   superuserTokenFor,
+  TEST_ANCHOR_META,
   type PbComment,
   type PbReply,
   type Role,
@@ -166,6 +167,7 @@ test.describe('comment', () => {
         project: anchor.project,
         path: '/',
         selector: '#target',
+        anchorMeta: TEST_ANCHOR_META,
         body: `${role} says hi`,
         author: actor.id,
       })
@@ -181,6 +183,8 @@ test.describe('comment', () => {
       project: anchor.project,
       path: '/',
       selector: '#target',
+      // Complete, so the refusal is the role rule and not a missing anchor.
+      anchorMeta: TEST_ANCHOR_META,
       body: 'agent top-level',
       author: agent.id,
     })
@@ -290,7 +294,7 @@ test.describe('edit others content', () => {
       ['seq', 99],
       ['path', '/somewhere-else'],
       ['selector', '#other'],
-      ['anchorMeta', { tag: 'div', text: 'x', rect: { x: 0, y: 0, width: 1, height: 1 } }],
+      ['anchorMeta', { ...TEST_ANCHOR_META, text: 'x' }],
     ] as const) {
       const res = await api(request, 'PATCH', commentPath(mine.id), actor.token, {
         body: 'edited body',
@@ -338,6 +342,7 @@ test.describe('editedAt is server-owned', () => {
       project,
       path: '/',
       selector: 'h1',
+      anchorMeta: TEST_ANCHOR_META,
       body: 'born edited?',
       author: actor.id,
       editedAt: FORGED,

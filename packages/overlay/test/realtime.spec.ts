@@ -4,6 +4,7 @@ import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, CommentRec, RealtimeHandlers, ReplyRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
+import { anchorMeta } from './anchor-meta'
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
   return {
@@ -11,11 +12,9 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     project: PROJECT,
     path: '/pricing',
     selector: '#hero',
-    anchorMeta: null,
+    anchorMeta: anchorMeta(),
     body: 'Too expensive',
-    author: 'u2',
-    // The stream subscribes with expand=author, so live events carry it.
-    authorName: 'Ana',
+    author: { id: 'u2', name: 'Ana', role: 'client' },
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -28,8 +27,7 @@ function replyRec(overrides: Partial<ReplyRec> = {}): ReplyRec {
     id: 'r1',
     comment: 'c1',
     body: 'Agreed',
-    author: 'u2',
-    authorName: 'Ana',
+    author: { id: 'u2', name: 'Ana', role: 'client' },
     created: '2026-08-19 10:05:00',
     ...overrides,
   }
@@ -38,6 +36,7 @@ function replyRec(overrides: Partial<ReplyRec> = {}): ReplyRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),
@@ -146,20 +145,20 @@ describe('comments store realtime', () => {
   describe('author names (every record arrives expanded)', () => {
     it("keeps any author's name from the event, not only my own", () => {
       const { store, handlers } = wire()
-      handlers().onCommentCreate!(rec({ id: 'c-theirs', author: 'u2', authorName: 'Ana' }))
-      expect(store.items[0].authorName).toBe('Ana')
-      expect(store.sidebarComments[0].authorName).toBe('Ana')
+      handlers().onCommentCreate!(rec({ id: 'c-theirs', author: { id: 'u2', name: 'Ana', role: 'client' } }))
+      expect(store.items[0].author.name).toBe('Ana')
+      expect(store.sidebarComments[0].author.name).toBe('Ana')
 
       store.replies.set('c1', [])
-      handlers().onReplyCreate!(replyRec({ id: 'r-theirs', authorName: 'Ana' }))
-      expect(store.replies.get('c1')![0].authorName).toBe('Ana')
+      handlers().onReplyCreate!(replyRec({ id: 'r-theirs', author: { id: 'u2', name: 'Ana', role: 'client' } }))
+      expect(store.replies.get('c1')![0].author.name).toBe('Ana')
     })
 
     it('an update replaces the record, renamed author included', () => {
       const { store, handlers } = wire()
-      handlers().onCommentCreate!(rec({ id: 'c1', authorName: 'Ana' }))
-      handlers().onCommentUpdate!(rec({ id: 'c1', authorName: 'Ana B.' }))
-      expect(store.items[0].authorName).toBe('Ana B.')
+      handlers().onCommentCreate!(rec({ id: 'c1', author: { id: 'u2', name: 'Ana', role: 'client' } }))
+      handlers().onCommentUpdate!(rec({ id: 'c1', author: { id: 'u2', name: 'Ana B.', role: 'client' } }))
+      expect(store.items[0].author.name).toBe('Ana B.')
     })
   })
 

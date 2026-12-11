@@ -144,6 +144,11 @@ Lost the link, or it expired? Run the command again, without `--role` if you
 like (an existing user keeps their role; a new one becomes a `client`). That
 also closes the user's older unused links.
 
+`--name "Ann Lee"` names a new user; without it the name comes from the email
+(`ann.lee@…` → "Ann Lee"). An existing user's name is never changed by an
+invite. Either way, the person confirms or changes it the first time they sign
+in, and can edit it later from their avatar's menu.
+
 The start-up log says what to run:
 
 ```

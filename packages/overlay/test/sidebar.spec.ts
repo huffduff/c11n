@@ -6,6 +6,7 @@ import type { C11nBackend, CommentRec } from '../src/lib/api'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
 import Sidebar from '../src/components/Sidebar.vue'
+import { anchorMeta } from './anchor-meta'
 
 function rec(overrides: Partial<CommentRec> = {}): CommentRec {
   return {
@@ -13,10 +14,9 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     project: PROJECT,
     path: '/pricing',
     selector: '#alpha',
-    anchorMeta: { tag: 'div', text: 'Alpha section', rect: { x: 0, y: 0, width: 10, height: 10 } },
+    anchorMeta: anchorMeta({ tag: 'div', text: 'Alpha section' }),
     body: 'Too expensive',
-    author: 'u1',
-    authorName: 'Tom',
+    author: { id: 'u1', name: 'Tom', role: 'client' },
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -27,6 +27,7 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),
@@ -122,15 +123,15 @@ describe('Sidebar.vue', () => {
     expect(groups[1].text()).toContain('about page note')
   })
 
-  it('renders author fallback, date, and truncates long bodies', () => {
+  it('renders the author, date, and truncates long bodies', () => {
     const longBody = 'x'.repeat(120)
     const { wrapper } = mountSidebar([
-      rec({ id: 'c-long', body: longBody, authorName: undefined }),
+      rec({ id: 'c-long', body: longBody, author: { id: 'u7', name: 'Ana Lima', role: 'client' } }),
     ])
 
     const row = wrapper.find('.c11n-sidebar-row')
     expect(row.find('.c11n-sidebar-row-body').text().length).toBeLessThanOrEqual(81)
-    expect(row.find('.c11n-sidebar-row-author').text()).toBe('author')
+    expect(row.find('.c11n-sidebar-row-author').text()).toBe('Ana Lima')
     expect(row.find('.c11n-sidebar-row-date').text()).not.toBe('')
   })
 

@@ -10,6 +10,7 @@ import {
   sessionCookie,
   signInAs,
   superuserTokenFor,
+  TEST_ANCHOR_META,
 } from '../fixtures'
 
 /**
@@ -85,6 +86,7 @@ test.describe('B2 — comment creation', () => {
             project,
             path: '/',
             selector: 'h1',
+            anchorMeta: TEST_ANCHOR_META,
             body: `parallel ${i}`,
             author: user.id,
           },
@@ -107,7 +109,15 @@ test.describe('B2 — comment creation', () => {
 
     const res = await request.post('/__c11n/pb/api/collections/comments/records', {
       headers: { cookie },
-      data: { project, path: '/', selector: 'h1', body: 'sneaky', author: user.id, seq: 999 },
+      data: {
+        project,
+        path: '/',
+        selector: 'h1',
+        anchorMeta: TEST_ANCHOR_META,
+        body: 'sneaky',
+        author: user.id,
+        seq: 999,
+      },
     })
     expect(res.status()).toBe(200)
     expect(((await res.json()) as { seq: number }).seq).toBe(1)
@@ -354,7 +364,14 @@ test.describe('project lifecycle', () => {
       // The create runs the seq hook, which writes the project's counter row.
       const commentRes = await request.post(`${creds.pbUrl}/api/collections/comments/records`, {
         headers,
-        data: { project: project.id, path: '/', selector: 'h1', body: 'temporary', author: user.id },
+        data: {
+          project: project.id,
+          path: '/',
+          selector: 'h1',
+          anchorMeta: TEST_ANCHOR_META,
+          body: 'temporary',
+          author: user.id,
+        },
       })
       expect(commentRes.status(), await commentRes.text()).toBe(200)
       const comment = (await commentRes.json()) as { id: string }

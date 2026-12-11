@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
+  confirmName,
   createUser,
   invitesFor,
   openPeople,
@@ -194,7 +195,7 @@ test.describe('3.9 overlay identity and invites', () => {
     const roles = await invite.locator('.c11n-invite-role option').allTextContents()
     expect(roles).toEqual(['client'])
 
-    const email = `invited-client-${Date.now()}@example.test`
+    const email = `invited.client-${Date.now()}@example.test`
     await invite.locator('.c11n-invite-email').fill(email)
     await invite.locator('.c11n-invite-submit').click()
 
@@ -219,7 +220,15 @@ test.describe('3.9 overlay identity and invites', () => {
       // The page does not sign in on GET: the reviewer clicks Continue, and the
       // page POSTs the claim (unfurlers cannot burn the link).
       await invitee.locator('#signin-continue').click()
-      await expect(selfAvatar(invitee)).toHaveAttribute('aria-label', `Account: ${email.split('@')[0]}`)
+      // First sign-in asks for a name, suggesting one from the email; the
+      // invitee makes it their own.
+      const suggested = await confirmName(invitee, 'Casey Client')
+      expect(suggested).toBe(`Invited Client ${email.split('-')[1].split('@')[0]}`)
+      await expect(selfAvatar(invitee)).toHaveAttribute('aria-label', 'Account: Casey Client')
+      // Asked once: a reload goes straight to the page.
+      await invitee.reload()
+      await expect(selfAvatar(invitee)).toHaveAttribute('aria-label', 'Account: Casey Client')
+      await expect(invitee.locator('dialog.c11n-name-dialog')).toHaveCount(0)
       // Signed in as the client, not as the inviter.
       const who = await invitee.evaluate(async () => {
         const r = await fetch('/__c11n/pb/api/c11n/me')
@@ -253,9 +262,29 @@ test.describe('3.9 overlay identity and invites', () => {
 
     const email = `invited-team-${Date.now()}@example.test`
     await invite.locator('.c11n-invite-email').fill(email)
+    await invite.locator('.c11n-invite-name').fill('Terry Team')
     await invite.locator('.c11n-invite-role').selectOption('team')
     await invite.locator('.c11n-invite-submit').click()
     await expect(invite.locator('.c11n-invite-link')).toBeVisible()
-    expect((await userByEmail(email))!.role).toBe('team')
+    const user = (await userByEmail(email))!
+    expect(user.role).toBe('team')
+    expect(user.name).toBe('Terry Team')
+  })
+
+  test('Edit name renames me everywhere, and a blank name is refused', async ({ page }) => {
+    const { user } = await signInAs(page, undefined, 'client')
+    await selfAvatar(page).click()
+    await page.locator('.c11n-self-edit-name').click()
+    const dialog = page.locator('dialog.c11n-name-dialog')
+    const input = dialog.locator('.c11n-name-input')
+    await expect(input).toHaveValue(user.name)
+
+    await input.fill('   ')
+    await expect(dialog.locator('.c11n-name-save')).toBeDisabled()
+    await input.fill('  Renamed   Reviewer ')
+    await dialog.locator('.c11n-name-save').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(selfAvatar(page)).toHaveAttribute('aria-label', 'Account: Renamed Reviewer')
+    expect((await userByEmail(user.email))!.name).toBe('Renamed Reviewer')
   })
 })

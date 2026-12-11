@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { backend } from '../lib/backend'
 import { canManageMembers, canRevoke, invitableRoles } from '../lib/permissions'
 import { useSessionStore } from './session'
-import type { InviteResult, Member, OnlineUser, Role } from '../lib/types'
+import type { InviteResult, Member, Person, Role } from '../lib/types'
 
 /** How many other people the toolbar stack shows before a `+N` chip. */
 export const STACK_LIMIT = 4
@@ -14,7 +14,7 @@ export const STACK_LIMIT = 4
  */
 export const usePeopleStore = defineStore('people', {
   state: () => ({
-    online: [] as OnlineUser[],
+    online: [] as Person[],
     members: [] as Member[],
     membersLoading: false,
     membersError: null as string | null,
@@ -38,12 +38,12 @@ export const usePeopleStore = defineStore('people', {
     },
 
     /** Everyone online except me, in the server's (name) order. */
-    others(state): OnlineUser[] {
+    others(state): Person[] {
       const meId = useSessionStore().me?.id
       return state.online.filter((u) => u.id !== meId)
     },
 
-    stack(): OnlineUser[] {
+    stack(): Person[] {
       return this.others.slice(0, STACK_LIMIT)
     },
 
@@ -116,12 +116,16 @@ export const usePeopleStore = defineStore('people', {
       this.confirmingRevokeId = null
     },
 
-    async invite(email: string, role: Role) {
+    /** `name` is optional: blank lets the server derive one from the email. */
+    async invite(email: string, role: Role, name = '') {
       this.inviteBusy = true
       this.inviteError = null
       this.inviteResult = null
       try {
-        this.inviteResult = await backend.invite(email.trim(), role)
+        const trimmed = name.trim()
+        this.inviteResult = trimmed
+          ? await backend.invite(email.trim(), role, trimmed)
+          : await backend.invite(email.trim(), role)
       } catch (err) {
         const status = (err as { status?: number } | null)?.status
         this.inviteError =

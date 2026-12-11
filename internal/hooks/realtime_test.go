@@ -29,7 +29,7 @@ func TestUsersRedaction(t *testing.T) {
 	project := v.project()
 
 	comment := v.do(req{method: "POST", path: "/api/collections/comments/records", auth: superuserAuth(v),
-		body: `{"project":"` + project + `","path":"/","selector":"h1","body":"hi","author":"` + bob.Id + `"}`})
+		body: commentJSON(project, bob.Id, "")})
 	wantStatus(t, comment, 200)
 
 	want := []string{"avatar", "collectionId", "collectionName", "created", "id", "name", "role", "updated"}
@@ -80,6 +80,58 @@ func TestUsersRedaction(t *testing.T) {
 		t.Fatalf("realtime author not expanded: %v", event)
 	}
 	wantKeys(t, "realtime expand", author, want)
+}
+
+// TestWireShapes pins what c11n's own routes and topics send to the overlay's
+// types (packages/overlay/src/lib/types.ts): Person {id, name, role}, Member
+// {id, email, name, role, disabled}, Me {id, email, name, role, nameConfirmed}
+// plus the session's renew hint. A field changed on one side fails here.
+func TestWireShapes(t *testing.T) {
+	v := newEnv(t, nil)
+	ownerRec, ownerTok := v.user("owner@example.com", "owner")
+	_, _ = v.user("client@example.com", "client")
+
+	meKeys := []string{"email", "id", "name", "nameConfirmed", "renew", "role"}
+	wantKeys(t, "me", decode(t, v.do(req{method: "GET", path: "/api/c11n/me", auth: ownerTok})), meKeys)
+
+	memberKeys := []string{"disabled", "email", "id", "name", "role"}
+	roster := decode(t, v.do(req{method: "GET", path: "/api/c11n/members", auth: ownerTok}))
+	items, _ := roster["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("members = %v", roster)
+	}
+	for _, item := range items {
+		wantKeys(t, "members row", item.(map[string]any), memberKeys)
+	}
+
+	personKeys := []string{"id", "name", "role"}
+	online := v.realtime(ownerTok, topicPresence, topicMembers)
+	users, _ := online.next(t, topicPresence)["users"].([]any)
+	if len(users) != 1 {
+		t.Fatalf("presence users = %v", users)
+	}
+	wantKeys(t, "presence user", users[0].(map[string]any), personKeys)
+	if users[0].(map[string]any)["role"] != "owner" {
+		t.Errorf("presence role = %v", users[0])
+	}
+
+	// The pushed roster row is the same shape as the listed one.
+	wantStatus(t, v.do(req{method: "POST", path: "/api/c11n/invite", auth: ownerTok,
+		body: `{"email":"new@example.com","role":"team"}`}), 200)
+	pushed, _ := online.next(t, topicMembers)["member"].(map[string]any)
+	wantKeys(t, "members push", pushed, memberKeys)
+
+	// An expanded author is a Person too: the users enrich hook leaves the
+	// three fields plus PocketBase's own bookkeeping, which the overlay ignores.
+	comment := v.do(req{method: "POST", path: "/api/collections/comments/records?expand=author", auth: ownerTok,
+		body: commentJSON(v.project(), ownerRec.Id, "")})
+	wantStatus(t, comment, 200)
+	author := decode(t, comment)["expand"].(map[string]any)["author"].(map[string]any)
+	for _, k := range personKeys {
+		if _, ok := author[k]; !ok {
+			t.Errorf("expanded author lacks %q: %v", k, author)
+		}
+	}
 }
 
 func TestRealtimeTopicAccess(t *testing.T) {

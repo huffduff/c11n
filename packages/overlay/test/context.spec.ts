@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { describeUserAgent, formatAnchorContext } from '../src/lib/context'
-import type { AnchorMeta } from '../src/lib/anchor'
+import { describeUserAgent, formatAnchorContext, type CapturedContext } from '../src/lib/context'
 
 const CHROME_MAC =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -36,34 +35,23 @@ describe('describeUserAgent (6.4)', () => {
 })
 
 describe('formatAnchorContext (6.4)', () => {
-  const meta = (overrides: Partial<AnchorMeta> = {}): AnchorMeta => ({
-    tag: 'h1',
-    text: 'title',
-    rect: { x: 0, y: 0, width: 10, height: 10 },
+  const context = (overrides: Partial<CapturedContext> = {}): CapturedContext => ({
+    viewport: { width: 1280, height: 720 },
+    devicePixelRatio: 2,
+    userAgent: CHROME_MAC,
     ...overrides,
   })
 
   it('formats viewport × DPR and the UA summary', () => {
+    expect(formatAnchorContext(context())).toBe('1280×720 @2x · Chrome 131 / macOS')
+    expect(formatAnchorContext(context({ devicePixelRatio: 1.5, userAgent: SAFARI_IOS }))).toBe(
+      '1280×720 @1.5x · Safari 17 / iOS',
+    )
+  })
+
+  it('omits the DPR suffix at 1', () => {
     expect(
-      formatAnchorContext(
-        meta({ viewport: { width: 1280, height: 720 }, devicePixelRatio: 2, userAgent: CHROME_MAC }),
-      ),
-    ).toBe('1280×720 @2x · Chrome 131 / macOS')
-  })
-
-  it('omits the DPR suffix when it was not captured (or is 1)', () => {
-    expect(formatAnchorContext(meta({ viewport: { width: 375, height: 667 } }))).toBe('375×667')
-    expect(
-      formatAnchorContext(meta({ viewport: { width: 375, height: 667 }, devicePixelRatio: 1 })),
-    ).toBe('375×667')
-  })
-
-  it('returns an empty string for legacy anchors with no context', () => {
-    expect(formatAnchorContext(meta())).toBe('')
-    expect(formatAnchorContext(null)).toBe('')
-  })
-
-  it('keeps the UA when the viewport is missing', () => {
-    expect(formatAnchorContext(meta({ userAgent: CHROME_MAC }))).toBe('Chrome 131 / macOS')
+      formatAnchorContext(context({ viewport: { width: 375, height: 667 }, devicePixelRatio: 1 })),
+    ).toBe('375×667 · Chrome 131 / macOS')
   })
 })

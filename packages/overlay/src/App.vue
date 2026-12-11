@@ -11,6 +11,7 @@ import PinLayer from './components/PinLayer.vue'
 import ThreadPopover from './components/ThreadPopover.vue'
 import Sidebar from './components/Sidebar.vue'
 import PeopleDialog from './components/PeopleDialog.vue'
+import NameDialog from './components/NameDialog.vue'
 import { useSessionStore } from './stores/session'
 import { useCommentsStore } from './stores/comments'
 import { usePeopleStore } from './stores/people'
@@ -21,9 +22,13 @@ import { startPicking, isCommentShortcut, setLastPickedElement } from './lib/pic
 import { setKeySession } from './lib/global-input'
 import { canComment } from './lib/permissions'
 import { normalizePath, onNavigate } from './lib/url'
+import { storeToRefs } from 'pinia'
 
 const session = useSessionStore()
+
 const comments = useCommentsStore()
+const { mode, activeCommentId, pendingAnchor, sidebarOpen } = storeToRefs(comments)
+
 const people = usePeopleStore()
 const ui = useUiStore()
 
@@ -70,8 +75,7 @@ watch(
 
 // Sidebar opening triggers the project-wide load (kept out of toggleSidebar
 // so the store action stays a pure flag flip).
-watch(
-  () => comments.sidebarOpen,
+watch(() => sidebarOpen,
   (open) => {
     if (open) comments.loadSidebar()
   },
@@ -100,16 +104,16 @@ window.addEventListener('beforeunload', onBeforeUnload)
 // earlier that calls stopImmediatePropagation().
 function handleKeydown(e: KeyboardEvent): boolean {
   if (!session.isAuthed) return false
-  // The People dialog is modal: its own Esc closes it, and `c` must not start
-  // comment mode behind it.
-  if (people.dialogOpen) return false
+  // The dialogs are modal: their own Esc closes them, and `c` must not start
+  // comment mode behind one.
+  if (people.dialogOpen || session.nameDialogOpen) return false
   if (e.key === 'Escape') {
-    if (comments.mode !== 'pick') return false
-    if (comments.pendingAnchor) comments.cancelCompose()
+    if (mode.value !== 'pick') return false
+    if (pendingAnchor.value) comments.cancelCompose()
     else comments.exitPickMode()
     return true
   }
-  if (comments.mode === 'pick') return false // already in comment mode
+  if (mode.value === 'pick') return false // already in comment mode
   if (!canComment(session.me?.role)) return false
   if (!isCommentShortcut(e, document)) return false
   comments.enterPickMode()
@@ -119,10 +123,9 @@ setKeySession({ handle: handleKeydown })
 
 // Mode drives the picker: the capture layer owns every pointer event, so body
 // clicks can never reach the reviewed SPA while commenting.
-watch(
-  () => comments.mode,
-  (mode) => {
-    if (mode === 'pick') {
+watch(() => mode.value,
+  (m) => {
+    if (m === 'pick') {
       stopPicking = startPicking((el) => {
         try {
           comments.beginCompose(createAnchor(el))
@@ -160,13 +163,11 @@ onBeforeUnmount(() => {
          already keeps pick-mode clicks and pin clicks from fighting. -->
     <PinLayer />
     <Toolbar />
-    <Sidebar v-if="comments.sidebarOpen" />
-    <Composer v-if="comments.pendingAnchor" />
+    <Sidebar v-if="sidebarOpen" />
+    <Composer v-if="pendingAnchor" />
     <!-- Keyed so switching threads remounts (fresh replies load + position). -->
-    <ThreadPopover
-      v-if="comments.activeCommentId"
-      :key="comments.activeCommentId"
-    />
+    <ThreadPopover v-if="activeCommentId" :key="activeCommentId" />
     <PeopleDialog v-if="people.dialogOpen" />
+    <NameDialog v-if="session.nameDialogOpen" />
   </template>
 </template>

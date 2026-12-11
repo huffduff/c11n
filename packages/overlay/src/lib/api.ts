@@ -2,13 +2,13 @@ import PocketBase, { BaseAuthStore } from 'pocketbase'
 import { goToSignIn } from './signin'
 import { reportOverlayError } from './errors'
 import type {
+  Comment,
   CommentRec,
   InviteResult,
   Me,
   Member,
-  NewComment,
-  OnlineUser,
   PeopleHandlers,
+  Person,
   PresenceSnapshot,
   RealtimeHandlers,
   ReplyRec,
@@ -16,13 +16,13 @@ import type {
 } from './types'
 
 export type {
+  Comment,
   CommentRec,
   InviteResult,
   Me,
   Member,
-  NewComment,
-  OnlineUser,
   PeopleHandlers,
+  Person,
   PresenceSnapshot,
   RealtimeHandlers,
   ReplyRec,
@@ -47,8 +47,16 @@ export interface C11nBackend {
   me(): Promise<Me | null>
   /** Clears the cookie (public route) and navigates to the sign-in page. */
   logout(): Promise<void>
-  /** Owner/team: mint a copy-link invite for `email` at `role`. */
-  invite(email: string, role: Role): Promise<InviteResult>
+  /**
+   * Owner/team: mint a copy-link invite for `email` at `role`. `name` names a
+   * NEW user (omitted: the server derives one); an existing user keeps theirs.
+   */
+  invite(email: string, role: Role, name?: string): Promise<InviteResult>
+  /**
+   * Set my display name and mark it confirmed. Resolves to the name as the
+   * server stored it (trimmed, whitespace folded).
+   */
+  updateMyName(name: string): Promise<string>
   /**
    * Roll an ageing session onto a fresh full lifetime (6.9). `me()` calls it
    * when the server says the session is old; it never throws into the UI (a
@@ -65,7 +73,7 @@ export interface C11nBackend {
    * replacement backend must honor both shapes.
    */
   listComments(project: string, path?: string): Promise<CommentRec[]>
-  createComment(input: NewComment): Promise<CommentRec>
+  createComment(input: Comment): Promise<CommentRec>
   /** Author only (ADR 0008): rewrite the body. Everything else is immutable. */
   editComment(id: string, body: string): Promise<CommentRec>
   setResolved(id: string, resolved: boolean): Promise<void>
@@ -137,7 +145,13 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
   }
 
   function mapMe(r: AnyRecord): Me {
-    return { id: r.id, email: r.email, name: r.name || r.email, role: (r.role as Role) ?? 'client' }
+    return {
+      id: r.id,
+      email: r.email,
+      name: r.name,
+      nameConfirmed: r.nameConfirmed === true,
+      role: (r.role as Role) ?? 'client',
+    }
   }
 
   // M-4: a 401 from ANY request means the session cookie died — it expired, or
@@ -215,14 +229,20 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     throw err
   }
 
+  /** A Person (id, name, role) from a users record or an online-list entry. */
+  function mapPerson(r: AnyRecord): Person {
+    return { id: r.id, name: r.name || r.id, role: (r.role as Role) ?? 'client' }
+  }
+
   /**
-   * Display name from the expanded author. Every member may view every user
-   * (name only; the server hides the rest), so this is set whenever the author
-   * still exists. A deleted author leaves no expand: undefined.
+   * The author, from the expanded relation. Every member may view every user
+   * (name and role only; the server hides the rest), every user has a name,
+   * and an author cannot be deleted while their comments exist (the relation
+   * is required), so the expand is always there. Should it ever be missing,
+   * the id is shown: identifiable, never a placeholder that hides who it was.
    */
-  function expandedAuthorName(r: AnyRecord): string | undefined {
-    const name = r.expand?.author?.name
-    return typeof name === 'string' && name ? name : undefined
+  function mapAuthor(r: AnyRecord): Person {
+    return mapPerson(r.expand?.author ?? { id: r.author })
   }
 
   function mapMember(r: AnyRecord): Member {
@@ -235,22 +255,6 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
     }
   }
 
-  function mapOnlineUser(r: AnyRecord): OnlineUser {
-    return { id: r.id, name: r.name || '', role: (r.role as Role) ?? 'client' }
-  }
-
-  /** PB json fields arrive parsed; guard against string-encoded edge cases. */
-  function parseAnchorMeta(v: unknown): CommentRec['anchorMeta'] {
-    if (v == null) return null
-    if (typeof v === 'string') {
-      try {
-        return JSON.parse(v)
-      } catch {
-        return null
-      }
-    }
-    return v as CommentRec['anchorMeta']
-  }
 
   function mapComment(r: AnyRecord): CommentRec {
     return {
@@ -261,10 +265,11 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       project: slugById.get(r.project) ?? r.project,
       path: r.path,
       selector: r.selector,
-      anchorMeta: parseAnchorMeta(r.anchorMeta),
+      // PocketBase returns json fields parsed, and the server refuses a
+      // comment whose anchorMeta is incomplete (internal/hooks/records.go).
+      anchorMeta: r.anchorMeta,
       body: r.body,
-      author: r.author,
-      authorName: expandedAuthorName(r),
+      author: mapAuthor(r),
       resolved: !!r.resolved,
       created: r.created,
       updated: r.updated,
@@ -277,8 +282,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       id: r.id,
       comment: r.comment,
       body: r.body,
-      author: r.author,
-      authorName: expandedAuthorName(r),
+      author: mapAuthor(r),
       created: r.created,
       editedAt: r.editedAt || undefined,
     }
@@ -325,12 +329,12 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       }
     },
 
-    async invite(email, role) {
+    async invite(email, role, name) {
       const res = await fetch(`${baseUrl}/api/c11n/invite`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ email, role }),
+        body: JSON.stringify(name ? { email, role, name } : { email, role }),
       })
       const text = await res.text()
       let body: { link?: string; expiresAt?: string; message?: string } = {}
@@ -351,6 +355,17 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
       }
       if (!body.link) throw new Error('Invite returned no link')
       return { link: body.link, expiresAt: body.expiresAt ?? '' }
+    },
+
+    async updateMyName(name) {
+      const me = requireAuth()
+      // The users update rule lets an account write its own record; the hooks
+      // refuse every privileged field and normalise the name.
+      const rec = await guard(() =>
+        pb.collection('users').update(me.id, { name, nameConfirmed: true }),
+      )
+      current = { ...me, name: rec.name, nameConfirmed: true }
+      return rec.name as string
     },
 
     renew() {
@@ -558,7 +573,7 @@ export function createPocketBaseBackend(baseUrl = '/__c11n/pb'): C11nBackend {
         const version = typeof data.version === 'number' ? data.version : 0
         if (version < latest) return
         latest = version
-        const users = Array.isArray(data.users) ? data.users.map(mapOnlineUser) : []
+        const users = Array.isArray(data.users) ? data.users.map(mapPerson) : []
         handlers.onPresence?.({ version, users })
       }
       const onMember = (data: AnyRecord) => {

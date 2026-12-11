@@ -79,7 +79,8 @@ test.describe('3.2 the first owner (c11n invite)', () => {
   test('c11n invite --role owner creates the owner and a link the claim accepts', async ({ request }) => {
     const email = inviteeEmail('cli-owner')
     const invite = cliInvite(email, 'owner')
-    expect(invite.summary).toContain(`invite for ${email} as owner`)
+    expect(invite.summary).toContain(`invite for ${email} (`)
+    expect(invite.summary).toContain(`) as owner`)
     expect(invite.link).toMatch(/^http:\/\/127\.0\.0\.1:18080\/__c11n\/auth\/#t=[A-Za-z0-9_-]{43}$/)
 
     expect((await userByEmail(email))!.role).toBe('owner')
@@ -96,7 +97,7 @@ test.describe('3.2 the first owner (c11n invite)', () => {
 
     // Without --role, a re-run keeps the owner role and closes the older link.
     const again = cliInvite(email)
-    expect(again.summary).toContain(`invite for ${email} as owner`)
+    expect(again.summary).toContain(') as owner')
     expect((await claimInvite(request, invite.link)).status).toBe(410)
     const claimed = await claimInvite(request, again.link)
     expect(claimed.status, claimed.body).toBe(200)
@@ -118,7 +119,8 @@ test.describe('3.3 invite route (copy-link MVP)', () => {
     const user = await userByEmail(email)
     expect(user).toBeDefined()
     expect(user!.role).toBe('team')
-    expect(user!.name).toBe(email.split('@')[0])
+    // Derived from the email until the person picks their own on sign-in.
+    expect(user!.name).toBe(email.split('@')[0].split('-').map((w) => w[0].toUpperCase() + w.slice(1)).join(' '))
 
     const invites = await invitesFor(email)
     expect(invites).toHaveLength(1)
@@ -459,6 +461,8 @@ test.describe('3.6 session, me and logout', () => {
         id: user.id,
         email: user.email,
         name: user.name,
+        // The first-sign-in name prompt: an invited user has not chosen yet.
+        nameConfirmed: false,
         role: 'client',
         // 6.9: the renewal hint is part of the answer now; `me` is the only
         // route that decides it.

@@ -36,6 +36,12 @@ function openPeople() {
   people.openDialog()
 }
 
+function editName() {
+  menuOpen.value = false
+  comments.exitPickMode()
+  session.editName()
+}
+
 const peopleLabel = computed(() => {
   const n = people.others.length
   return n === 0 ? 'People (only you online)' : `People (${n} other${n === 1 ? '' : 's'} online)`
@@ -256,6 +262,9 @@ const barStyle = computed(() => {
         <div class="c11n-self-name">{{ session.me.name }}</div>
         <div class="c11n-self-email">{{ session.me.email }}</div>
         <div class="c11n-self-role">{{ session.me.role }}</div>
+        <button class="c11n-self-edit-name" type="button" role="menuitem" @click="editName">
+          Edit name
+        </button>
         <button class="c11n-signout" type="button" role="menuitem" @click="session.logout()">
           Sign out
         </button>

@@ -15,6 +15,7 @@ const session = useSessionStore()
 const dialog = ref<HTMLDialogElement | null>(null)
 
 const inviteEmail = ref('')
+const inviteName = ref('')
 const inviteRole = ref<Role>(people.invitableRoles[0] ?? 'client')
 const inviteCopied = ref(false)
 const linkInput = ref<HTMLInputElement | null>(null)
@@ -53,7 +54,7 @@ function onClick(event: MouseEvent) {
 
 async function submitInvite() {
   inviteCopied.value = false
-  await people.invite(inviteEmail.value, inviteRole.value)
+  await people.invite(inviteEmail.value, inviteRole.value, inviteName.value)
   if (people.inviteResult) {
     await nextTick()
     linkInput.value?.select()
@@ -126,6 +127,16 @@ async function copyInvite() {
             aria-label="Invitee email"
             autocomplete="off"
             required
+            :disabled="people.inviteBusy"
+          />
+          <input
+            v-model="inviteName"
+            class="c11n-input c11n-invite-name"
+            type="text"
+            placeholder="Name (optional)"
+            aria-label="Invitee name (optional; they can change it)"
+            autocomplete="off"
+            maxlength="80"
             :disabled="people.inviteBusy"
           />
           <select

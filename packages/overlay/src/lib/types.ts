@@ -3,35 +3,33 @@ import type { AnchorMeta } from './anchor'
 /** ADR 0008 roles. */
 export type Role = 'owner' | 'team' | 'client' | 'agent'
 
-/** The signed-in user, as exposed to the UI. */
-export interface Me {
+/** A project member, as GET /api/c11n/members returns it (6.9). */
+export interface BaseMember {
   id: string
   email: string
   name: string
   role: Role
+  /** False until the person has chosen or kept their name (first sign-in). */
+  nameConfirmed: boolean
+  /** Revoked accounts stay listed until re-invited. */
+  disabled: boolean
 }
+
+export type Member = Omit<BaseMember, 'nameConfirmed'>;
+/**
+ * Who wrote something. Every user has a display name (the server derives one
+ * from the email until the person picks their own), and every comment and
+ * reply is read with its author expanded.
+ */
+export type Person = Pick<BaseMember, 'id' | 'name' | 'role'>;
+
+/** The signed-in user, as exposed to the UI. */
+export type Me = Omit<BaseMember, 'disabled'>;
 
 /** What POST /api/c11n/invite returns (copy-link MVP, ADR 0006). */
 export interface InviteResult {
   link: string
   expiresAt: string
-}
-
-/** A project member, as GET /api/c11n/members returns it (6.9). */
-export interface Member {
-  id: string
-  email: string
-  name: string
-  role: Role
-  /** Revoked accounts stay listed until re-invited. */
-  disabled: boolean
-}
-
-/** Someone with an overlay open right now (the c11n/presence topic). */
-export interface OnlineUser {
-  id: string
-  name: string
-  role: Role
 }
 
 /**
@@ -40,20 +38,23 @@ export interface OnlineUser {
  */
 export interface PresenceSnapshot {
   version: number
-  users: OnlineUser[]
+  users: Person[]
 }
 
-/** A comment record as stored in the backend, mapped for the UI. */
-export interface CommentRec {
-  id: string
-  seq?: number
+/** Payload for creating a comment; author is injected by the backend. */
+export interface Comment {
   project: string
   path: string
   selector: string
-  anchorMeta: AnchorMeta | null
+  anchorMeta: AnchorMeta
   body: string
-  author: string
-  authorName?: string
+}
+
+/** A comment record as stored in the backend, mapped for the UI. */
+export interface CommentRec extends Comment {
+  id: string
+  seq?: number
+  author: Person
   resolved: boolean
   created: string
   updated: string
@@ -66,20 +67,10 @@ export interface ReplyRec {
   id: string
   comment: string
   body: string
-  author: string
-  authorName?: string
+  author: Person
   created: string
   /** Set by the backend only when `body` was rewritten (6.6). */
   editedAt?: string
-}
-
-/** Payload for creating a comment; author is injected by the backend. */
-export interface NewComment {
-  project: string
-  path: string
-  selector: string
-  anchorMeta: AnchorMeta | null
-  body: string
 }
 
 /** Realtime event callbacks; each receives the already-mapped record. */

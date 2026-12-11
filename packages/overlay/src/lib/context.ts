@@ -1,5 +1,4 @@
 import { paintableViewport } from './pins'
-import type { AnchorMeta } from './anchor'
 
 /**
  * Reviewer context captured with a comment (6.4).
@@ -63,19 +62,9 @@ export function describeUserAgent(ua: string): string {
   return os ? `${browser} / ${os}` : browser
 }
 
-/**
- * The popover's one-line context: `1280×720 @2x · Chrome 131 / macOS`.
- * Returns '' for a legacy anchor that captured nothing, so the caller can
- * hide the line entirely rather than render an empty row.
- */
-export function formatAnchorContext(meta: AnchorMeta | null | undefined): string {
-  if (!meta) return ''
-  const parts: string[] = []
-  const vp = meta.viewport
-  if (vp && vp.width > 0 && vp.height > 0) {
-    const dpr = meta.devicePixelRatio
-    parts.push(`${vp.width}×${vp.height}${dpr && dpr !== 1 ? ` @${dpr}x` : ''}`)
-  }
-  if (meta.userAgent) parts.push(describeUserAgent(meta.userAgent))
-  return parts.join(' · ')
+/** The popover's one-line context: `1280×720 @2x · Chrome 131 / macOS`. */
+export function formatAnchorContext(context: CapturedContext): string {
+  const { viewport, devicePixelRatio } = context
+  const scale = devicePixelRatio !== 1 ? ` @${devicePixelRatio}x` : ''
+  return `${viewport.width}×${viewport.height}${scale} · ${describeUserAgent(context.userAgent)}`
 }

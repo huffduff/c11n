@@ -44,7 +44,6 @@
  * failed report is dropped, because the beacon must not become the error.
  */
 import { beaconPageKey } from './url'
-import { OVERLAY_VERSION } from './version'
 
 /** The bundle the proxy serves and injects. Compared as a URL
  *  PATHNAME, exactly: query and fragment never matter, and a path that merely
@@ -224,7 +223,7 @@ async function flush(): Promise<void> {
               stack: entry.stack,
               url: entry.url,
               ua: navigator.userAgent,
-              version: OVERLAY_VERSION,
+              version: __APP_VERSION__,
               context: entry.context,
               count: entry.count,
             }),

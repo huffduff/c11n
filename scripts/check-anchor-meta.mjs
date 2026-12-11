@@ -36,7 +36,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { c11nBin, c11nServeArgs, c11nServeEnv } from './c11n-bin.mjs'
+import { c11nBin, c11nServeArgs, c11nServeEnv, TEST_ANCHOR_META } from './c11n-bin.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -188,12 +188,12 @@ async function main() {
   if (impersonate.status !== 200) throw new Error(`author impersonation -> ${impersonate.status} ${impersonate.text}`)
   const authorToken = impersonate.json.token
 
-  const bigMeta = { tag: 'h1', text: 'x'.repeat(10_000), rect: { x: 0, y: 0, width: 1, height: 1 } }
+  const bigMeta = { ...TEST_ANCHOR_META, text: 'x'.repeat(10_000) }
 
   // anchorMeta whose serialised JSON is exactly `bytes` UTF-8 bytes. The hook
   // measures the bytes PocketBase hands it (the stored JSON), ASCII == bytes.
   function metaOfBytes(bytes) {
-    const base = { tag: 'h1', text: '', rect: { x: 0, y: 0, width: 1, height: 1 } }
+    const base = { ...TEST_ANCHOR_META, text: '' }
     const overhead = Buffer.byteLength(JSON.stringify(base))
     return { ...base, text: 'x'.repeat(bytes - overhead) }
   }
@@ -225,7 +225,7 @@ async function main() {
   //     envelope) but only 3000 JS string units on the wire — the old
   //     char-count check let this through.
   const emoji = await createWith(
-    { tag: 'h1', text: '\u{1F600}'.repeat(1500), rect: { x: 0, y: 0, width: 1, height: 1 } },
+    { ...TEST_ANCHOR_META, text: '\u{1F600}'.repeat(1500) },
     'multibyte meta',
   )
   check(emoji.status === 400, `client create with ~6 KB of emoji anchorMeta -> ${emoji.status} (expected 400) ${emoji.text.slice(0, 200)}`)

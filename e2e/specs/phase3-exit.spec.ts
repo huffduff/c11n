@@ -2,6 +2,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test'
 import {
   EXTERNAL,
   cliInvite,
+  confirmName,
   listComments,
   magicLinkFor,
   openPeople,
@@ -55,6 +56,8 @@ async function openAs(browser: Browser, link: string): Promise<Session> {
   // comes from the POST the button makes.
   await page.locator('#signin-continue').click()
   await expect(page.locator('.c11n-toolbar')).toBeVisible()
+  // A first sign-in: the name prompt, kept as suggested.
+  await confirmName(page)
   return { ctx, page, close: () => ctx.close() }
 }
 
@@ -81,7 +84,7 @@ test.describe('Phase 3 exit flow', () => {
 
       const asOwner = await openAs(browser, ownerLink)
       open.push(asOwner)
-      await expect(selfAvatar(asOwner.page)).toHaveAttribute('aria-label', /owner/)
+      await expect(selfAvatar(asOwner.page)).toHaveAttribute('aria-label', /Owner/)
 
       const teamLink = await inviteViaUi(asOwner.page, teamEmail, 'team')
       expect((await userByEmail(teamEmail))!.role).toBe('team')
@@ -89,7 +92,7 @@ test.describe('Phase 3 exit flow', () => {
       // ---- team: invites the client --------------------------------------
       const asTeam = await openAs(browser, teamLink)
       open.push(asTeam)
-      await expect(selfAvatar(asTeam.page)).toHaveAttribute('aria-label', `Account: team-${stamp}`)
+      await expect(selfAvatar(asTeam.page)).toHaveAttribute('aria-label', `Account: Team ${stamp}`)
 
       const clientLink = await inviteViaUi(asTeam.page, clientEmail) // default role: client
       expect((await userByEmail(clientEmail))!.role).toBe('client')
@@ -97,7 +100,7 @@ test.describe('Phase 3 exit flow', () => {
       // ---- client: signs in and leaves a comment -------------------------
       const asClient = await openAs(browser, clientLink)
       open.push(asClient)
-      await expect(selfAvatar(asClient.page)).toHaveAttribute('aria-label', `Account: client-${stamp}`)
+      await expect(selfAvatar(asClient.page)).toHaveAttribute('aria-label', `Account: Client ${stamp}`)
 
       await asClient.page.locator('.c11n-mode-toggle').click()
       await expect(asClient.page.locator('.c11n-capture-layer')).toBeVisible()

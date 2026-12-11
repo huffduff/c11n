@@ -96,7 +96,8 @@ keeps their role); that also closes the older unused link.
 
 Click the avatars (or the people icon) in the toolbar to open **People**, and
 use the **Invite** section:
-enter an email, pick a role, and copy the link it produces. Send it however you
+enter an email (and, if you like, their name), pick a role, and copy the link
+it produces. Send it however you
 normally talk to that person (Slack, email, …). There is no SMTP in the MVP.
 
 Roles (ADR 0008):
@@ -108,10 +109,12 @@ Roles (ADR 0008):
 | `client` | nobody |
 
 The invitee opens the link, is signed in as themselves, and lands on the page
-they were invited to. Links expire after `C11N_LINK_TTL_HOURS` (72 by default)
+they were invited to. The first time, the overlay asks what reviewers should
+call them, suggesting the name you gave or one made from their email; they can
+change it later from their avatar's menu. Links expire after `C11N_LINK_TTL_HOURS` (72 by default)
 and are single use; a team or owner member can mint a fresh one for an existing
 account at any time, and so can an operator with `c11n invite <email>
-[--role …]`.
+[--role …] [--name …]` (`--name` only names a new user).
 
 ---
 

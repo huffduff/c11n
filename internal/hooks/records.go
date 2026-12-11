@@ -1,10 +1,10 @@
 package hooks
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -21,8 +21,53 @@ import (
 // so an update never needs to re-check it.
 const maxAnchorMetaBytes = 4096
 
+// anchorMeta is what the overlay's createAnchor captures for every comment
+// (packages/overlay/src/lib/anchor.ts AnchorMeta). Every field is required: a
+// comment always comes from a picked element, so a record without one of them
+// is not a comment the overlay can show.
+type anchorMeta struct {
+	Tag              *string   `json:"tag"`
+	Text             *string   `json:"text"`
+	Rect             *jsonRect `json:"rect"`
+	Viewport         *jsonSize `json:"viewport"`
+	DevicePixelRatio *float64  `json:"devicePixelRatio"`
+	UserAgent        *string   `json:"userAgent"`
+}
+
+type jsonRect struct {
+	X, Y, Width, Height *float64
+}
+
+type jsonSize struct {
+	Width, Height *float64
+}
+
+// validateAnchorMeta reports the first missing or mistyped field of raw, or
+// "" when it is a complete anchorMeta.
+func validateAnchorMeta(raw []byte) string {
+	var m anchorMeta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return "anchorMeta must be an object with tag, text, rect, viewport, devicePixelRatio and userAgent"
+	}
+	switch {
+	case m.Tag == nil || *m.Tag == "":
+		return "anchorMeta.tag is required"
+	case m.Text == nil:
+		return "anchorMeta.text is required"
+	case m.Rect == nil || m.Rect.X == nil || m.Rect.Y == nil || m.Rect.Width == nil || m.Rect.Height == nil:
+		return "anchorMeta.rect needs x, y, width and height"
+	case m.Viewport == nil || m.Viewport.Width == nil || m.Viewport.Height == nil:
+		return "anchorMeta.viewport needs width and height"
+	case m.DevicePixelRatio == nil || *m.DevicePixelRatio <= 0:
+		return "anchorMeta.devicePixelRatio must be a positive number"
+	case m.UserAgent == nil:
+		return "anchorMeta.userAgent is required"
+	}
+	return ""
+}
+
 // privateUserFields never leave the collection API except to a superuser.
-var privateUserFields = []string{"email", "emailVisibility", "verified", "disabled"}
+var privateUserFields = []string{"email", "emailVisibility", "verified", "disabled", "nameConfirmed"}
 
 func badRequest(message string) error { return router.NewBadRequestError(message, nil) }
 
@@ -106,12 +151,33 @@ func (h *Hooks) registerRecordHooks(app core.App) {
 				return badRequest(field + " cannot be changed by the account itself")
 			}
 		}
-		// `name` stays self-service but capped: it is what the audit trail
-		// shows, so a ceiling keeps one account from impersonating with a 4 KB
-		// display name.
-		if utf8.RuneCountInString(e.Record.GetString("name")) > 80 {
-			return badRequest("name must be at most 80 characters")
+		// `name` and `nameConfirmed` stay self-service. The name rules are in
+		// the save hook below, so they hold for every writer.
+		return e.Next()
+	})
+
+	// users: a display name always exists and is clean, whoever writes it (a
+	// self-service PATCH, an invite, the admin UI). OnRecordCreate/Update run
+	// before PocketBase validates the record, so a create without a name gets
+	// one from its email before `Required` is checked. 400 on the API (the
+	// request hooks turn a returned error into one); an error on a direct save.
+	app.OnRecordCreate("users").BindFunc(func(e *core.RecordEvent) error {
+		name := normalizeName(e.Record.GetString("name"))
+		if name == "" {
+			name = nameFromEmail(e.Record.GetString("email"))
 		}
+		if problem := validName(name); problem != "" {
+			return badRequest(problem)
+		}
+		e.Record.Set("name", name)
+		return e.Next()
+	})
+	app.OnRecordUpdate("users").BindFunc(func(e *core.RecordEvent) error {
+		name := normalizeName(e.Record.GetString("name"))
+		if problem := validName(name); problem != "" {
+			return badRequest(problem)
+		}
+		e.Record.Set("name", name)
 		return e.Next()
 	})
 
@@ -133,12 +199,20 @@ func (h *Hooks) registerRecordHooks(app core.App) {
 	})
 
 	app.OnRecordCreateRequest("comments").BindFunc(func(e *core.RecordRequestEvent) error {
+		// The field's Required flag only refuses empty JSON; the shape is ours,
+		// and it holds for superusers too: the overlay reads every row, so a
+		// row it cannot render must not exist at all.
+		raw, _ := e.Record.GetRaw("anchorMeta").(types.JSONRaw)
+		if problem := validateAnchorMeta(raw); problem != "" {
+			return badRequest(problem)
+		}
 		if e.HasSuperuserAuth() {
 			return e.Next()
 		}
 		// A JSON field's raw value is its encoded bytes, so the length is the
-		// real UTF-8 byte size.
-		if raw, ok := e.Record.GetRaw("anchorMeta").(types.JSONRaw); ok && len(raw) > maxAnchorMetaBytes {
+		// real UTF-8 byte size. Superusers may exceed it (repairs, and the
+		// oversized row scripts/check-anchor-meta.mjs seeds).
+		if len(raw) > maxAnchorMetaBytes {
 			return badRequest(fmt.Sprintf("anchorMeta exceeds %d bytes (%d)", maxAnchorMetaBytes, len(raw)))
 		}
 		// editedAt is server-owned from the first write: a client cannot create

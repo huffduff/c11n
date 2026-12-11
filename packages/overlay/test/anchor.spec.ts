@@ -1,11 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createAnchor, resolveAnchor, type Anchor } from '../src/lib/anchor'
+import { anchorMeta } from './anchor-meta'
 
 function anchorOf(selector: string, tag: string, text: string): Anchor {
-  return {
-    selector,
-    meta: { tag, text, rect: { x: 0, y: 0, width: 0, height: 0 } },
-  }
+  return { selector, meta: anchorMeta({ tag, text }) }
 }
 
 beforeEach(() => {

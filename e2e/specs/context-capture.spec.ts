@@ -6,6 +6,7 @@ import {
   resetData,
   sessionCookie,
   signInAs,
+  TEST_ANCHOR_META,
 } from '../fixtures'
 
 /**
@@ -42,17 +43,12 @@ test('a comment stores viewport, DPR and UA, and the popover shows a context lin
   // Stored with the comment, next to the anchor.
   const comment = (await listComments()).find((c) => c.body === 'context captured')
   expect(comment).toBeTruthy()
-  const meta = comment!.anchorMeta as {
-    viewport?: { width: number; height: number }
-    devicePixelRatio?: number
-    userAgent?: string
-  }
+  const meta = comment!.anchorMeta as typeof TEST_ANCHOR_META
   expect(meta.devicePixelRatio, 'devicePixelRatio is stored').toBe(2)
   expect(meta.userAgent, 'userAgent is stored').toContain('Chrome')
-  expect(meta.viewport, 'viewport is stored').toBeTruthy()
-  expect(meta.viewport!.width).toBeGreaterThanOrEqual(1200)
-  expect(meta.viewport!.width).toBeLessThanOrEqual(1280)
-  expect(meta.viewport!.height).toBe(720)
+  expect(meta.viewport.width).toBeGreaterThanOrEqual(1200)
+  expect(meta.viewport.width).toBeLessThanOrEqual(1280)
+  expect(meta.viewport.height).toBe(720)
 
   // Shown in the thread popover as one compact line, raw UA in the title.
   await page.locator('.c11n-pin').first().click()
@@ -81,11 +77,7 @@ test('anchorMeta of ~3 KB is accepted at create (the cap is bytes, not stringifi
       selector: 'h1',
       body: 'three KB meta',
       author: user.id,
-      anchorMeta: {
-        tag: 'h1',
-        text: 'x'.repeat(3000),
-        rect: { x: 0, y: 0, width: 1, height: 1 },
-      },
+      anchorMeta: { ...TEST_ANCHOR_META, text: 'x'.repeat(3000) },
     },
   })
   expect(res.status(), await res.text()).toBe(200)
@@ -107,13 +99,25 @@ test('anchorMeta larger than 4 KB is rejected at create', async ({ request }) =>
       selector: 'h1',
       body: 'stuffed meta',
       author: user.id,
-      anchorMeta: {
-        tag: 'h1',
-        text: 'x'.repeat(5000),
-        rect: { x: 0, y: 0, width: 1, height: 1 },
-      },
+      anchorMeta: { ...TEST_ANCHOR_META, text: 'x'.repeat(5000) },
     },
   })
   expect(res.status(), await res.text()).toBe(400)
+  expect((await listComments()).length).toBe(0)
+})
+
+test('a comment without a complete anchorMeta is refused at create', async ({ request }) => {
+  const user = await createUser(undefined, 'Context Skipper')
+  const cookie = await sessionCookie(user.email, 'client')
+  const project = await defaultProjectId()
+  const { userAgent: _dropped, ...noUserAgent } = TEST_ANCHOR_META
+
+  for (const anchorMeta of [undefined, null, {}, noUserAgent]) {
+    const res = await request.post('/__c11n/pb/api/collections/comments/records', {
+      headers: { cookie },
+      data: { project, path: '/', selector: 'h1', body: 'unanchored', author: user.id, anchorMeta },
+    })
+    expect(res.status(), `${JSON.stringify(anchorMeta)}: ${await res.text()}`).toBe(400)
+  }
   expect((await listComments()).length).toBe(0)
 })

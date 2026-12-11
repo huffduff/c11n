@@ -1,17 +1,18 @@
 import { finder } from '@medv/finder'
-import { captureContext } from './context'
+import { captureContext, type CapturedContext } from './context'
 
 const HOST_ID = 'c11n-root'
 const HOST_SELECTOR = `#${HOST_ID}`
 
-export interface AnchorMeta {
+/**
+ * What createAnchor captures for every comment. The server refuses a comment
+ * without every field (internal/hooks/records.go validateAnchorMeta), so a
+ * stored record always has them all.
+ */
+export interface AnchorMeta extends CapturedContext {
   tag: string
   text: string
   rect: { x: number; y: number; width: number; height: number }
-  /** Reviewer context (6.4); absent on legacy anchors and on the EMPTY_META stub. */
-  viewport?: { width: number; height: number }
-  devicePixelRatio?: number
-  userAgent?: string
 }
 
 export interface Anchor {

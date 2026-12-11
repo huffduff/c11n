@@ -44,11 +44,14 @@ var allowList = []allowRule{
 	{[]string{"GET", "POST"}, mustRe(`^/api/collections/replies/records/?$`), "packages/overlay/src/lib/api.ts:414,433 replies list/create"},
 	{[]string{"PATCH", "DELETE"}, mustRe(`^/api/collections/replies/records/` + id + `/?$`), "packages/overlay/src/lib/api.ts:447,453 reply update/delete"},
 
+	// The overlay's own name (the first-sign-in prompt and Edit name), which the
+	// users update rule limits to your own record.
+	{[]string{"PATCH"}, mustRe(`^/api/collections/users/records/` + id + `/?$`), "packages/overlay/src/lib/api.ts updateMyName(); e2e/specs/identity.spec.ts profile update"},
+
 	// Account/session surface exercised through the proxy by the e2e suite
 	// (the binary replaces the e2e stack's Caddy; later tasks keep these
 	// specs on this path).
 	{[]string{"POST"}, mustRe(`^/api/collections/users/records/?$`), "e2e/specs/signup.spec.ts:34,53 and e2e/fixtures.ts createUser"},
-	{[]string{"PATCH"}, mustRe(`^/api/collections/users/records/` + id + `/?$`), "e2e/specs/identity.spec.ts:595 profile update"},
 	{[]string{"GET"}, mustRe(`^/api/c11n/session/?$`), "e2e/specs/identity.spec.ts:458 gate redirect through the proxy"},
 }
 

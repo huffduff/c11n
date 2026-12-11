@@ -8,6 +8,7 @@ import type { Anchor } from '../src/lib/anchor'
 import { setLastPickedElement } from '../src/lib/picker'
 import { useCommentsStore } from '../src/stores/comments'
 import Composer from '../src/components/Composer.vue'
+import { anchorMeta } from './anchor-meta'
 
 vi.mock('@floating-ui/dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@floating-ui/dom')>()
@@ -19,12 +20,13 @@ vi.mock('@floating-ui/dom', async (importOriginal) => {
 
 const anchor: Anchor = {
   selector: '#hero',
-  meta: { tag: 'button', text: 'Buy', rect: { x: 0, y: 0, width: 10, height: 10 } },
+  meta: anchorMeta({ tag: 'button', text: 'Buy' }),
 }
 
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),

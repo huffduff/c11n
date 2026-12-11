@@ -28,7 +28,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { c11nBin, c11nServeArgs, c11nServeEnv } from './c11n-bin.mjs'
+import { c11nBin, c11nServeArgs, c11nServeEnv, TEST_ANCHOR_META } from './c11n-bin.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -519,7 +519,7 @@ async function main() {
     const makeComment = async (authorToken, authorId, body) => {
       const res = await api('POST', '/api/collections/comments/records', {
         token: authorToken,
-        data: { project: projectId, path: '/', selector: 'h1', body, author: authorId },
+        data: { project: projectId, path: '/', selector: 'h1', anchorMeta: TEST_ANCHOR_META, body, author: authorId },
       })
       if (res.status !== 200) throw new Error(`create comment -> ${res.status} ${res.text}`)
       return res.json

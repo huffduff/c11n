@@ -39,11 +39,21 @@ Every member may view every user: `users.viewRule` is
 `@request.auth.id != "" && @request.auth.role != ""` (gated on `disabled`), so
 `expand: author` names every author, in lists and on the live stream alike.
 What a view says is cut by an `OnRecordEnrich("users")` hook
-(`internal/hooks/records.go`): `email`, `emailVisibility`, `verified` and
-`disabled` are hidden from everyone but a superuser, on direct views,
+(`internal/hooks/records.go`): `email`, `emailVisibility`, `verified`,
+`disabled` and `nameConfirmed` are hidden from everyone but a superuser, on direct views,
 expanded relations and realtime messages. `listRule` stays own-row; the
 roster (emails, revoked flags) is `/api/c11n/members`, owner/team only.
 `TestUsersRedaction` pins the exact key set a member sees.
+
+Every user has a display name (`users.name` is required, 1–80 characters,
+whitespace folded, on every write). The inviter may give one for a new user
+(`name` on `POST /api/c11n/invite`, `c11n invite --name`); otherwise it is
+derived from the email (`jane.doe+x@…` → "Jane Doe"). A re-invite never
+renames an existing user. On first sign-in the overlay asks the person to keep
+or change it, and sets `nameConfirmed`; Edit name in their menu changes it
+later. The name is the person's own: the users update rule and hook let an
+account write `name` and `nameConfirmed` on its own record, and nothing else
+privileged.
 
 Presence (`c11n/presence`) is open to every role; roster pushes
 (`c11n/members`) to owner/team. Both are custom realtime topics, which

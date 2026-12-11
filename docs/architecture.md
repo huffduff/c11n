@@ -86,6 +86,7 @@ Collections:
 
 | Collection | Fields | Notes |
 |---|---|---|
+| `users` | PocketBase auth record + name (required, 1–80), role, disabled, nameConfirmed | the name is derived from the email until the person confirms or changes it on first sign-in |
 | `projects` | name, slug (unique), upstream | one row per reviewed site; v1 seeds `default` |
 | `comments` | project→projects, seq (number), path, selector, anchorMeta (json), body, author→users, resolved, editedAt | thread roots, anchored to a DOM element on a normalized path with persistent sequence numbers |
 | `replies` | comment→comments (cascade), body, author→users, editedAt | flat replies; no nesting (YAGNI) |

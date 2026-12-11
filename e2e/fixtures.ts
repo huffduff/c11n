@@ -263,7 +263,11 @@ export async function defaultProjectId(): Promise<string> {
 
 let userSeq = 0
 
-/** Create a user as superuser (works with public signup closed). */
+/**
+ * Create a user as superuser (works with public signup closed). The name is
+ * marked confirmed, so signing in skips the first-run name prompt: only the
+ * invite-flow specs, which mint users the way a person is invited, see it.
+ */
 export async function createUser(
   email?: string,
   name = 'Test User',
@@ -275,7 +279,7 @@ export async function createUser(
   const unique = email ?? `e2e-${Date.now()}-${userSeq++}@c11n.test`
   const res = await (await ctx()).post(`${creds.pbUrl}/api/collections/users/records`, {
     headers: { authorization: await superuserTokenFor() },
-    data: { email: unique, password, passwordConfirm: password, name, role },
+    data: { email: unique, password, passwordConfirm: password, name, role, nameConfirmed: true },
   })
   return json<PbUser>(res)
 }
@@ -422,6 +426,21 @@ export async function resetData(): Promise<void> {
   }
 }
 
+/**
+ * A complete anchorMeta, as the overlay's createAnchor captures it; the API
+ * refuses a comment without one (internal/hooks/records.go). Empty `text` on
+ * purpose: the anchor then resolves by selector alone, so a spec's selector
+ * decides whether a pin appears, never a text match on some other element.
+ */
+export const TEST_ANCHOR_META = {
+  tag: 'div',
+  text: '',
+  rect: { x: 0, y: 0, width: 100, height: 20 },
+  viewport: { width: 1280, height: 720 },
+  devicePixelRatio: 1,
+  userAgent: 'c11n-e2e',
+}
+
 export interface SeedComment {
   author: string
   path?: string
@@ -442,7 +461,7 @@ export async function seedComment(input: SeedComment): Promise<PbComment> {
       selector: input.selector ?? 'h1',
       body: input.body ?? 'seeded comment',
       author: input.author,
-      ...(input.anchorMeta === undefined ? {} : { anchorMeta: input.anchorMeta }),
+      anchorMeta: input.anchorMeta ?? TEST_ANCHOR_META,
     },
   })
   return json<PbComment>(res)
@@ -566,6 +585,21 @@ export async function signInAs(page: Page, email?: string, role: Role = 'client'
  */
 export function selfAvatar(page: Page): Locator {
   return page.locator('.c11n-self-toggle')
+}
+
+/**
+ * The first-sign-in name prompt: keep the suggested name (or type `name`) and
+ * continue. Returns the name the dialog showed before any change.
+ */
+export async function confirmName(page: Page, name?: string): Promise<string> {
+  const dialog = page.locator('dialog.c11n-name-dialog')
+  await expect(dialog).toBeVisible()
+  const input = dialog.locator('.c11n-name-input')
+  const suggested = await input.inputValue()
+  if (name !== undefined) await input.fill(name)
+  await dialog.locator('.c11n-name-save').click()
+  await expect(dialog).toHaveCount(0)
+  return suggested
 }
 
 /** Sign out the way a reviewer does: my avatar, then Sign out in its menu. */

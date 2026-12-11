@@ -17,6 +17,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+/**
+ * A complete anchorMeta, as the overlay captures it: the API refuses a comment
+ * without one (internal/hooks/records.go). Same shape as e2e/fixtures.ts.
+ */
+export const TEST_ANCHOR_META = Object.freeze({
+  tag: 'h1',
+  text: '',
+  rect: { x: 0, y: 0, width: 1, height: 1 },
+  viewport: { width: 1280, height: 720 },
+  devicePixelRatio: 1,
+  userAgent: 'c11n-check',
+})
+
 /** $C11N_BIN, else <repo>/.tools/c11n; throws with the fix when absent. */
 export function c11nBin(repoRoot) {
   const bin = process.env.C11N_BIN || path.join(repoRoot, '.tools', 'c11n')

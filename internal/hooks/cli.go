@@ -13,7 +13,10 @@ import (
 
 // CLIInvite is what `c11n invite` reports.
 type CLIInvite struct {
-	Email     string
+	Email string
+	// Name is the user's display name after the invite: the one given for a
+	// new user, the derived default, or an existing user's own.
+	Name      string
 	Role      string
 	Link      string
 	ExpiresAt string
@@ -31,11 +34,12 @@ type CLIInvite struct {
 //
 // An empty role keeps an existing user's role (a fresh link for someone who
 // lost theirs, owners included) and makes a new user a client, the least
-// privileged role.
+// privileged role. name names a NEW user ("" derives it from the email); an
+// existing user keeps theirs, as with the route.
 //
 // publicURL is the review site's origin (config.ResolvePublicURL): there is no
 // request to take a Host from, and a link without an origin is not clickable.
-func (h *Hooks) InviteFromCLI(app core.App, publicURL, email, role string) (*CLIInvite, error) {
+func (h *Hooks) InviteFromCLI(app core.App, publicURL, email, name, role string) (*CLIInvite, error) {
 	if publicURL == "" {
 		return nil, errors.New("cannot tell the review site's URL: set C11N_PUBLIC_URL, or pass the server's loopback --http")
 	}
@@ -45,6 +49,12 @@ func (h *Hooks) InviteFromCLI(app core.App, publicURL, email, role string) (*CLI
 	}
 	if role != "" && !contains(migrations.Roles, role) {
 		return nil, fmt.Errorf("--role must be one of %s", strings.Join(migrations.Roles, "/"))
+	}
+	name = normalizeName(name)
+	if name != "" {
+		if problem := validName(name); problem != "" {
+			return nil, fmt.Errorf("--name: %s", problem)
+		}
 	}
 	// A wrong data directory opens (and creates) a database with PocketBase's
 	// system collections but none of c11n's: say so instead of a bare "no rows".
@@ -66,7 +76,7 @@ func (h *Hooks) InviteFromCLI(app core.App, publicURL, email, role string) (*CLI
 	if role == "" {
 		role = "client"
 	}
-	_, token, invite, err := h.issueInvite(app, email, role, target, "")
+	user, token, invite, err := h.issueInvite(app, email, name, role, target, "")
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +84,7 @@ func (h *Hooks) InviteFromCLI(app core.App, publicURL, email, role string) (*CLI
 	app.Logger().Info("c11n invite: minted from the CLI", "email", email, "role", role, "invite", invite.Id)
 	return &CLIInvite{
 		Email:        email,
+		Name:         user.GetString("name"),
 		Role:         role,
 		Link:         publicURL + "/__c11n/auth/#t=" + token,
 		ExpiresAt:    invite.GetDateTime("expiresAt").Time().UTC().Format(isoLayout),

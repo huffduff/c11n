@@ -3,16 +3,18 @@ import { nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { setBackend } from '../src/lib/backend'
-import type { C11nBackend, Member, OnlineUser, PeopleHandlers, Role } from '../src/lib/api'
+import type { C11nBackend, Member, Person, PeopleHandlers, Role } from '../src/lib/api'
 import { canManageMembers, canRevoke, invitableRoles } from '../src/lib/permissions'
 import { usePeopleStore, STACK_LIMIT } from '../src/stores/people'
 import { useSessionStore } from '../src/stores/session'
 import PeopleDialog from '../src/components/PeopleDialog.vue'
+import NameDialog from '../src/components/NameDialog.vue'
 import Toolbar from '../src/components/Toolbar.vue'
 
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),
@@ -42,7 +44,7 @@ const members: Member[] = [
 ]
 
 function signInAs(role: Role, id = 'u1') {
-  useSessionStore().me = { id, email: `${role}@example.com`, name: `My ${role}`, role }
+  useSessionStore().me = { id, email: `${role}@example.com`, name: `My ${role}`, nameConfirmed: true, role }
 }
 
 describe('people permissions (ADR 0008)', () => {
@@ -109,7 +111,7 @@ describe('people store', () => {
 
   it('the stack is everyone online but me, capped with an overflow count', () => {
     const { people, handlers } = wire('client')
-    const users: OnlineUser[] = [
+    const users: Person[] = [
       { id: 'u1', name: 'My client', role: 'client' },
       ...Array.from({ length: STACK_LIMIT + 2 }, (_, i) => ({ id: `o${i}`, name: `Other ${i}`, role: 'team' as Role })),
     ]
@@ -216,6 +218,22 @@ describe('PeopleDialog.vue', () => {
     expect(optionTexts(owner.wrapper)).toEqual(['team', 'client', 'owner'])
   })
 
+  it('sends the optional name with the invite, and none when it is blank', async () => {
+    const invite = vi.fn().mockResolvedValue({ link: 'http://x/__c11n/auth/#t=a', expiresAt: '' })
+    const { wrapper } = await mountAs('owner', { invite })
+
+    await wrapper.find('.c11n-invite-email').setValue('ann@example.com')
+    await wrapper.find('.c11n-invite-name').setValue('  Ann Lee ')
+    await wrapper.find('.c11n-invite-form').trigger('submit')
+    await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(1))
+    expect(invite).toHaveBeenLastCalledWith('ann@example.com', 'team', 'Ann Lee')
+
+    await wrapper.find('.c11n-invite-name').setValue('   ')
+    await wrapper.find('.c11n-invite-form').trigger('submit')
+    await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(2))
+    expect(invite.mock.calls[1]).toEqual(['ann@example.com', 'team'])
+  })
+
   it('creating an invite shows the returned link; Copy copies it', async () => {
     const link = 'http://127.0.0.1:18080/__c11n/auth/#t=abc'
     const { mock, wrapper } = await mountAs('team', {
@@ -295,6 +313,87 @@ describe('PeopleDialog.vue', () => {
   })
 })
 
+describe('NameDialog.vue', () => {
+  let pinia: Pinia
+  let wrapper: VueWrapper | null = null
+
+  beforeEach(() => {
+    setActivePinia((pinia = createPinia()))
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+  })
+
+  function mountFor(nameConfirmed: boolean, overrides: Partial<C11nBackend> = {}) {
+    const updateMyName = vi.fn(async (name: string) => name.trim().replace(/\s+/g, ' '))
+    const mock = makeMockBackend({ updateMyName, ...overrides })
+    setBackend(mock)
+    const session = useSessionStore()
+    session.me = { id: 'u1', email: 'jane.doe@example.com', name: 'Jane Doe', nameConfirmed, role: 'client' }
+    wrapper = mount(NameDialog, { global: { plugins: [pinia] } })
+    return { session, mock, wrapper }
+  }
+
+  it('opens on first sign-in, prefilled, with no way to skip it', () => {
+    const { session, wrapper } = mountFor(false)
+    expect(session.nameDialogOpen).toBe(true)
+    expect((wrapper.find('.c11n-name-input').element as HTMLInputElement).value).toBe('Jane Doe')
+    expect(wrapper.find('.c11n-name-cancel').exists()).toBe(false)
+    // Esc does not dismiss it either.
+    wrapper.find('dialog').trigger('cancel')
+    expect(session.nameDialogOpen).toBe(true)
+  })
+
+  it('keeping the suggested name confirms it', async () => {
+    const { session, mock, wrapper } = mountFor(false)
+    await wrapper.find('.c11n-name-body').trigger('submit')
+    await vi.waitFor(() => expect(mock.updateMyName).toHaveBeenCalledWith('Jane Doe'))
+    await vi.waitFor(() => expect(session.nameDialogOpen).toBe(false))
+    expect(session.me).toMatchObject({ name: 'Jane Doe', nameConfirmed: true })
+  })
+
+  it('saves a changed name, whitespace folded', async () => {
+    const { session, mock, wrapper } = mountFor(false)
+    await wrapper.find('.c11n-name-input').setValue('  Jane   D. ')
+    await wrapper.find('.c11n-name-body').trigger('submit')
+    await vi.waitFor(() => expect(mock.updateMyName).toHaveBeenCalledWith('Jane D.'))
+    await vi.waitFor(() => expect(session.me!.name).toBe('Jane D.'))
+  })
+
+  it('a blank name cannot be submitted', async () => {
+    const { mock, wrapper } = mountFor(false)
+    await wrapper.find('.c11n-name-input').setValue('   ')
+    expect(wrapper.find('.c11n-name-save').attributes('disabled')).toBeDefined()
+    await wrapper.find('.c11n-name-body').trigger('submit')
+    expect(mock.updateMyName).not.toHaveBeenCalled()
+  })
+
+  it('stays open with the server message when the save fails', async () => {
+    const { session, wrapper } = mountFor(false, {
+      updateMyName: vi.fn().mockRejectedValue(new Error('name must be at most 80 characters')),
+    })
+    await wrapper.find('.c11n-name-body').trigger('submit')
+    await vi.waitFor(() => expect(wrapper.find('[role="alert"]').exists()).toBe(true))
+    expect(wrapper.find('[role="alert"]').text()).toContain('80 characters')
+    expect(session.nameDialogOpen).toBe(true)
+  })
+
+  it('once confirmed, it only opens from Edit name and can be cancelled', async () => {
+    const { session, mock } = mountFor(true)
+    expect(session.nameDialogOpen).toBe(false)
+
+    session.editName()
+    expect(session.nameDialogOpen).toBe(true)
+    wrapper!.unmount()
+    wrapper = mount(NameDialog, { global: { plugins: [pinia] } })
+    await wrapper.find('.c11n-name-cancel').trigger('click')
+    expect(session.nameDialogOpen).toBe(false)
+    expect(mock.updateMyName).not.toHaveBeenCalled()
+  })
+})
+
 describe('Toolbar.vue people and self menu', () => {
   let pinia: Pinia
   let wrapper: VueWrapper | null = null
@@ -352,6 +451,15 @@ describe('Toolbar.vue people and self menu', () => {
     const w = mountToolbar()
     await w.find('.c11n-people-toggle').trigger('click')
     expect(usePeopleStore().dialogOpen).toBe(true)
+  })
+
+  it('Edit name in my menu opens the name dialog', async () => {
+    signInAs('client')
+    const w = mountToolbar()
+    await w.find('.c11n-self-toggle').trigger('click')
+    await w.find('.c11n-self-edit-name').trigger('click')
+    expect(useSessionStore().nameDialogOpen).toBe(true)
+    expect(w.find('.c11n-self-menu').exists()).toBe(false)
   })
 
   it('my avatar opens a menu with name, email and Sign out', async () => {

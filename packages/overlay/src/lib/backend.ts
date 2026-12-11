@@ -13,7 +13,10 @@ let impl: C11nBackend = createPocketBaseBackend()
 export const backend: C11nBackend = {
   me: () => impl.me(),
   logout: () => impl.logout(),
-  invite: (email, role) => impl.invite(email, role),
+  // Arity-preserving like listComments: no name means "derive it".
+  invite: (email, role, name) =>
+    name === undefined ? impl.invite(email, role) : impl.invite(email, role, name),
+  updateMyName: (name) => impl.updateMyName(name),
   renew: () => impl.renew(),
   listMembers: () => impl.listMembers(),
   revokeMember: (id) => impl.revokeMember(id),

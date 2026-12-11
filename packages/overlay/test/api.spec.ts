@@ -69,6 +69,7 @@ vi.mock('pocketbase', () => ({ default: h.MockPocketBase, BaseAuthStore: h.MockA
 
 import { createPocketBaseBackend } from '../src/lib/api'
 import type { C11nBackend } from '../src/lib/api'
+import { anchorMeta } from './anchor-meta'
 
 function setup(baseUrl?: string) {
   const backend = baseUrl ? createPocketBaseBackend(baseUrl) : createPocketBaseBackend()
@@ -97,7 +98,7 @@ async function authenticate(backend: C11nBackend, user: unknown): Promise<void> 
   await backend.me()
 }
 
-const userRecord = { id: 'u1', email: 'alice@example.com', name: 'Alice' }
+const userRecord = { id: 'u1', email: 'alice@example.com', name: 'Alice', role: 'team' }
 
 beforeEach(() => {
   h.state.reset()
@@ -143,23 +144,46 @@ describe('me / logout / invite (cookie identity, ADR 0006)', () => {
       id: 'u1',
       email: 'tom@hfdf.io',
       name: 'Tom',
+      nameConfirmed: true,
       role: 'team',
     })
 
     const me = await backend.me()
 
-    expect(me).toEqual({ id: 'u1', email: 'tom@hfdf.io', name: 'Tom', role: 'team' })
+    expect(me).toEqual({ id: 'u1', email: 'tom@hfdf.io', name: 'Tom', nameConfirmed: true, role: 'team' })
     expect(fetchMock).toHaveBeenCalledWith(
       '/__c11n/pb/api/c11n/me',
       expect.objectContaining({ credentials: 'same-origin' }),
     )
   })
 
-  it('me() falls back to the email when the record has no name', async () => {
+  it('me() reports an unconfirmed name (the first-sign-in prompt)', async () => {
     const { backend } = setup()
-    stubFetch(200, { id: 'u2', email: 'bob@example.com', name: '', role: 'client' })
+    stubFetch(200, { id: 'u2', email: 'bob@example.com', name: 'Bob', role: 'client' })
 
-    expect((await backend.me())!.name).toBe('bob@example.com')
+    expect((await backend.me())!.nameConfirmed).toBe(false)
+  })
+
+  it('updateMyName() writes my own record, confirmed, and returns the stored name', async () => {
+    const { backend, pb } = setup()
+    stubFetch(200, { id: 'u2', email: 'bob@example.com', name: 'Bob', role: 'client' })
+    await backend.me()
+    pb.collection('users').update.mockResolvedValue({ id: 'u2', name: 'Bob Ng' })
+
+    await expect(backend.updateMyName('  Bob   Ng ')).resolves.toBe('Bob Ng')
+    expect(pb.collection('users').update).toHaveBeenCalledWith('u2', { name: '  Bob   Ng ', nameConfirmed: true })
+  })
+
+  it('invite() sends a name only when one is given', async () => {
+    const { backend } = setup()
+    const fetchMock = stubFetch(200, { link: 'http://x/__c11n/auth/#t=a', expiresAt: '' })
+    await backend.invite('a@x.test', 'client')
+    await backend.invite('b@x.test', 'client', 'Bea')
+    const bodies = fetchMock.mock.calls.map((c) => JSON.parse((c as unknown as [string, { body: string }])[1].body))
+    expect(bodies).toEqual([
+      { email: 'a@x.test', role: 'client' },
+      { email: 'b@x.test', role: 'client', name: 'Bea' },
+    ])
   })
 
   it('me() is null on 401 (an expired cookie), not an exception', async () => {
@@ -190,7 +214,7 @@ describe('me / logout / invite (cookie identity, ADR 0006)', () => {
         project: 'proj1',
         path: '/',
         selector: 'h1',
-        anchorMeta: null,
+        anchorMeta: anchorMeta(),
         body: 'late',
       }),
     ).rejects.toThrow(/not signed in/)
@@ -430,13 +454,9 @@ describe('listComments', () => {
     })
   })
 
-  it('maps records, pulling authorName from expand.author (the server sends name only)', async () => {
+  it('maps records with the expanded author as { id, name }', async () => {
     const { backend, pb } = setup()
-    const anchorMeta = {
-      tag: 'h1',
-      text: 'Pricing',
-      rect: { x: 1, y: 2, width: 3, height: 4 },
-    }
+    const meta = anchorMeta({ tag: 'h1', text: 'Pricing', rect: { x: 1, y: 2, width: 3, height: 4 } })
     pb.collection('comments').getFullList.mockResolvedValue([
       {
         id: 'c1',
@@ -444,34 +464,34 @@ describe('listComments', () => {
         project: 'pid1',
         path: '/pricing',
         selector: 'h1',
-        anchorMeta,
+        anchorMeta: meta,
         body: 'too expensive',
         author: 'u1',
         resolved: false,
         created: '2026-01-01 00:00:00Z',
         updated: '2026-01-02 00:00:00Z',
-        expand: { author: { id: 'u1', email: 'alice@example.com', name: 'Alice' } },
+        expand: { author: { id: 'u1', name: 'Alice', role: 'team' } },
       },
       {
         id: 'c2',
         project: 'pid1',
         path: '/pricing',
         selector: 'p',
-        anchorMeta: null,
+        anchorMeta: anchorMeta(),
         body: 'typo here',
         author: 'u2',
         resolved: true,
         created: '2026-01-03 00:00:00Z',
         updated: '2026-01-03 00:00:00Z',
         // A users view never carries email (the server's enrich hook).
-        expand: { author: { id: 'u2', name: '' } },
+        expand: { author: { id: 'u2', name: '', role: 'client' } },
       },
       {
         id: 'c3',
         project: 'pid1',
         path: '/pricing',
         selector: 'div',
-        anchorMeta: null,
+        anchorMeta: anchorMeta(),
         body: 'no expand at all',
         author: 'u3',
         resolved: false,
@@ -489,16 +509,17 @@ describe('listComments', () => {
         project: 'proj1',
         path: '/pricing',
         selector: 'h1',
-        anchorMeta,
+        anchorMeta: meta,
         body: 'too expensive',
-        author: 'u1',
-        authorName: 'Alice',
+        author: { id: 'u1', name: 'Alice', role: 'team' },
         resolved: false,
         created: '2026-01-01 00:00:00Z',
         updated: '2026-01-02 00:00:00Z',
       },
-      expect.objectContaining({ id: 'c2', authorName: undefined, resolved: true }),
-      expect.objectContaining({ id: 'c3', authorName: undefined }),
+      // The author's role comes from the expand (team for Alice above); a
+      // blank or missing expand shows the id, never a placeholder.
+      expect.objectContaining({ id: 'c2', author: { id: 'u2', name: 'u2', role: 'client' }, resolved: true }),
+      expect.objectContaining({ id: 'c3', author: { id: 'u3', name: 'u3', role: 'client' } }),
     ])
   })
 })
@@ -508,7 +529,7 @@ describe('createComment', () => {
     project: 'proj1',
     path: '/pricing',
     selector: 'h1',
-    anchorMeta: null,
+    anchorMeta: anchorMeta(),
     body: 'hello',
   }
 
@@ -547,10 +568,9 @@ describe('createComment', () => {
     expect(rec).toEqual(
       expect.objectContaining({
         id: 'c9',
-        author: 'u1',
+        author: { id: 'u1', name: 'Alice', role: 'team' },
         body: 'hello',
         resolved: false,
-        authorName: 'Alice',
       }),
     )
   })
@@ -577,7 +597,7 @@ describe('replies', () => {
         body: 'agreed',
         author: 'u2',
         created: 'x',
-        expand: { author: { id: 'u2', email: 'bob@example.com', name: 'Bob' } },
+        expand: { author: { id: 'u2', name: 'Bob', role: 'owner' } },
       },
     ])
 
@@ -590,7 +610,7 @@ describe('replies', () => {
       requestKey: 'c11n:replies:c1',
     })
     expect(out).toEqual([
-      { id: 'r1', comment: 'c1', body: 'agreed', author: 'u2', authorName: 'Bob', created: 'x' },
+      { id: 'r1', comment: 'c1', body: 'agreed', author: { id: 'u2', name: 'Bob', role: 'owner' }, created: 'x' },
     ])
   })
 
@@ -622,8 +642,7 @@ describe('replies', () => {
       id: 'r2',
       comment: 'c1',
       body: 'hi',
-      author: 'u1',
-      authorName: 'Alice',
+      author: { id: 'u1', name: 'Alice', role: 'team' },
       created: 'x',
     })
   })
@@ -636,12 +655,13 @@ describe('subscribe', () => {
     project: 'pid1',
     path: '/a',
     selector: 'h1',
-    anchorMeta: null,
+    anchorMeta: anchorMeta(),
     body: 'b',
     author: 'u1',
     resolved: false,
     created: 'x',
     updated: 'x',
+    expand: { author: { id: 'u1', name: 'Alice', role: 'client' } },
   }
   const replyRecord = { id: 'r1', comment: 'c1', body: 'rb', author: 'u1', created: 'x' }
 
@@ -702,7 +722,7 @@ describe('subscribe', () => {
 
     commentCb({ action: 'create', record: commentRecord })
     expect(handlers.onCommentCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'c1', project: 'proj1', authorName: undefined }),
+      expect.objectContaining({ id: 'c1', project: 'proj1', author: { id: 'u1', name: 'Alice', role: 'client' } }),
     )
 
     commentCb({ action: 'update', record: commentRecord })
@@ -829,7 +849,7 @@ describe('M-4 a 401 from any call sends the user to sign-in', () => {
         project: 'proj1',
         path: '/pricing',
         selector: 'h1',
-        anchorMeta: null,
+        anchorMeta: anchorMeta(),
         body: 'after logout',
       }),
     ).rejects.toBeTruthy()
@@ -851,7 +871,7 @@ describe('M-4 a 401 from any call sends the user to sign-in', () => {
         project: 'proj1',
         path: '/#/article/x',
         selector: 'h1',
-        anchorMeta: null,
+        anchorMeta: anchorMeta(),
         body: 'hash route',
       }),
     ).rejects.toBeTruthy()

@@ -65,11 +65,7 @@ func (h *Hooks) registerRealtimeHooks(app core.App) {
 	// themselves.
 	app.OnRecordAfterUpdateSuccess("users").BindFunc(func(e *core.RecordEvent) error {
 		h.broadcastMember(e.App, e.Record)
-		h.presence.update(presenceUser{
-			ID:   e.Record.Id,
-			Name: e.Record.GetString("name"),
-			Role: e.Record.GetString("role"),
-		})
+		h.presence.update(personOf(e.Record))
 		return e.Next()
 	})
 
@@ -125,11 +121,7 @@ func (h *Hooks) syncPresence(e *core.RealtimeSubscribeRequestEvent) {
 	}
 
 	e.Client.Set(presenceClientKey, user.Id)
-	snapshot, changed := h.presence.join(e.Client.Id(), presenceUser{
-		ID:   user.Id,
-		Name: user.GetString("name"),
-		Role: user.GetString("role"),
-	})
+	snapshot, changed := h.presence.join(e.Client.Id(), personOf(user))
 	if changed {
 		h.presence.onChange(snapshot)
 		return
@@ -145,7 +137,7 @@ func (h *Hooks) syncPresence(e *core.RealtimeSubscribeRequestEvent) {
 // is re-read per subscriber: a client's auth record is a snapshot from when
 // it subscribed, and an owner may have demoted that member since.
 func (h *Hooks) broadcastMember(app core.App, member *core.Record) {
-	broadcast(app, topicMembers, map[string]any{"member": memberJSON(member)}, func(auth *core.Record) bool {
+	broadcast(app, topicMembers, map[string]any{"member": memberOf(member)}, func(auth *core.Record) bool {
 		fresh, err := app.FindRecordById("users", auth.Id)
 		return err == nil && !fresh.GetBool("disabled") && managesMembers(fresh.GetString("role"))
 	})
@@ -183,24 +175,6 @@ func send(client subscriptions.Client, topic string, data []byte) {
 	}
 }
 
-// memberJSON is a roster row, as GET /api/c11n/members and c11n/members send
-// it.
-func memberJSON(u *core.Record) map[string]any {
-	return map[string]any{
-		"id":       u.Id,
-		"email":    u.GetString("email"),
-		"name":     u.GetString("name"),
-		"role":     u.GetString("role"),
-		"disabled": u.GetBool("disabled"),
-	}
-}
-
-type presenceUser struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
-}
-
 // presenceSnapshot is the whole online list. Sending the full list each time
 // makes a message idempotent; Version lets a client drop one that arrives
 // after a newer one. It starts at the process start in Unix milliseconds, so it
@@ -208,12 +182,12 @@ type presenceUser struct {
 // discard the new process's snapshots as stale), and stays below 2^53, where
 // a JavaScript number is still exact.
 type presenceSnapshot struct {
-	Version uint64         `json:"version"`
-	Users   []presenceUser `json:"users"`
+	Version uint64   `json:"version"`
+	Users   []person `json:"users"`
 }
 
 type presenceEntry struct {
-	user    presenceUser
+	user    person
 	clients map[string]struct{}
 	leave   *time.Timer
 	// gen invalidates a leave timer that fired while a join was waiting on
@@ -242,7 +216,7 @@ func newPresence(grace time.Duration, onChange func(presenceSnapshot)) *presence
 
 // join counts one client for u. changed reports whether the online list is
 // different for everyone else (a new user, or a renamed one).
-func (p *presence) join(clientID string, u presenceUser) (snapshot presenceSnapshot, changed bool) {
+func (p *presence) join(clientID string, u person) (snapshot presenceSnapshot, changed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	entry := p.users[u.ID]
@@ -310,7 +284,7 @@ func (p *presence) expire(userID string, gen uint64) {
 
 // update refreshes an online user's name and role; offline users are not
 // added.
-func (p *presence) update(u presenceUser) {
+func (p *presence) update(u person) {
 	p.mu.Lock()
 	entry := p.users[u.ID]
 	if entry == nil || entry.user == u {
@@ -347,7 +321,7 @@ func (p *presence) removeLocked(userID string) presenceSnapshot {
 }
 
 func (p *presence) snapshotLocked() presenceSnapshot {
-	users := make([]presenceUser, 0, len(p.users))
+	users := make([]person, 0, len(p.users))
 	for _, entry := range p.users {
 		users = append(users, entry.user)
 	}

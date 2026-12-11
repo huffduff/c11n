@@ -8,6 +8,7 @@ import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
 import { clampPin, paintableViewport, PIN_SIZE, SIDEBAR_WIDTH, TOOLBAR_RESERVE } from '../src/lib/pins'
 import PinLayer from '../src/components/PinLayer.vue'
+import { anchorMeta } from './anchor-meta'
 
 /**
  * jsdom's documentElement reports clientWidth/clientHeight 0 (it has no layout),
@@ -45,14 +46,9 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
     project: PROJECT,
     path: '/pricing',
     selector: '#alpha',
-    anchorMeta: {
-      tag: 'div',
-      text: 'Alpha section',
-      rect: { x: 0, y: 0, width: 10, height: 10 },
-    },
+    anchorMeta: anchorMeta({ tag: 'div', text: 'Alpha section' }),
     body: 'Comment',
-    author: 'u1',
-    authorName: 'Tom',
+    author: { id: 'u1', name: 'Tom', role: 'client' },
     resolved: false,
     created: '2026-08-19 10:00:00',
     updated: '2026-08-19 10:00:00',
@@ -63,6 +59,7 @@ function rec(overrides: Partial<CommentRec> = {}): CommentRec {
 function makeMockBackend(overrides: Partial<C11nBackend> = {}): C11nBackend {
   return {
     invite: vi.fn(),
+    updateMyName: vi.fn(),
     renew: vi.fn().mockResolvedValue(undefined),
     listMembers: vi.fn().mockResolvedValue([]),
     revokeMember: vi.fn().mockResolvedValue(undefined),
@@ -88,14 +85,14 @@ const c2 = () =>
   rec({
     id: 'c2',
     selector: '#beta',
-    anchorMeta: { tag: 'p', text: 'Beta text', rect: { x: 0, y: 0, width: 10, height: 10 } },
+    anchorMeta: anchorMeta({ tag: 'p', text: 'Beta text' }),
     created: '2026-08-19 09:00:00',
   })
 const orphan = () =>
   rec({
     id: 'c3',
     selector: '#missing',
-    anchorMeta: { tag: 'span', text: 'Nowhere to be found', rect: { x: 0, y: 0, width: 1, height: 1 } },
+    anchorMeta: anchorMeta({ tag: 'span', text: 'Nowhere to be found', rect: { x: 0, y: 0, width: 1, height: 1 } }),
     created: '2026-08-19 11:00:00',
   })
 
@@ -169,22 +166,15 @@ describe('comments store resolvePins', () => {
     expect(pinned.map((p) => p.comment.id)).toEqual(['c1'])
   })
 
-  it('a comment with neither selector nor anchorMeta is neither pinned nor orphaned', () => {
-    const store = seedStore([rec({ id: 'bare', selector: '', anchorMeta: null })])
-
-    const { pinned, orphaned } = store.resolvePins()
-
-    expect(pinned).toEqual([])
-    expect(orphaned).toEqual([])
-  })
-
-  it('a comment with only a selector (null anchorMeta) can still pin via querySelector', () => {
-    const store = seedStore([rec({ id: 'sel-only', anchorMeta: null })])
+  it('a stale selector falls back to the anchor text', () => {
+    const store = seedStore([
+      rec({ id: 'moved', selector: '#renamed', anchorMeta: anchorMeta({ tag: 'p', text: 'Beta text' }) }),
+    ])
 
     const { pinned } = store.resolvePins()
 
-    expect(pinned.map((p) => p.comment.id)).toEqual(['sel-only'])
-    expect(pinned[0].el).toBe(document.querySelector('#alpha'))
+    expect(pinned.map((p) => p.comment.id)).toEqual(['moved'])
+    expect(pinned[0].el).toBe(document.querySelector('#beta'))
   })
 })
 

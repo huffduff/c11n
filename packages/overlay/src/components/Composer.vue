@@ -12,8 +12,11 @@ import { getLastPickedElement } from '../lib/picker'
 import { clampPanelPosition } from '../lib/layout'
 import { paintableViewport } from '../lib/pins'
 import { useIsMobileLayout, useKeyboardInset } from '../lib/viewport'
+import { storeToRefs } from 'pinia'
 
 const comments = useCommentsStore()
+const { loading, error } = storeToRefs(comments);
+
 const body = ref('')
 const panel = ref<HTMLElement | null>(null)
 const textarea = ref<HTMLTextAreaElement | null>(null)
@@ -76,14 +79,14 @@ function save() {
       class="c11n-composer-text"
       placeholder="Leave a comment…"
       rows="3"
-      :disabled="comments.loading"
+      :disabled="loading"
     />
-    <p v-if="comments.error" class="c11n-composer-error">{{ comments.error }}</p>
+    <p v-if="error" class="c11n-composer-error">{{ error }}</p>
     <div class="c11n-composer-actions">
       <button
         class="c11n-btn c11n-btn-ghost c11n-composer-cancel"
         type="button"
-        :disabled="comments.loading"
+        :disabled="loading"
         @click="comments.cancelCompose()"
       >
         Cancel
@@ -91,10 +94,10 @@ function save() {
       <button
         class="c11n-btn c11n-composer-save"
         type="button"
-        :disabled="comments.loading || !body.trim()"
+        :disabled="loading || !body.trim()"
         @click="save"
       >
-        {{ comments.loading ? 'Saving…' : 'Save' }}
+        {{ loading ? 'Saving…' : 'Save' }}
       </button>
     </div>
   </div>

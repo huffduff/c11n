@@ -20,9 +20,20 @@ import { clampPanelPosition } from '../lib/layout'
 import { paintableViewport } from '../lib/pins'
 import { useIsMobileLayout, useKeyboardInset } from '../lib/viewport'
 import type { CommentRec, ReplyRec } from '../lib/types'
+import { storeToRefs } from 'pinia'
 
-const store = useCommentsStore()
+const comments = useCommentsStore()
+const {
+    items,
+    replies: allReplies,
+    activeCommentId,
+    loading,
+    error,
+} = storeToRefs(comments);
+
 const session = useSessionStore()
+const { me } = storeToRefs(session)
+
 const card = ref<HTMLElement | null>(null)
 const replyBody = ref('')
 const mobile = useIsMobileLayout()
@@ -54,22 +65,22 @@ function setReplyEditEl(el: unknown): void {
 }
 
 const comment = computed<CommentRec | null>(
-  () => store.items.find((c) => c.id === store.activeCommentId) ?? null,
+  () => items.value.find((c) => c.id === activeCommentId.value) ?? null,
 )
 const replies = computed(() =>
-  comment.value ? (store.replies.get(comment.value.id) ?? []) : [],
+  comment.value ? (allReplies.value.get(comment.value.id) ?? []) : [],
 )
 
 // ADR 0008: resolve/reopen is owner+team on any thread, client on its own,
 // never the agent; delete is the owner on anyone's, everyone else on their own.
-const isAuthor = computed(() => !!comment.value && comment.value.author.id === session.me?.id)
-const mayResolve = computed(() => canResolve(session.me?.role, isAuthor.value))
-const mayDelete = computed(() => canDelete(session.me?.role, isAuthor.value))
+const isAuthor = computed(() => !!comment.value && comment.value.author.id === me.value?.id)
+const mayResolve = computed(() => canResolve(me.value?.role, isAuthor.value))
+const mayDelete = computed(() => canDelete(me.value?.role, isAuthor.value))
 /** Edit is the author's alone (ADR 0008); the owner's extra right is Delete. */
 const mayEdit = isAuthor
 
 function isMyReply(r: ReplyRec): boolean {
-  return !!session.me && r.author.id === session.me.id
+  return !!me.value && r.author.id === me.value.id
 }
 
 /** `editedAt` exists only when the backend rewrote the body (6.6). */
@@ -81,7 +92,7 @@ function wasEdited(r: { editedAt?: string }): boolean {
 async function ready() {
   const id = comment.value?.id
   if (!id) return
-  await store.loadReplies(id)
+  await comments.loadReplies(id)
   // Position after the replies are in, so the card's height (and therefore
   // flip/shift) is final; re-read `comment` because the store may have swapped
   // the record while the replies loaded.
@@ -151,23 +162,23 @@ function displayDate(created: string): string {
 async function submitReply() {
   const c = comment.value
   if (!c || !replyBody.value.trim()) return
-  await store.addReply(c.id, replyBody.value)
-  if (!store.error) replyBody.value = ''
+  await comments.addReply(c.id, replyBody.value)
+  if (!error.value) replyBody.value = ''
 }
 
 function resolveThread() {
   const c = comment.value
-  if (c) store.resolve(c.id) // closes the thread on success
+  if (c) comments.resolve(c.id) // closes the thread on success
 }
 
 function reopenThread() {
   const c = comment.value
-  if (c) store.reopen(c.id)
+  if (c) comments.reopen(c.id)
 }
 
 function deleteThread() {
   const c = comment.value
-  if (c) store.deleteComment(c.id) // closes the thread on success
+  if (c) comments.deleteComment(c.id) // closes the thread on success
 }
 
 // ---- Edit / delete own content (6.6, ADR 0008) ---------------------------
@@ -199,8 +210,8 @@ async function saveCommentEdit() {
   if (savingCommentEdit.value) return
   savingCommentEdit.value = true
   try {
-    await store.editComment(c.id, body)
-    if (!store.error) cancelCommentEdit()
+    await comments.editComment(c.id, body)
+    if (!error.value) cancelCommentEdit()
     else commentEditEl.value?.focus()
   } finally {
     savingCommentEdit.value = false
@@ -257,8 +268,8 @@ async function saveReplyEdit(commentId: string) {
   if (savingReplyEdit.value) return
   savingReplyEdit.value = true
   try {
-    await store.editReply(commentId, id, body)
-    if (!store.error) cancelReplyEdit()
+    await comments.editReply(commentId, id, body)
+    if (!error.value) cancelReplyEdit()
     else replyEditEl.value?.focus()
   } finally {
     savingReplyEdit.value = false
@@ -276,7 +287,7 @@ function armReplyDelete(id: string) {
   if (confirmingReplyDeleteId.value === id) {
     confirmingReplyDeleteId.value = null
     const c = comment.value
-    if (c) store.deleteReply(c.id, id)
+    if (c) comments.deleteReply(c.id, id)
     return
   }
   editingComment.value = false
@@ -309,7 +320,7 @@ function cancelReplyDelete() {
         class="c11n-popover-close"
         type="button"
         aria-label="Close thread"
-        @click="store.closeThread()"
+        @click="comments.closeThread()"
       >
         ×
       </button>
@@ -339,7 +350,7 @@ function cancelReplyDelete() {
         <button
           class="c11n-btn c11n-btn-ghost c11n-edit-cancel c11n-comment-edit-cancel"
           type="button"
-          :disabled="store.loading"
+          :disabled="loading"
           @click="cancelCommentEdit"
         >
           Cancel
@@ -379,7 +390,7 @@ function cancelReplyDelete() {
             <button
               class="c11n-btn c11n-btn-ghost c11n-reply-edit-cancel"
               type="button"
-              :disabled="store.loading"
+              :disabled="loading"
               @click="cancelReplyEdit"
             >
               Cancel
@@ -394,7 +405,7 @@ function cancelReplyDelete() {
             <button
               class="c11n-btn c11n-btn-ghost c11n-reply-edit"
               type="button"
-              :disabled="store.loading"
+              :disabled="loading"
               @click="startReplyEdit(r)"
             >
               Edit
@@ -403,7 +414,7 @@ function cancelReplyDelete() {
               <button
                 class="c11n-btn c11n-reply-delete-confirm"
                 type="button"
-                :disabled="store.loading"
+                :disabled="loading"
                 @click="armReplyDelete(r.id)"
               >
                 Confirm
@@ -411,7 +422,7 @@ function cancelReplyDelete() {
               <button
                 class="c11n-btn c11n-btn-ghost c11n-reply-delete-cancel"
                 type="button"
-                :disabled="store.loading"
+                :disabled="loading"
                 @click="cancelReplyDelete"
               >
                 Cancel
@@ -421,7 +432,7 @@ function cancelReplyDelete() {
               v-else
               class="c11n-btn c11n-btn-ghost c11n-reply-delete"
               type="button"
-              :disabled="store.loading"
+              :disabled="loading"
               @click="armReplyDelete(r.id)"
             >
               Delete
@@ -436,16 +447,16 @@ function cancelReplyDelete() {
       class="c11n-popover-reply-text"
       placeholder="Reply…"
       rows="2"
-      :disabled="store.loading"
+      :disabled="loading"
     />
-    <p v-if="store.error" class="c11n-popover-error">{{ store.error }}</p>
+    <p v-if="error" class="c11n-popover-error">{{ error }}</p>
 
     <div class="c11n-popover-actions">
       <button
         v-if="mayEdit && !editingComment"
         class="c11n-btn c11n-btn-ghost c11n-popover-edit"
         type="button"
-        :disabled="store.loading"
+        :disabled="loading"
         @click="startCommentEdit"
       >
         Edit
@@ -455,7 +466,7 @@ function cancelReplyDelete() {
           <button
             class="c11n-btn c11n-popover-delete-confirm"
             type="button"
-            :disabled="store.loading"
+            :disabled="loading"
             @click="armCommentDelete"
           >
             Confirm delete
@@ -463,7 +474,7 @@ function cancelReplyDelete() {
           <button
             class="c11n-btn c11n-btn-ghost c11n-popover-delete-cancel"
             type="button"
-            :disabled="store.loading"
+            :disabled="loading"
             @click="cancelCommentDelete"
           >
             Cancel
@@ -473,7 +484,7 @@ function cancelReplyDelete() {
           v-else
           class="c11n-btn c11n-btn-ghost c11n-popover-delete"
           type="button"
-          :disabled="store.loading"
+          :disabled="loading"
           @click="armCommentDelete"
         >
           Delete
@@ -483,7 +494,7 @@ function cancelReplyDelete() {
         v-if="mayResolve && !comment.resolved"
         class="c11n-btn c11n-btn-ghost c11n-popover-resolve"
         type="button"
-        :disabled="store.loading"
+        :disabled="loading"
         @click="resolveThread"
       >
         Resolve
@@ -492,7 +503,7 @@ function cancelReplyDelete() {
         v-if="mayResolve && comment.resolved"
         class="c11n-btn c11n-btn-ghost c11n-popover-reopen"
         type="button"
-        :disabled="store.loading"
+        :disabled="loading"
         @click="reopenThread"
       >
         Reopen
@@ -500,10 +511,10 @@ function cancelReplyDelete() {
       <button
         class="c11n-btn c11n-reply-submit"
         type="button"
-        :disabled="store.loading || !replyBody.trim()"
+        :disabled="loading || !replyBody.trim()"
         @click="submitReply"
       >
-        {{ store.loading ? 'Sending…' : 'Reply' }}
+        {{ loading ? 'Sending…' : 'Reply' }}
       </button>
     </div>
   </div>

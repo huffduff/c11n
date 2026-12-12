@@ -15,15 +15,25 @@ import { canResolve } from '../lib/permissions'
 import { resolveAnchor } from '../lib/anchor'
 import { createHighlightBox } from '../lib/highlight'
 import type { CommentRec } from '../lib/types'
+import { storeToRefs } from 'pinia'
 
 const FLASH_MS = 1200
 const FLASH_COLOR = '#f5a94f'
 
-const store = useCommentsStore()
+const comments = useCommentsStore();
+const {
+    loading,
+    sidebarLoading,
+    sidebarComments,
+    currentPath,
+    orphans,
+} = storeToRefs(comments);
+
+
 const tab = ref<'unresolved' | 'resolved'>('unresolved')
 
 const filtered = computed(() =>
-  store.sidebarComments.filter((c) => (tab.value === 'resolved' ? c.resolved : !c.resolved)),
+  sidebarComments.value.filter((c) => (tab.value === 'resolved' ? c.resolved : !c.resolved)),
 )
 
 interface PathGroup {
@@ -41,16 +51,16 @@ const groups = computed<PathGroup[]>(() => {
     else byPath.set(c.path, [c])
   }
   const out: PathGroup[] = []
-  const current = byPath.get(store.currentPath)
-  if (current) out.push({ path: store.currentPath, label: 'This page', comments: current })
+  const current = byPath.get(currentPath.value)
+  if (current) out.push({ path: currentPath.value, label: 'This page', comments: current })
   for (const path of [...byPath.keys()].sort()) {
-    if (path === store.currentPath) continue
+    if (path === currentPath.value) continue
     out.push({ path, label: path, comments: byPath.get(path)! })
   }
   return out
 })
 
-const orphanIds = computed(() => new Set(store.orphans.map((c) => c.id)))
+const orphanIds = computed(() => new Set(orphans.value.map((c) => c.id)))
 
 /**
  * Orphans are computed for the CURRENT page only (resolvePins reads this
@@ -58,7 +68,7 @@ const orphanIds = computed(() => new Set(store.orphans.map((c) => c.id)))
  * whether their anchors resolve without visiting them.
  */
 function isOrphan(c: CommentRec): boolean {
-  return c.path === store.currentPath && orphanIds.value.has(c.id)
+  return c.path === currentPath.value && orphanIds.value.has(c.id)
 }
 
 function truncate(body: string): string {
@@ -72,8 +82,8 @@ function displayDate(created: string): string {
 }
 
 function onRowClick(c: CommentRec) {
-  if (c.path === store.currentPath) {
-    store.openThread(c.id)
+  if (c.path === currentPath.value) {
+    comments.openThread(c.id)
     flash(c)
   } else {
     // Navigate to the stored key. Normal paths: a full page load (the
@@ -119,13 +129,14 @@ onBeforeUnmount(() => {
 // action lives on the Resolved tab, where a closed thread can be found; the
 // popover has the same control once the row is open.
 const session = useSessionStore()
+const { me } = storeToRefs(session);
 
 function canReopen(c: CommentRec): boolean {
-  return c.resolved && canResolve(session.me?.role, c.author.id === session.me?.id)
+  return c.resolved && canResolve(me.value?.role, c.author.id === me.value?.id)
 }
 
 async function reopen(c: CommentRec) {
-  await store.reopen(c.id)
+  await comments.reopen(c.id)
 }
 </script>
 
@@ -137,7 +148,7 @@ async function reopen(c: CommentRec) {
         class="c11n-sidebar-close"
         type="button"
         aria-label="Close comments panel"
-        @click="store.toggleSidebar()"
+        @click="comments.toggleSidebar()"
       >
         ×
       </button>
@@ -166,7 +177,7 @@ async function reopen(c: CommentRec) {
       </button>
     </div>
 
-    <p v-if="store.sidebarLoading" class="c11n-sidebar-loading">Loading…</p>
+    <p v-if="sidebarLoading" class="c11n-sidebar-loading">Loading…</p>
     <div v-else class="c11n-sidebar-list">
       <p v-if="groups.length === 0" class="c11n-sidebar-empty">
         No {{ tab }} comments yet
@@ -195,7 +206,7 @@ async function reopen(c: CommentRec) {
             class="c11n-sidebar-reopen"
             type="button"
             :aria-label="`Reopen ${truncate(c.body)}`"
-            :disabled="store.loading"
+            :disabled="loading"
             @click="reopen(c)"
           >
             Reopen

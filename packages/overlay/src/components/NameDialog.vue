@@ -6,17 +6,21 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Avatar from './Avatar.vue'
 import { useSessionStore } from '../stores/session'
+import { storeToRefs } from 'pinia'
 
 /** Same ceiling as the server (internal/hooks/names.go). */
 const MAX_NAME = 80
 
 const session = useSessionStore()
+const { me, savingName, nameError } = storeToRefs(session)
+
 const dialog = ref<HTMLDialogElement | null>(null)
 const input = ref<HTMLInputElement | null>(null)
-const name = ref(session.me?.name ?? '')
 
 /** First sign-in: there is no "not now", only a name to keep or change. */
-const firstRun = computed(() => !session.me?.nameConfirmed)
+const firstRun = computed(() => !me.value?.nameConfirmed)
+
+const name = ref(me.value?.name ?? '')
 const trimmed = computed(() => name.value.trim().replace(/\s+/g, ' '))
 
 onMounted(() => {
@@ -37,7 +41,7 @@ function onCancel(event: Event) {
 }
 
 function submit() {
-  if (!trimmed.value || session.savingName) return
+  if (!trimmed.value || savingName.value) return
   void session.saveName(trimmed.value)
 }
 </script>
@@ -52,7 +56,7 @@ function submit() {
         Everyone on this review sees it next to your comments.
       </p>
       <div class="c11n-name-row">
-        <Avatar v-if="session.me" :id="session.me.id" :name="trimmed || session.me.name" />
+        <Avatar v-if="me" :id="me.id" :name="trimmed || me.name" />
         <input
           ref="input"
           v-model="name"
@@ -62,22 +66,22 @@ function submit() {
           autocomplete="name"
           :maxlength="MAX_NAME"
           required
-          :disabled="session.savingName"
+          :disabled="savingName"
         />
       </div>
-      <p v-if="session.nameError" class="c11n-invite-error" role="alert">{{ session.nameError }}</p>
+      <p v-if="nameError" class="c11n-invite-error" role="alert">{{ nameError }}</p>
       <div class="c11n-name-actions">
         <button
           v-if="!firstRun"
           class="c11n-btn c11n-btn-ghost c11n-name-cancel"
           type="button"
-          :disabled="session.savingName"
+          :disabled="savingName"
           @click="session.cancelNameEdit()"
         >
           Cancel
         </button>
-        <button class="c11n-btn c11n-name-save" type="submit" :disabled="!trimmed || session.savingName">
-          {{ session.savingName ? 'Saving…' : firstRun ? 'Continue' : 'Save' }}
+        <button class="c11n-btn c11n-name-save" type="submit" :disabled="!trimmed || savingName">
+          {{ savingName ? 'Saving…' : firstRun ? 'Continue' : 'Save' }}
         </button>
       </div>
     </form>

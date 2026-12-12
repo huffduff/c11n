@@ -1,34 +1,37 @@
 import { defineStore } from 'pinia'
-import { effectiveDock, loadDock, saveDock, type Dock } from '../lib/dock'
+import { effectiveDock as getEffectiveDock, loadDock, saveDock, type Dock } from '../lib/dock'
 import { isMobileLayout } from '../lib/layout'
+import { computed, ref } from 'vue';
 
 /**
  * Overlay chrome state that several components and the pin clamp share: where
  * the toolbar is docked, and whether the phone layout applies.
  */
-export const useUiStore = defineStore('ui', {
-  state: () => ({
+export const useUiStore = defineStore('ui', () => {
+  // state: () => ({
     /** The chosen dock (desktop meaning); persisted. */
-    dock: loadDock() as Dock,
-    mobile: typeof window !== 'undefined' ? isMobileLayout(window.innerWidth) : false,
-  }),
+    const dock = ref<Dock>(loadDock());
+    const mobile = ref(typeof window !== 'undefined' ? isMobileLayout(window.innerWidth) : false);
+  // }),
 
-  getters: {
+  // getters: {
     /** The dock actually painted (a phone only keeps the edge). */
-    effectiveDock(state): Dock {
-      return effectiveDock(state.dock, state.mobile)
-    },
-  },
+    const effectiveDock = computed((): Dock => {
+        return getEffectiveDock(dock.value, mobile.value)
+    });
+  // },
 
-  actions: {
-    setDock(dock: Dock) {
-      this.dock = dock
-      saveDock(dock)
-    },
+  // actions: {
+    function setDock(d: Dock) {
+      dock.value = d
+      saveDock(d)
+    }
 
     /** Called on resize (App.vue); the breakpoint is lib/layout.ts's. */
-    setViewportWidth(width: number) {
-      this.mobile = isMobileLayout(width)
-    },
-  },
+    function setViewportWidth(width: number) {
+      mobile.value = isMobileLayout(width)
+    }
+  // },
+  //
+    return { dock, mobile, effectiveDock, setDock, setViewportWidth };
 })

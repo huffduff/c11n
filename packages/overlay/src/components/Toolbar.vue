@@ -12,21 +12,29 @@ import { useUiStore } from '../stores/ui'
 import { canComment } from '../lib/permissions'
 import { nearestDock, stepDock, type Dock } from '../lib/dock'
 import { paintableViewport } from '../lib/pins'
+import { storeToRefs } from 'pinia'
 
 /** Pointer travel before a press on the handle becomes a drag. */
 const DRAG_THRESHOLD_PX = 4
 
-const session = useSessionStore()
-const comments = useCommentsStore()
-const people = usePeopleStore()
+const session = useSessionStore();
+const { me } = storeToRefs(session);
+
+const comments = useCommentsStore();
+const { mode, sidebarOpen, unresolvedCount } = storeToRefs(comments);
+
+const people = usePeopleStore();
+const { others, overflow, stack } = storeToRefs(people);
+
 const ui = useUiStore()
+const { mobile, effectiveDock } = storeToRefs(ui);
 
 const bar = ref<HTMLElement | null>(null)
 const self = ref<HTMLElement | null>(null)
 const menuOpen = ref(false)
 
 function toggleMode() {
-  if (comments.mode === 'pick') comments.exitPickMode()
+  if (mode.value === 'pick') comments.exitPickMode()
   else comments.enterPickMode()
 }
 
@@ -43,7 +51,7 @@ function editName() {
 }
 
 const peopleLabel = computed(() => {
-  const n = people.others.length
+  const n = others.value.length
   return n === 0 ? 'People (only you online)' : `People (${n} other${n === 1 ? '' : 's'} online)`
 })
 
@@ -60,8 +68,7 @@ watch(menuOpen, (open) => {
 
 // Entering comment mode puts a layer over the page; the menu should not float
 // above it.
-watch(
-  () => comments.mode,
+watch(mode,
   () => {
     menuOpen.value = false
   },
@@ -118,7 +125,7 @@ function onGripMove(event: PointerEvent) {
   const left = clamp(event.clientX - drag.offsetX, 0, Math.max(0, vp.width - drag.width))
   const top = clamp(event.clientY - drag.offsetY, 0, Math.max(0, vp.height - drag.height))
   dragPosition.value = { left, top, width: drag.width }
-  dragTarget.value = nearestDock(barCenter(left, top, drag.width, drag.height), vp, ui.mobile)
+  dragTarget.value = nearestDock(barCenter(left, top, drag.width, drag.height), vp, mobile.value)
 }
 
 function onGripUp(event: PointerEvent) {
@@ -134,7 +141,7 @@ function endDrag() {
 }
 
 function onGripKey(event: KeyboardEvent) {
-  const next = stepDock(ui.effectiveDock, event.key, ui.mobile)
+  const next = stepDock(effectiveDock.value, event.key, mobile.value)
   if (!next) return
   event.preventDefault()
   ui.setDock(next)
@@ -174,11 +181,11 @@ const barStyle = computed(() => {
     ref="bar"
     class="c11n-toolbar c11n-docked"
     :class="[
-      `c11n-dock-${ui.effectiveDock}`,
-      { 'c11n-dragging': dragPosition, 'c11n-beside-sidebar': comments.sidebarOpen },
+      `c11n-dock-${effectiveDock}`,
+      { 'c11n-dragging': dragPosition, 'c11n-beside-sidebar': sidebarOpen },
     ]"
     :style="barStyle"
-    :data-dock="ui.effectiveDock"
+    :data-dock="effectiveDock"
   >
     <button
       class="c11n-grip"
@@ -196,28 +203,28 @@ const barStyle = computed(() => {
     </button>
     <span class="c11n-logo">c11n</span>
     <button
-      v-if="canComment(session.me?.role)"
+      v-if="canComment(me?.role)"
       class="c11n-mode-toggle"
-      :class="{ 'c11n-mode-on': comments.mode === 'pick' }"
+      :class="{ 'c11n-mode-on': mode === 'pick' }"
       type="button"
-      :title="comments.mode === 'pick' ? 'Exit comment mode' : 'Comment on an element'"
-      :aria-pressed="comments.mode === 'pick'"
+      :title="mode === 'pick' ? 'Exit comment mode' : 'Comment on an element'"
+      :aria-pressed="mode === 'pick'"
       @click="toggleMode"
     >
       ✚
     </button>
     <button
       class="c11n-sidebar-toggle"
-      :class="{ 'c11n-mode-on': comments.sidebarOpen }"
+      :class="{ 'c11n-mode-on': sidebarOpen }"
       type="button"
-      :title="comments.sidebarOpen ? 'Hide comment list' : 'Show comment list'"
-      :aria-pressed="comments.sidebarOpen"
+      :title="sidebarOpen ? 'Hide comment list' : 'Show comment list'"
+      :aria-pressed="sidebarOpen"
       @click="comments.toggleSidebar()"
     >
       ≡
     </button>
-    <span v-if="comments.unresolvedCount > 0" class="c11n-badge">
-      {{ comments.unresolvedCount }}
+    <span v-if="unresolvedCount > 0" class="c11n-badge">
+      {{ unresolvedCount }}
     </span>
 
     <button
@@ -227,41 +234,41 @@ const barStyle = computed(() => {
       :title="peopleLabel"
       @click="openPeople"
     >
-      <span v-if="people.stack.length" class="c11n-stack">
+      <span v-if="stack.length" class="c11n-stack">
         <Avatar
-          v-for="u in people.stack"
+          v-for="u in stack"
           :key="u.id"
           class="c11n-stack-avatar"
           :id="u.id"
           :name="u.name"
           :role="u.role"
         />
-        <span v-if="people.overflow" class="c11n-stack-more">+{{ people.overflow }}</span>
+        <span v-if="overflow" class="c11n-stack-more">+{{ overflow }}</span>
       </span>
       <span v-else class="c11n-people-icon" aria-hidden="true">👥</span>
     </button>
 
-    <div v-if="session.me" ref="self" class="c11n-self">
+    <div v-if="me" ref="self" class="c11n-self">
       <button
         class="c11n-self-toggle"
         type="button"
         aria-haspopup="menu"
         :aria-expanded="menuOpen"
-        :aria-label="`Account: ${session.me.name}`"
+        :aria-label="`Account: ${me.name}`"
         @click="menuOpen = !menuOpen"
       >
-        <Avatar :id="session.me.id" :name="session.me.name" :email="session.me.email" />
+        <Avatar :id="me.id" :name="me.name" :email="me.email" />
       </button>
       <div
         v-if="menuOpen"
         class="c11n-self-menu"
         role="menu"
-        :aria-label="session.me.name"
+        :aria-label="me.name"
         @keydown.escape.stop="menuOpen = false"
       >
-        <div class="c11n-self-name">{{ session.me.name }}</div>
-        <div class="c11n-self-email">{{ session.me.email }}</div>
-        <div class="c11n-self-role">{{ session.me.role }}</div>
+        <div class="c11n-self-name">{{ me.name }}</div>
+        <div class="c11n-self-email">{{ me.email }}</div>
+        <div class="c11n-self-role">{{ me.role }}</div>
         <button class="c11n-self-edit-name" type="button" role="menuitem" @click="editName">
           Edit name
         </button>

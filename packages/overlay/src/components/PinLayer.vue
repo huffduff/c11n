@@ -20,9 +20,13 @@ import { chromeInsets, pinSizeFor } from '../lib/layout'
 import { measureChrome, overlayRoot } from '../lib/chrome'
 import type { ElementTracker, TrackCause } from '../lib/tracker'
 import type { CommentRec } from '../lib/types'
+import { storeToRefs } from 'pinia'
 
-const store = useCommentsStore()
+const comments = useCommentsStore()
+const { items, currentPath, sidebarOpen } = storeToRefs(comments)
+
 const ui = useUiStore()
+const { effectiveDock } = storeToRefs(ui)
 
 // Pin order mirrors resolvePins (created asc) → stable numbering.
 const pinned = ref<CommentRec[]>([])
@@ -48,7 +52,7 @@ function reresolve() {
   if (resolving) return
   resolving = true
   try {
-    const { pinned: resolved } = store.resolvePins()
+    const { pinned: resolved } = comments.resolvePins()
     pinned.value = resolved.map((p) => p.comment)
     targets = new Map(resolved.map((p) => [p.comment.id, p.el]))
   } finally {
@@ -95,7 +99,7 @@ function refresh() {
 // Immediate: first resolution happens during setup, so pins are in the very
 // first render (targets are page DOM, not component DOM — safe pre-mount).
 // Deep: resolve() flips items[i].resolved in place and the pin must drop.
-watch(() => [store.items, store.currentPath], refresh, { deep: true, immediate: true })
+watch(() => [items.value, currentPath.value], refresh, { deep: true, immediate: true })
 onBeforeUnmount(() => {
   dead = true
   tracker?.stop()
@@ -120,12 +124,12 @@ function pinStyle(id: string): Record<string, string> {
   // the touch-sized edge the CSS paints.
   const insets = chromeInsets({
     viewportWidth: vp.width,
-    sidebarOpen: store.sidebarOpen,
+    sidebarOpen: sidebarOpen.value,
     // 6.7: the sheet height and the toolbar band (incl. the safe-area inset)
     // are measured from the overlay's own shadow root, not derived from a
     // viewport fraction that CSS could disagree with.
     measurement: measureChrome(overlayRoot()),
-    toolbarEdge: dockEdge(ui.effectiveDock),
+    toolbarEdge: dockEdge(effectiveDock.value),
   })
   const placement = clampPin(r, {
     viewportWidth: vp.width,
@@ -149,7 +153,7 @@ function pinStyle(id: string): Record<string, string> {
       type="button"
       :style="pinStyle(comment.id)"
       :aria-label="`Open comment thread ${comment.seq ?? i + 1}`"
-      @click="store.openThread(comment.id)"
+      @click="comments.openThread(comment.id)"
     >
       {{ comment.seq ?? i + 1 }}
     </button>

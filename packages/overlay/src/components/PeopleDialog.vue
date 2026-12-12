@@ -9,20 +9,36 @@ import Avatar from './Avatar.vue'
 import { usePeopleStore } from '../stores/people'
 import { useSessionStore } from '../stores/session'
 import type { Role } from '../lib/types'
+import { storeToRefs } from 'pinia'
 
 const people = usePeopleStore()
+const {
+    invitableRoles,
+    inviteBusy,
+    inviteResult,
+    inviteError,
+    revokingId,
+    confirmingRevokeId,
+    canManage,
+    online,
+    members,
+    membersLoading,
+    membersError,
+} = storeToRefs(people);
+
 const session = useSessionStore()
+const { me } = storeToRefs(session)
+
 const dialog = ref<HTMLDialogElement | null>(null)
 
 const inviteEmail = ref('')
 const inviteName = ref('')
-const inviteRole = ref<Role>(people.invitableRoles[0] ?? 'client')
+const inviteRole = ref<Role>(invitableRoles.value[0] ?? 'client')
 const inviteCopied = ref(false)
 const linkInput = ref<HTMLInputElement | null>(null)
 
 // A role that is no longer offered must not stay selected.
-watch(
-  () => people.invitableRoles,
+watch(invitableRoles,
   (roles) => {
     if (!roles.includes(inviteRole.value)) inviteRole.value = roles[0] ?? 'client'
   },
@@ -55,7 +71,7 @@ function onClick(event: MouseEvent) {
 async function submitInvite() {
   inviteCopied.value = false
   await people.invite(inviteEmail.value, inviteRole.value, inviteName.value)
-  if (people.inviteResult) {
+  if (inviteResult.value) {
     await nextTick()
     linkInput.value?.select()
   }
@@ -67,7 +83,7 @@ async function submitInvite() {
  * leaves the user able to copy it by hand.
  */
 async function copyInvite() {
-  const link = people.inviteResult?.link ?? ''
+  const link = inviteResult.value?.link ?? ''
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(link)
@@ -107,16 +123,16 @@ async function copyInvite() {
       <section class="c11n-online" aria-label="Online now">
         <h3 class="c11n-people-section">Online now</h3>
         <ul class="c11n-online-list">
-          <li v-for="u in people.online" :key="u.id" class="c11n-online-user" :data-user-id="u.id">
+          <li v-for="u in online" :key="u.id" class="c11n-online-user" :data-user-id="u.id">
             <Avatar :id="u.id" :name="u.name" :role="u.role" />
             <span class="c11n-online-name">{{ u.name }}</span>
-            <span v-if="u.id === session.me?.id" class="c11n-online-you">you</span>
+            <span v-if="u.id === me?.id" class="c11n-online-you">you</span>
             <span class="c11n-online-role">{{ u.role }}</span>
           </li>
         </ul>
       </section>
 
-      <section v-if="people.canManage" class="c11n-invite" aria-label="Invite a reviewer">
+      <section v-if="canManage" class="c11n-invite" aria-label="Invite a reviewer">
         <h3 class="c11n-people-section">Invite</h3>
         <form class="c11n-invite-form" @submit.prevent="submitInvite">
           <input
@@ -127,7 +143,7 @@ async function copyInvite() {
             aria-label="Invitee email"
             autocomplete="off"
             required
-            :disabled="people.inviteBusy"
+            :disabled="inviteBusy"
           />
           <input
             v-model="inviteName"
@@ -137,30 +153,30 @@ async function copyInvite() {
             aria-label="Invitee name (optional; they can change it)"
             autocomplete="off"
             maxlength="80"
-            :disabled="people.inviteBusy"
+            :disabled="inviteBusy"
           />
           <select
             v-model="inviteRole"
             class="c11n-input c11n-invite-role"
             aria-label="Role"
-            :disabled="people.inviteBusy"
+            :disabled="inviteBusy"
           >
-            <option v-for="r in people.invitableRoles" :key="r" :value="r">{{ r }}</option>
+            <option v-for="r in invitableRoles" :key="r" :value="r">{{ r }}</option>
           </select>
           <button
             class="c11n-btn c11n-invite-submit"
             type="submit"
-            :disabled="people.inviteBusy || !inviteEmail"
+            :disabled="inviteBusy || !inviteEmail"
           >
-            {{ people.inviteBusy ? 'Creating…' : 'Create link' }}
+            {{ inviteBusy ? 'Creating…' : 'Create link' }}
           </button>
         </form>
-        <p v-if="people.inviteError" class="c11n-invite-error" role="alert">{{ people.inviteError }}</p>
-        <div v-if="people.inviteResult" class="c11n-invite-result">
+        <p v-if="inviteError" class="c11n-invite-error" role="alert">{{ inviteError }}</p>
+        <div v-if="inviteResult" class="c11n-invite-result">
           <input
             ref="linkInput"
             class="c11n-input c11n-invite-link"
-            :value="people.inviteResult.link"
+            :value="inviteResult.link"
             readonly
             aria-label="Invite link"
             @focus="($event.target as HTMLInputElement).select()"
@@ -171,15 +187,15 @@ async function copyInvite() {
         </div>
       </section>
 
-      <section v-if="people.canManage" class="c11n-members" aria-label="Members">
+      <section v-if="canManage" class="c11n-members" aria-label="Members">
         <h3 class="c11n-people-section">Members</h3>
-        <p v-if="people.membersLoading && !people.members.length" class="c11n-members-loading">
+        <p v-if="membersLoading && !members.length" class="c11n-members-loading">
           Loading members…
         </p>
-        <p v-if="people.membersError" class="c11n-members-error" role="alert">{{ people.membersError }}</p>
-        <ul v-if="people.members.length" class="c11n-members-list">
+        <p v-if="membersError" class="c11n-members-error" role="alert">{{ membersError }}</p>
+        <ul v-if="members.length" class="c11n-members-list">
           <li
-            v-for="m in people.members"
+            v-for="m in members"
             :key="m.id"
             class="c11n-member"
             :class="{ 'c11n-member-disabled': m.disabled }"
@@ -193,19 +209,19 @@ async function copyInvite() {
             <span class="c11n-member-role">{{ m.role }}</span>
             <span v-if="m.disabled" class="c11n-member-disabled-tag">revoked</span>
             <template v-if="people.canRevoke(m)">
-              <template v-if="people.confirmingRevokeId === m.id">
+              <template v-if="confirmingRevokeId === m.id">
                 <button
                   class="c11n-btn c11n-member-revoke-confirm"
                   type="button"
-                  :disabled="people.revokingId === m.id"
+                  :disabled="revokingId === m.id"
                   @click="people.revoke(m)"
                 >
-                  {{ people.revokingId === m.id ? 'Revoking…' : 'Confirm' }}
+                  {{ revokingId === m.id ? 'Revoking…' : 'Confirm' }}
                 </button>
                 <button
                   class="c11n-btn c11n-btn-ghost c11n-member-revoke-cancel"
                   type="button"
-                  :disabled="people.revokingId === m.id"
+                  :disabled="revokingId === m.id"
                   @click="people.cancelRevoke()"
                 >
                   Cancel
@@ -215,7 +231,7 @@ async function copyInvite() {
                 v-else
                 class="c11n-btn c11n-btn-ghost c11n-member-revoke"
                 type="button"
-                :disabled="!!people.revokingId"
+                :disabled="!!revokingId"
                 @click="people.revoke(m)"
               >
                 Revoke

@@ -25,12 +25,16 @@ import { normalizePath, onNavigate } from './lib/url'
 import { storeToRefs } from 'pinia'
 
 const session = useSessionStore()
+const { isAuthed, nameDialogOpen, me } = storeToRefs(session);
 
 const comments = useCommentsStore()
 const { mode, activeCommentId, pendingAnchor, sidebarOpen } = storeToRefs(comments)
 
 const people = usePeopleStore()
+const { dialogOpen } = storeToRefs(people);
+
 const ui = useUiStore()
+const { effectiveDock } = storeToRefs(ui)
 
 let stopPicking: (() => void) | null = null
 let stopNav: (() => void) | null = null
@@ -40,8 +44,7 @@ onMounted(() => session.init())
 // Auth drives page tracking + realtime: load comments for the current page,
 // follow SPA navigations, and hold one live subscription while signed in;
 // tear all of it down (and leave pick mode) on logout.
-watch(
-  () => session.isAuthed,
+watch(isAuthed,
   (authed) => {
     if (authed) {
       comments.setPath(normalizePath(location.href))
@@ -65,7 +68,7 @@ window.addEventListener('resize', onResize)
 // The comment-mode banner (created by the picker, outside Vue) takes the edge
 // opposite the toolbar; the attribute on the host's root lets the CSS do it.
 watch(
-  () => dockEdge(ui.effectiveDock),
+  () => dockEdge(effectiveDock.value),
   (edge) => {
     const root = document.getElementById('c11n-root')
     root?.setAttribute('data-c11n-toolbar-edge', edge)
@@ -75,7 +78,7 @@ watch(
 
 // Sidebar opening triggers the project-wide load (kept out of toggleSidebar
 // so the store action stays a pure flag flip).
-watch(() => sidebarOpen,
+watch(sidebarOpen,
   (open) => {
     if (open) comments.loadSidebar()
   },
@@ -103,10 +106,10 @@ window.addEventListener('beforeunload', onBeforeUnload)
 // overlay script still sees the key first (ADR 0004), as does one registered
 // earlier that calls stopImmediatePropagation().
 function handleKeydown(e: KeyboardEvent): boolean {
-  if (!session.isAuthed) return false
+  if (!isAuthed.value) return false
   // The dialogs are modal: their own Esc closes them, and `c` must not start
   // comment mode behind one.
-  if (people.dialogOpen || session.nameDialogOpen) return false
+  if (dialogOpen.value || nameDialogOpen.value) return false
   if (e.key === 'Escape') {
     if (mode.value !== 'pick') return false
     if (pendingAnchor.value) comments.cancelCompose()
@@ -114,7 +117,7 @@ function handleKeydown(e: KeyboardEvent): boolean {
     return true
   }
   if (mode.value === 'pick') return false // already in comment mode
-  if (!canComment(session.me?.role)) return false
+  if (!canComment(me.value?.role)) return false
   if (!isCommentShortcut(e, document)) return false
   comments.enterPickMode()
   return true
@@ -123,7 +126,7 @@ setKeySession({ handle: handleKeydown })
 
 // Mode drives the picker: the capture layer owns every pointer event, so body
 // clicks can never reach the reviewed SPA while commenting.
-watch(() => mode.value,
+watch(mode,
   (m) => {
     if (m === 'pick') {
       stopPicking = startPicking((el) => {
@@ -154,7 +157,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <template v-if="session.isAuthed">
+  <template v-if="isAuthed">
     <!-- Zero-width probe whose CSS height is the mobile toolbar band
          (64px + env(safe-area-inset-bottom)); lib/chrome.ts measures it so the
          pin clamp and the toolbar CSS cannot drift apart. -->
@@ -167,7 +170,7 @@ onBeforeUnmount(() => {
     <Composer v-if="pendingAnchor" />
     <!-- Keyed so switching threads remounts (fresh replies load + position). -->
     <ThreadPopover v-if="activeCommentId" :key="activeCommentId" />
-    <PeopleDialog v-if="people.dialogOpen" />
-    <NameDialog v-if="session.nameDialogOpen" />
+    <PeopleDialog v-if="dialogOpen" />
+    <NameDialog v-if="nameDialogOpen" />
   </template>
 </template>

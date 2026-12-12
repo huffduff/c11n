@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { createPinia, setActivePinia, storeToRefs, type Pinia } from 'pinia'
 
 // The session store redirects on a 401; jsdom cannot navigate, so the redirect
 // is a mock. The no-cookie path is covered by session.spec.ts.
@@ -228,6 +228,7 @@ describe('App.vue comment mode integration', () => {
   it('with the composer open, `Esc` is its Cancel: it stays in comment mode; a second `Esc` exits', async () => {
     const { wrapper } = await mountAuthed()
     const comments = useCommentsStore()
+
     const target = document.createElement('button')
     target.id = 'hero-btn'
     document.body.appendChild(target)

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { backend } from '../lib/backend'
 import { goToSignIn } from '../lib/signin'
 import type { Me } from '../lib/types'
+import { computed, ref } from 'vue'
 
 /**
  * Auth session state for the overlay.
@@ -12,84 +13,99 @@ import type { Me } from '../lib/types'
  * the sign-in page instead of rendering a signed-in shell that cannot read or
  * write anything.
  */
-export const useSessionStore = defineStore('session', {
-  state: () => ({
-    me: null as Me | null,
-    loading: false,
-    error: null as string | null,
+export const useSessionStore = defineStore('session', () => {
+  // state: () => ({
+    const me = ref<Me | null>(null);
+    const loading = ref(false);
+    const error = ref<string | null>(null);
     /** The name dialog was opened from the menu (first sign-in opens it itself). */
-    editingName: false,
-    savingName: false,
-    nameError: null as string | null,
-  }),
+    const editingName = ref(false);
+    const savingName = ref(false);
+    const nameError = ref<string | null>(null);
+  // }),
 
-  getters: {
-    isAuthed: (state) => state.me !== null,
+  //getters: {
+    const isAuthed = computed(() => me.value !== null);
     /**
      * The name dialog shows on first sign-in, until the person has chosen or
      * kept their name, and whenever they asked to edit it.
      */
-    nameDialogOpen: (state) => state.me !== null && (state.editingName || !state.me.nameConfirmed),
-  },
+    const nameDialogOpen = computed(() => isAuthed.value && (editingName.value || !me.value?.nameConfirmed));
+  //},
 
-  actions: {
-    async init() {
-      this.loading = true
-      this.error = null
+  // actions: {
+    async function init() {
+      loading.value = true
+      error.value = null
       try {
-        this.me = await backend.me()
-        if (!this.me) goToSignIn('expired')
+        me.value = await backend.me()
+        if (!me.value) goToSignIn('expired')
       } catch {
         // A network failure is not "signed out": bouncing to a page that may
         // also be unreachable would hide the real problem. Leave the overlay
         // signed out and let the next navigation re-check.
-        this.me = null
+        me.value = null
       } finally {
-        this.loading = false
+        loading.value = false
       }
-    },
+    }
 
-    editName() {
-      this.nameError = null
-      this.editingName = true
-    },
+    function editName() {
+      nameError.value = null
+      editingName.value = true
+    }
 
     /** Dismiss an edit. The first-sign-in prompt has no dismiss: it asks once. */
-    cancelNameEdit() {
-      this.editingName = false
-      this.nameError = null
-    },
+    function cancelNameEdit() {
+      editingName.value = false
+      nameError.value = null
+    }
 
     /**
      * Save (or just confirm) my display name. Everyone else sees the change on
      * their next read; the online list updates live (c11n/presence).
      */
-    async saveName(name: string) {
-      if (!this.me) return
-      this.savingName = true
-      this.nameError = null
+    async function saveName(name: string) {
+      if (!me.value) return
+      savingName.value = true
+      nameError.value = null
       try {
         const stored = await backend.updateMyName(name)
-        this.me = { ...this.me, name: stored, nameConfirmed: true }
-        this.editingName = false
+        me.value = { ...me.value, name: stored, nameConfirmed: true }
+        editingName.value = false
       } catch (err) {
-        this.nameError = (err as Error).message || 'Could not save your name'
+        nameError.value = (err as Error).message || 'Could not save your name'
       } finally {
-        this.savingName = false
+        savingName.value = false
       }
-    },
+    }
 
     /**
      * Clear the cookie and leave for the sign-in page. The backend navigates;
      * dropping `me` here keeps the UI from flashing an authed toolbar while
      * the request is in flight.
      */
-    async logout() {
+    async function logout() {
       try {
         await backend.logout()
       } finally {
-        this.me = null
+        me.value = null
       }
-    },
-  },
+    }
+  // },
+    return {
+        init, // App.vue
+        me, // peopleStore, App.vue, Toolbar.vue
+        isAuthed, // App.vue
+        nameDialogOpen, // App.vue
+        editName, // Toolbar.vue
+        logout, // Toolbar.vue
+        cancelNameEdit, // NameDialog.vue
+        savingName, // NameDialog.vue
+        saveName, // NameDialog.vue
+        nameError, // NameDialog.vue
+
+        loading, // tests only
+        error, // tests only
+    };
 })

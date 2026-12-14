@@ -34,7 +34,7 @@ reviewed project*.
   without any change to its code.
 - There is no snippet or plugin delivery mode. If one is ever needed, the
   only coupling to remove is the hardcoded same-origin `'/__c11n/pb'` base
-  URL in `packages/overlay/src/lib/api.ts`.
+  URL in `packages/overlay/src/lib/pocketbase/index.ts`.
 
 ## What the proxy does and doesn't give us (assessed 2026-11-25)
 

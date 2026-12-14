@@ -127,9 +127,10 @@ guard live only in the hooks; the rule strings cannot enforce either.
 
 **Swap escape hatch:** the overlay talks to the backend exclusively through
 the `C11nBackend` interface in `packages/overlay/src/lib/api.ts` (the listing
-and write methods + `subscribe`). Replacing PocketBase with a custom Go server
-means writing one new implementation of that interface — nothing else in the
-overlay changes.
+and write methods + `subscribe`), implemented for PocketBase in
+`packages/overlay/src/lib/pocketbase/`. Replacing PocketBase with a custom Go
+server means writing one new implementation of that interface — nothing else
+in the overlay changes.
 
 ### Identity and access
 

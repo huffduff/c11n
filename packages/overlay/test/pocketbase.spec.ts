@@ -21,8 +21,8 @@ const h = vi.hoisted(() => {
       create: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
       delete: vi.fn().mockResolvedValue(undefined),
-      subscribe: vi.fn().mockResolvedValue(undefined),
-      unsubscribe: vi.fn().mockResolvedValue(undefined),
+      // Resolves to an unsubscribe fn, like the SDK's RecordService.
+      subscribe: vi.fn(async () => vi.fn().mockResolvedValue(undefined)),
     }
   }
 
@@ -47,7 +47,7 @@ const h = vi.hoisted(() => {
     constructor(baseUrl: string, authStore?: any) {
       this.baseUrl = baseUrl
       // Mirrors the real SDK: without an explicit store it would fall back to
-      // the localStorage-backed LocalAuthStore, which api.ts must never use.
+      // the localStorage-backed LocalAuthStore, which the backend must never use.
       this.authStore = authStore ?? new MockAuthStore()
       state.instances.push(this)
     }
@@ -66,9 +66,11 @@ const h = vi.hoisted(() => {
 })
 
 vi.mock('pocketbase', () => ({ default: h.MockPocketBase, BaseAuthStore: h.MockAuthStore }))
+vi.mock('../src/lib/errors', () => ({ reportOverlayError: vi.fn() }))
 
-import { createPocketBaseBackend } from '../src/lib/api'
+import { createPocketBaseBackend } from '../src/lib/pocketbase'
 import type { C11nBackend } from '../src/lib/api'
+import { reportOverlayError } from '../src/lib/errors'
 import { anchorMeta } from './anchor-meta'
 
 function setup(baseUrl?: string) {
@@ -102,6 +104,7 @@ const userRecord = { id: 'u1', email: 'alice@example.com', name: 'Alice', role: 
 
 beforeEach(() => {
   h.state.reset()
+  vi.mocked(reportOverlayError).mockClear()
 })
 
 afterEach(() => {
@@ -197,7 +200,17 @@ describe('me / logout / invite (cookie identity, ADR 0006)', () => {
     const { backend } = setup()
     stubFetch(500, { message: 'boom' })
 
-    await expect(backend.me()).rejects.toThrow('me failed (500)')
+    await expect(backend.me()).rejects.toMatchObject({ status: 500, message: 'boom' })
+  })
+
+  it('me() on 401 does not navigate: signed out is an answer, not a dead session', async () => {
+    const { backend } = setup()
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign, pathname: '/', search: '', hash: '' })
+    stubFetch(401, {})
+
+    await backend.me()
+    expect(assign).not.toHaveBeenCalled()
   })
 
   it('me() forgets the session when the cookie dies mid-session', async () => {
@@ -399,6 +412,65 @@ describe('sliding sessions and members (6.9)', () => {
     const { backend } = setup()
     stubSequence([200, { disabled: true }])
     await expect(backend.revokeMember('u2')).resolves.toBeUndefined()
+  })
+})
+
+describe('one failure policy for SDK calls and hook routes', () => {
+  function stubStatus(status: number, body: unknown = {}) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ status, ok: status >= 200 && status < 300, json: async () => body })),
+    )
+  }
+
+  it('a hook route that 5xxs is reported to the beacon', async () => {
+    const { backend } = setup()
+    stubStatus(502)
+    await expect(backend.listMembers()).rejects.toMatchObject({ status: 502 })
+    expect(reportOverlayError).toHaveBeenCalledWith(expect.anything(), 'api.request')
+  })
+
+  it('a hook route that never answers is reported too', async () => {
+    const { backend } = setup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch')
+      }),
+    )
+    await expect(backend.invite('a@x.test', 'client')).rejects.toThrow('Failed to fetch')
+    expect(reportOverlayError).toHaveBeenCalledTimes(1)
+  })
+
+  it('a 4xx is the user\'s answer and stays out of the beacon', async () => {
+    const { backend, pb } = setup()
+    stubStatus(403, { message: 'nope' })
+    await expect(backend.invite('a@x.test', 'team')).rejects.toMatchObject({ status: 403 })
+    pb.collection('comments').delete.mockRejectedValue({ status: 404 })
+    await expect(backend.deleteComment('c1')).rejects.toBeTruthy()
+    expect(reportOverlayError).not.toHaveBeenCalled()
+  })
+
+  it('a hook route that 401s sends the user to sign-in, like an SDK call', async () => {
+    const { backend } = setup()
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign, pathname: '/p', search: '', hash: '' })
+    stubStatus(401, { message: 'not signed in' })
+
+    await expect(backend.listMembers()).rejects.toMatchObject({ status: 401 })
+    await expect(backend.revokeMember('u2')).rejects.toMatchObject({ status: 401 })
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(assign).toHaveBeenCalledWith(`/__c11n/auth/?reason=expired&next=${encodeURIComponent('/p')}`)
+  })
+
+  it('renew() on a revoked session goes to sign-in and still resolves', async () => {
+    const { backend } = setup()
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign, pathname: '/', search: '', hash: '' })
+    stubStatus(401)
+
+    await expect(backend.renew()).resolves.toBeUndefined()
+    expect(assign).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -765,11 +837,14 @@ describe('subscribe', () => {
     expect(() => commentCb({ action: 'create', record: commentRecord })).not.toThrow()
   })
 
-  it('returned function unsubscribes both collections', async () => {
+  it('returned function stops its own subscriptions, not every listener on the collection', async () => {
     const { pb, unsubscribe } = await wire()
+    const stops = await Promise.all(
+      ['comments', 'replies'].map((c) => pb.collection(c).subscribe.mock.results[0].value),
+    )
     unsubscribe()
-    expect(pb.collection('comments').unsubscribe).toHaveBeenCalledWith('*')
-    expect(pb.collection('replies').unsubscribe).toHaveBeenCalledWith('*')
+    await flushAsync()
+    for (const stop of stops) expect(stop).toHaveBeenCalledTimes(1)
   })
 })
 

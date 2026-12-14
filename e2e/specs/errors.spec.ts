@@ -269,7 +269,7 @@ test.describe('6.8 overlay error beacon', () => {
       `,
     })
 
-    // The overlay's own catch (api.ts guard) sees the throw: it IS the
+    // The overlay's own catch (the backend client's failure policy) sees the throw: it IS the
     // overlay's failure from the product's point of view, so it is reported —
     // with a stack that keeps only overlay-bundle frames.
     await page.keyboard.press('c')

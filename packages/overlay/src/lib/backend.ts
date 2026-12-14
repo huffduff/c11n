@@ -1,5 +1,5 @@
-import { createPocketBaseBackend } from './api'
 import type { C11nBackend } from './api'
+import { createPocketBaseBackend } from './pocketbase'
 
 // The single shared backend instance. All data access in the overlay goes
 // through this facade, never through createPocketBaseBackend directly.

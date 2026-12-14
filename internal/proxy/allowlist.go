@@ -25,28 +25,28 @@ var id = `[^/]+`
 var allowList = []allowRule{
 	{[]string{"GET"}, mustRe(`^/api/health/?$`), "e2e/specs/smoke.spec.ts:48 (proxy health check)"},
 
-	// Overlay: packages/overlay/src/lib/api.ts.
+	// Overlay: the PocketBase backend in packages/overlay/src/lib/pocketbase/.
 	// GET is the SSE stream; the SDK then POSTs the subscription list for the
 	// connection's clientId (RealtimeService.sendSubscriptions). Without the
 	// POST the stream connects (PB_CONNECT) but no collection ever fires.
-	{[]string{"GET", "POST"}, mustRe(`^/api/realtime/?$`), "packages/overlay/src/lib/api.ts:494 subscribe() — SSE + subscription POST via the JS SDK"},
-	{[]string{"GET"}, mustRe(`^/api/c11n/me/?$`), "packages/overlay/src/lib/api.ts:253 me()"},
-	{[]string{"POST"}, mustRe(`^/api/c11n/invite/?$`), "packages/overlay/src/lib/api.ts:287 invite()"},
-	{[]string{"GET"}, mustRe(`^/api/c11n/members/?$`), "packages/overlay/src/lib/api.ts:319 listMembers()"},
-	{[]string{"POST"}, mustRe(`^/api/c11n/members/` + id + `/revoke/?$`), "packages/overlay/src/lib/api.ts:350 revokeMember()"},
+	{[]string{"GET", "POST"}, mustRe(`^/api/realtime/?$`), "packages/overlay/src/lib/pocketbase/realtime.ts subscribe(), subscribePeople() — SSE + subscription POST via the JS SDK"},
+	{[]string{"GET"}, mustRe(`^/api/c11n/me/?$`), "packages/overlay/src/lib/pocketbase/identity.ts me()"},
+	{[]string{"POST"}, mustRe(`^/api/c11n/invite/?$`), "packages/overlay/src/lib/pocketbase/identity.ts invite()"},
+	{[]string{"GET"}, mustRe(`^/api/c11n/members/?$`), "packages/overlay/src/lib/pocketbase/identity.ts listMembers()"},
+	{[]string{"POST"}, mustRe(`^/api/c11n/members/` + id + `/revoke/?$`), "packages/overlay/src/lib/pocketbase/identity.ts revokeMember()"},
 	{[]string{"POST"}, mustRe(`^/api/c11n/errors/?$`), "packages/overlay/src/lib/errors.ts:217 error beacon"},
 
-	// The overlay's PocketBase collections (packages/overlay/src/lib/api.ts:
-	// resolveProjectId, list/create/update/delete for comments and replies).
-	{[]string{"GET"}, mustRe(`^/api/collections/projects/records/?$`), "packages/overlay/src/lib/api.ts:112 resolveProjectId()"},
-	{[]string{"GET", "POST"}, mustRe(`^/api/collections/comments/records/?$`), "packages/overlay/src/lib/api.ts:361,379 comments list/create"},
-	{[]string{"PATCH", "DELETE"}, mustRe(`^/api/collections/comments/records/` + id + `/?$`), "packages/overlay/src/lib/api.ts:394,401,409 comment update/delete"},
-	{[]string{"GET", "POST"}, mustRe(`^/api/collections/replies/records/?$`), "packages/overlay/src/lib/api.ts:414,433 replies list/create"},
-	{[]string{"PATCH", "DELETE"}, mustRe(`^/api/collections/replies/records/` + id + `/?$`), "packages/overlay/src/lib/api.ts:447,453 reply update/delete"},
+	// The overlay's PocketBase collections (projects.ts idOf; threads.ts
+	// list/create/update/delete for comments and replies).
+	{[]string{"GET"}, mustRe(`^/api/collections/projects/records/?$`), "packages/overlay/src/lib/pocketbase/projects.ts idOf()"},
+	{[]string{"GET", "POST"}, mustRe(`^/api/collections/comments/records/?$`), "packages/overlay/src/lib/pocketbase/threads.ts listComments(), createComment()"},
+	{[]string{"PATCH", "DELETE"}, mustRe(`^/api/collections/comments/records/` + id + `/?$`), "packages/overlay/src/lib/pocketbase/threads.ts editComment(), setResolved(), deleteComment()"},
+	{[]string{"GET", "POST"}, mustRe(`^/api/collections/replies/records/?$`), "packages/overlay/src/lib/pocketbase/threads.ts listReplies(), createReply()"},
+	{[]string{"PATCH", "DELETE"}, mustRe(`^/api/collections/replies/records/` + id + `/?$`), "packages/overlay/src/lib/pocketbase/threads.ts editReply(), deleteReply()"},
 
 	// The overlay's own name (the first-sign-in prompt and Edit name), which the
 	// users update rule limits to your own record.
-	{[]string{"PATCH"}, mustRe(`^/api/collections/users/records/` + id + `/?$`), "packages/overlay/src/lib/api.ts updateMyName(); e2e/specs/identity.spec.ts profile update"},
+	{[]string{"PATCH"}, mustRe(`^/api/collections/users/records/` + id + `/?$`), "packages/overlay/src/lib/pocketbase/identity.ts updateMyName(); e2e/specs/identity.spec.ts profile update"},
 
 	// Account/session surface exercised through the proxy by the e2e suite
 	// (the binary replaces the e2e stack's Caddy; later tasks keep these

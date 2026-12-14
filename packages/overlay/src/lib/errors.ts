@@ -5,7 +5,8 @@
  * overlay component there is invisible to the team. This module reports ONLY
  * failures that reach overlay code — never by inspecting a stack:
  *
- * - explicit reports from the overlay's own `catch` blocks (`api.ts` hands
+ * - explicit reports from the overlay's own `catch` blocks (the backend
+ *   client, `pocketbase/client.ts`, hands
  *   every 5xx and network failure to `reportOverlayError` with the call site
  *   as `context`; a 4xx is the user's answer, not an overlay bug, so it stays
  *   out);

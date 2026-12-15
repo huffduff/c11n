@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/huffduff/c11n/internal/inject"
 	"github.com/huffduff/c11n/internal/staticfs"
 )
 
@@ -33,6 +34,10 @@ type Options struct {
 	// sign-in page, served at /__c11n/auth/. Both are embedded in the binary.
 	Overlay fs.FS
 	Signin  fs.FS
+	// OverlayDev, when set, is a vite dev server for packages/overlay
+	// (`serve --overlay-dev`): /__c11n/ is proxied to it instead of serving
+	// Overlay, and pages load the overlay as ES modules with HMR.
+	OverlayDev *url.URL
 }
 
 // Handler is the public listener's route table. ServeHTTP reads top to bottom
@@ -41,7 +46,7 @@ type Handler struct {
 	pb       http.Handler
 	gate     *Gate
 	upstream *httputil.ReverseProxy
-	overlay  *staticfs.Handler
+	overlay  http.Handler
 	signin   *staticfs.Handler
 }
 
@@ -50,11 +55,20 @@ func New(opts Options) (*Handler, error) {
 	if opts.Overlay == nil || opts.Signin == nil {
 		return nil, errors.New("proxy: Overlay and Signin file systems are required")
 	}
+	script := inject.Script
+	embedded := staticfs.New(opts.Overlay)
+	var overlay http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		embedded.ServeAt(w, r, "/__c11n")
+	})
+	if opts.OverlayDev != nil {
+		script = inject.DevScript
+		overlay = NewOverlayDev(opts.OverlayDev)
+	}
 	return &Handler{
 		pb:       opts.PocketBase,
 		gate:     NewGate(opts.PocketBase),
-		upstream: NewUpstream(opts.Upstream, opts.InsecureTLS),
-		overlay:  staticfs.New(opts.Overlay),
+		upstream: NewUpstream(opts.Upstream, opts.InsecureTLS, script),
+		overlay:  overlay,
 		signin:   staticfs.New(opts.Signin),
 	}, nil
 }
@@ -127,9 +141,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 7. The overlay bundle.
+	// 7. The overlay bundle (or, in overlay dev mode, the vite dev server).
 	if strings.HasPrefix(p, overlayRoot) {
-		h.overlay.ServeAt(w, r, "/__c11n")
+		h.overlay.ServeHTTP(w, r)
 		return
 	}
 

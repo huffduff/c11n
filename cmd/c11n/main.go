@@ -58,6 +58,9 @@ func main() {
 		Automigrate:  false,
 	})
 
+	// serve --overlay-dev, set when cobra parses serve's flags.
+	var overlayDev bool
+
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		// Validated only for serve, and before se.Next() binds the public
 		// listener: a bad upstream is a clear,
@@ -69,6 +72,9 @@ func main() {
 		// The validated (or, for a loopback --http, derived) origin is the one
 		// invite links, the same-origin checks and the cookie's Secure flag use.
 		h.SetPublicURL(cfg.PublicURL)
+		if overlayDev {
+			cfg.OverlayDev = config.OverlayDevURL(se.Server.Addr)
+		}
 
 		// No first-run installer. It prints a 30-minute superuser token to
 		// stdout (i.e. into the pod log and any aggregator), tries to open a
@@ -98,6 +104,7 @@ func main() {
 			InsecureTLS: cfg.InsecureUpstream(),
 			Overlay:     overlay.FS,
 			Signin:      signin.FS,
+			OverlayDev:  cfg.OverlayDev,
 		})
 		if err != nil {
 			_ = adminLn.Close()
@@ -150,19 +157,21 @@ func main() {
 	// What app.Start() does (register serve and superuser, then Execute), but
 	// with c11n's public default for `serve --http`.
 	app.RootCmd.AddCommand(pbcmd.NewSuperuserCommand(app))
-	app.RootCmd.AddCommand(newServeCommand(app))
+	app.RootCmd.AddCommand(newServeCommand(app, &overlayDev))
 	if err := app.Execute(); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// newServeCommand is PocketBase's serve command with c11n's --http default.
-// PocketBase defaults --http to 127.0.0.1:8090, the same address as the admin
-// listener, so a bare `c11n serve` refused to start. The flag is only filled
-// in when it was not given and no domain arguments (PocketBase's autocert
-// mode, which picks :80/:443 itself) were passed.
-func newServeCommand(app core.App) *cobra.Command {
+// newServeCommand is PocketBase's serve command with c11n's --http default
+// and --overlay-dev. PocketBase defaults --http to 127.0.0.1:8090, the same
+// address as the admin listener, so a bare `c11n serve` refused to start. The
+// flag is only filled in when it was not given and no domain arguments
+// (PocketBase's autocert mode, which picks :80/:443 itself) were passed.
+func newServeCommand(app core.App, overlayDev *bool) *cobra.Command {
 	serve := pbcmd.NewServeCommand(app, false)
+	serve.Flags().BoolVar(overlayDev, "overlay-dev", false,
+		"load the overlay from its vite dev server (npm run dev -w packages/overlay) on the --http host, port "+config.OverlayDevPort+", with HMR")
 	if f := serve.PersistentFlags().Lookup("http"); f != nil {
 		f.DefValue = config.DefaultPublicAddr
 		f.Usage = "TCP address of the public listener, the review site (the admin listener is C11N_ADMIN_ADDR, default " + config.DefaultAdminAddr + ")"

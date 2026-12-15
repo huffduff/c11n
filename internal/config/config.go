@@ -34,6 +34,10 @@ type Config struct {
 	// loopback --http when that is unset, or "" (see ResolvePublicURL). Only
 	// LoadServe sets it.
 	PublicURL string
+	// OverlayDev is the vite dev server for packages/overlay (`serve --overlay-dev`,
+	// see OverlayDevURL), or nil to serve the embedded bundle. The caller sets
+	// it: it depends on a flag, not the environment.
+	OverlayDev *url.URL
 }
 
 // The two listeners. The public one is `serve --http`'s default in c11n (not
@@ -220,6 +224,21 @@ func load(getenv func(string) string) (*Config, error) {
 	}, nil
 }
 
+// OverlayDevPort is the overlay's vite dev server port. Keep in sync with
+// server.port in packages/overlay/vite.config.ts.
+const OverlayDevPort = "5180"
+
+// OverlayDevURL is the vite dev server `serve --overlay-dev` proxies the overlay to:
+// the public listener's host on OverlayDevPort. A wildcard bind dials
+// 127.0.0.1, where vite listens by default.
+func OverlayDevURL(publicAddr string) *url.URL {
+	host, _, err := net.SplitHostPort(publicAddr)
+	if err != nil || isWildcard(host) {
+		host = "127.0.0.1"
+	}
+	return &url.URL{Scheme: "http", Host: net.JoinHostPort(host, OverlayDevPort)}
+}
+
 // InsecureUpstream reports whether upstream certificate verification is off.
 func (c *Config) InsecureUpstream() bool {
 	return c.UpstreamTLS == TLSInsecure
@@ -258,6 +277,9 @@ func (c *Config) Banner(info BannerInfo) string {
 		fmt.Fprintf(&b, "  listening on: %s\n", listen)
 	}
 	fmt.Fprintf(&b, "  upstream (tls=%s): %s://%s\n", c.UpstreamTLS, c.Upstream.Scheme, strings.TrimSuffix(c.Upstream.Host, "/"))
+	if c.OverlayDev != nil {
+		fmt.Fprintf(&b, "  overlay (--overlay-dev): vite dev server %s, not the embedded bundle\n", c.OverlayDev)
+	}
 	if c.PublicURL == "" {
 		b.WriteString("  C11N_PUBLIC_URL is unset: links use each request's host, and `invite` needs it set\n")
 	} else if info.InviteArgs != "" {

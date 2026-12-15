@@ -12,8 +12,9 @@ import (
 )
 
 // NewUpstream builds the reviewed-site proxy with the Caddyfile's request and
-// response policy.
-func NewUpstream(target *url.URL, insecureTLS bool) *httputil.ReverseProxy {
+// response policy. script is the tag injected into HTML (inject.Script, or
+// inject.DevScript with an overlay dev server).
+func NewUpstream(target *url.URL, insecureTLS bool, script string) *httputil.ReverseProxy {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// We ask the upstream for identity encoding; never let the transport
 	// negotiate gzip behind our back (that would hide Content-Encoding and
@@ -39,7 +40,9 @@ func NewUpstream(target *url.URL, insecureTLS bool) *httputil.ReverseProxy {
 			// I-2: the reviewed app never sees the session cookie.
 			stripSessionCookie(pr.Out.Header)
 		},
-		ModifyResponse: modifyUpstreamResponse,
+		ModifyResponse: func(res *http.Response) error {
+			return modifyUpstreamResponse(res, script)
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			// No URL, no query string (tokens) in any log line.
 			http.Error(w, "bad gateway", http.StatusBadGateway)
@@ -47,7 +50,7 @@ func NewUpstream(target *url.URL, insecureTLS bool) *httputil.ReverseProxy {
 	}
 }
 
-func modifyUpstreamResponse(res *http.Response) error {
+func modifyUpstreamResponse(res *http.Response, script string) error {
 	renameSessionSetCookies(res.Header)
 	// staging-review tradeoff: the injected script must be allowed to run.
 	res.Header.Del("Content-Security-Policy")
@@ -67,7 +70,7 @@ func modifyUpstreamResponse(res *http.Response) error {
 	}
 	res.Header.Del("Content-Length")
 	res.ContentLength = -1
-	res.Body = &injectedBody{Reader: inject.NewReader(res.Body), Closer: res.Body}
+	res.Body = &injectedBody{Reader: inject.NewReaderScript(res.Body, script), Closer: res.Body}
 	return nil
 }
 

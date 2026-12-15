@@ -16,14 +16,23 @@ import cssText from './styles.css?inline'
 // handler IS reported. The trade-off: an overlay error that escapes both this
 // handler and an overlay catch (e.g. an unhandled rejection in non-component
 // code) is not reported.
+const style = document.createElement('style')
+style.textContent = cssText
+
+// Dev server only (compiled out of the bundle): restyle the shadow root in
+// place instead of a full page reload when styles.css changes.
+if (import.meta.hot) {
+  import.meta.hot.accept('./styles.css?inline', (mod) => {
+    if (mod) style.textContent = mod.default
+  })
+}
+
 function mount() {
   if (document.getElementById('c11n-root')) return
   const host = document.createElement('div')
   host.id = 'c11n-root'
   document.body.appendChild(host)
   const shadow = host.attachShadow({ mode: 'open' })
-  const style = document.createElement('style')
-  style.textContent = cssText
   shadow.appendChild(style)
   const target = document.createElement('div')
   shadow.appendChild(target)

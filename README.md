@@ -61,6 +61,44 @@ npm test
 go test ./...         # the binary: config, gate, proxy, injection (needs the build above)
 ```
 
+### Overlay dev mode (HMR)
+
+The embedded bundle needs a rebuild and a Go recompile for every overlay
+change. For overlay work, run vite's dev server and start `serve` with
+`--overlay-dev`, in front of a reviewed site served as a production build:
+
+```bash
+# 1. the reviewed site: examples/demo-vue, built and served by `vite preview`
+npm run build -w examples/demo-vue
+npm run preview -w examples/demo-vue   # http://localhost:4173, or the next free port it prints
+
+# 2. the overlay's vite dev server
+npm run dev -w packages/overlay        # vite on 127.0.0.1:5180, base /__c11n/
+
+# 3. c11n in front of both
+C11N_UPSTREAM=http://localhost:4173 go run ./cmd/c11n serve --overlay-dev
+```
+
+The reviewed site must not run its own vite dev server here (`npm run dev`,
+port 5173) if it is a Vue app. A development build of Vue publishes a single
+`globalThis.__VUE_HMR_RUNTIME__`, and whichever Vue loads last owns it. The
+app's Vue loads after the overlay's, so overlay `.vue` updates reach the app's
+Vue, which does not know the components, and are silently dropped. Both apps
+also have a `src/App.vue`, which gets the same HMR id in each. A production
+build of the app has no HMR runtime, so the overlay's is the only one. Rebuild
+the app (step 1) to pick up changes to it; to work on the app itself, use the
+embedded overlay (`serve` without `--overlay-dev`).
+
+With `--overlay-dev`, `/__c11n/*` (except `pb/` and `auth/`) is proxied to vite on the
+`--http` host at port 5180 (127.0.0.1 for a wildcard bind), HMR websocket
+included, behind the same session gate. Pages get `/__c11n/src/main.ts` as a
+module script instead of `overlay.js`, so `.vue` edits hot-reload in the
+shadow root. The embedded `dist/` is ignored at runtime,
+but it must still exist for the compile, because `go:embed` requires it.
+Error-beacon stacks are empty in this mode, because the frame filter only keeps
+`/__c11n/overlay.js`. It is independent of PocketBase's own `--dev` (SQL and
+debug logging, on by default under `go run`).
+
 `scripts/fetch-tools.sh` builds `.tools/c11n`; `scripts/stack.sh up` runs the
 whole stack natively (public 18080, admin 18090), which is what `npm run e2e`
 drives.

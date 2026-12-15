@@ -108,6 +108,23 @@ func TestLoadTLSModes(t *testing.T) {
 	}
 }
 
+func TestOverlayDevURL(t *testing.T) {
+	for addr, want := range map[string]string{
+		"127.0.0.1:8080":   "http://127.0.0.1:5180",
+		"localhost:18080":  "http://localhost:5180",
+		"[::1]:8080":       "http://[::1]:5180",
+		"192.168.1.5:8080": "http://192.168.1.5:5180",
+		"0.0.0.0:8080":     "http://127.0.0.1:5180",
+		":8080":            "http://127.0.0.1:5180",
+		"[::]:8080":        "http://127.0.0.1:5180",
+		"not-a-host-port":  "http://127.0.0.1:5180",
+	} {
+		if got := OverlayDevURL(addr).String(); got != want {
+			t.Errorf("OverlayDevURL(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
 func TestLoadAdminAddr(t *testing.T) {
 	if _, err := Load(envMap(t, map[string]string{"C11N_ADMIN_ADDR": "not-an-address"})); err == nil {
 		t.Fatal("expected an error")
@@ -239,7 +256,7 @@ func TestBanner(t *testing.T) {
 			t.Errorf("banner missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "listening on") || strings.Contains(got, "superuser upsert") || strings.Contains(got, "get a sign-in link") {
+	if strings.Contains(got, "listening on") || strings.Contains(got, "superuser upsert") || strings.Contains(got, "get a sign-in link") || strings.Contains(got, "--overlay-dev") {
 		t.Errorf("unexpected lines:\n%s", got)
 	}
 

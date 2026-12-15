@@ -19,6 +19,12 @@ import (
 // Script is the exact tag the Caddyfile replaced `</head>` with.
 const Script = `<script src="/__c11n/overlay.js" defer></script>`
 
+// DevScript loads the overlay from the vite dev server (`serve --overlay-dev`),
+// proxied under /__c11n/. Module scripts are deferred, so the overlay still
+// runs in document order like Script's `defer`, which global-input relies on.
+const DevScript = `<script type="module" src="/__c11n/@vite/client"></script>` +
+	`<script type="module" src="/__c11n/src/main.ts"></script>`
+
 // maxName bounds the tag-name bytes held while deciding whether a start tag is
 // <body> or a raw-text element ("textarea" is the longest). Past it the tag
 // cannot be a marker, so the held bytes are flushed.
@@ -34,7 +40,12 @@ var (
 // comments, raw-text elements and quoted attribute values are ignored. Matches
 // are case-insensitive.
 func NewReader(src io.Reader) io.Reader {
-	return &reader{src: src}
+	return NewReaderScript(src, Script)
+}
+
+// NewReaderScript is NewReader inserting script instead of Script.
+func NewReaderScript(src io.Reader, script string) io.Reader {
+	return &reader{src: src, script: script}
 }
 
 type state int
@@ -53,7 +64,8 @@ const (
 )
 
 type reader struct {
-	src io.Reader
+	src    io.Reader
+	script string
 
 	out  []byte // transformed bytes waiting to be copied to the caller
 	hold []byte // bytes that may still become a marker / end a construct
@@ -99,7 +111,7 @@ func (r *reader) Read(p []byte) (int, error) {
 			// append it (an empty body gets the script too).
 			r.closeAtEOF()
 			r.flushHold()
-			r.out = append(r.out, Script...)
+			r.out = append(r.out, r.script...)
 			r.injected = true
 			break
 		}
@@ -190,7 +202,7 @@ func (r *reader) closeAtEOF() {
 }
 
 func (r *reader) inject() {
-	r.out = append(r.out, Script...)
+	r.out = append(r.out, r.script...)
 	r.out = append(r.out, r.hold...)
 	r.hold = nil
 	r.injected = true

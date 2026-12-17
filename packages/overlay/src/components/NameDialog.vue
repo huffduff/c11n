@@ -3,7 +3,7 @@
 // name the inviter gave or the one derived from the email, until the person
 // saves it (keeping it unchanged counts); and from the self menu's Edit name.
 // A native modal <dialog> like PeopleDialog: top layer, focus trap, Esc.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import Avatar from './Avatar.vue'
 import { useSessionStore } from '../stores/session'
 import { storeToRefs } from 'pinia'
@@ -14,8 +14,8 @@ const MAX_NAME = 80
 const session = useSessionStore()
 const { me, savingName, nameError } = storeToRefs(session)
 
-const dialog = ref<HTMLDialogElement | null>(null)
-const input = ref<HTMLInputElement | null>(null)
+const dialog = useTemplateRef('dialog')
+const input = useTemplateRef('input')
 
 /** First sign-in: there is no "not now", only a name to keep or change. */
 const firstRun = computed(() => !me.value?.nameConfirmed)
@@ -26,13 +26,15 @@ const trimmed = computed(() => name.value.trim().replace(/\s+/g, ' '))
 onMounted(() => {
   const el = dialog.value
   if (!el) return
-  if (typeof el.showModal === 'function') el.showModal()
-  else el.setAttribute('open', '')
+  el.showModal()
   input.value?.select()
 })
 
 onBeforeUnmount(() => {
-  if (dialog.value?.open && typeof dialog.value.close === 'function') dialog.value.close()
+  const el = dialog.value
+  if (el && el.open) {
+    el.close()
+  }
 })
 
 function onCancel(event: Event) {

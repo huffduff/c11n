@@ -9,6 +9,7 @@
 // nothing to show. Waiting on `comment` (not onMounted alone) means the click
 // is never dropped — it opens as soon as its data is there.
 import { computed, onMounted, ref, watch } from 'vue'
+import { X } from '@lucide/vue'
 import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
@@ -305,8 +306,7 @@ function cancelReplyDelete() {
   <div
     v-if="comment"
     ref="card"
-    class="c11n-popover"
-    :class="{ 'c11n-mobile-panel': mobile }"
+    :class="['c11n-popover', { 'c11n-mobile-panel': mobile }]"
     :style="{ '--c11n-kb-inset': `${keyboardInset}px` }"
   >
     <div class="c11n-popover-header">
@@ -322,7 +322,7 @@ function cancelReplyDelete() {
         aria-label="Close thread"
         @click="comments.closeThread()"
       >
-        ×
+        <X></X>
       </button>
     </div>
 

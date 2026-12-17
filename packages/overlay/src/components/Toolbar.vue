@@ -14,6 +14,8 @@ import { nearestDock, stepDock, type Dock } from '../lib/dock'
 import { paintableViewport } from '../lib/pins'
 import { storeToRefs } from 'pinia'
 
+import { GripVertical, UserPlus, Plus, TagPlus, MessageSquarePlus, MessagesSquare } from '@lucide/vue'
+
 /** Pointer travel before a press on the handle becomes a drag. */
 const DRAG_THRESHOLD_PX = 4
 
@@ -108,8 +110,8 @@ function onGripDown(event: PointerEvent) {
     width: rect.width,
     height: rect.height,
     moved: false,
-  }
-  ;(event.currentTarget as Element).setPointerCapture?.(event.pointerId)
+  };
+  (event.currentTarget as Element).setPointerCapture?.(event.pointerId)
   event.preventDefault()
 }
 
@@ -172,15 +174,19 @@ const barStyle = computed(() => {
 <template>
   <div
     v-if="dragTarget"
-    class="c11n-docked c11n-dock-ghost"
-    :class="`c11n-dock-${dragTarget}`"
+    :class="[
+      'c11n-docked',
+      'c11n-dock-ghost',
+      `c11n-dock-${dragTarget}`,
+    ]"
     :style="{ width: `${dragPosition?.width ?? 0}px` }"
     aria-hidden="true"
   ></div>
   <div
     ref="bar"
-    class="c11n-toolbar c11n-docked"
     :class="[
+      'c11n-toolbar',
+      'c11n-docked',
       `c11n-dock-${effectiveDock}`,
       { 'c11n-dragging': dragPosition, 'c11n-beside-sidebar': sidebarOpen },
     ]"
@@ -199,29 +205,34 @@ const barStyle = computed(() => {
       @lostpointercapture="endDrag"
       @keydown="onGripKey"
     >
-      <span aria-hidden="true">⠿</span>
+      <GripVertical aria-hidden="true" :size="16"></GripVertical>
     </button>
     <span class="c11n-logo">c11n</span>
     <button
       v-if="canComment(me?.role)"
-      class="c11n-mode-toggle"
-      :class="{ 'c11n-mode-on': mode === 'pick' }"
+      :class="[
+        'c11n-mode-toggle',
+        { 'c11n-mode-on': mode === 'pick' }
+      ]"
       type="button"
       :title="mode === 'pick' ? 'Exit comment mode' : 'Comment on an element'"
       :aria-pressed="mode === 'pick'"
       @click="toggleMode"
     >
-      ✚
+        <!-- <TagPlus :size="16"></TagPlus> -->
+        <MessageSquarePlus :size="16"></MessageSquarePlus>
     </button>
     <button
-      class="c11n-sidebar-toggle"
-      :class="{ 'c11n-mode-on': sidebarOpen }"
+      :class="[
+        'c11n-sidebar-toggle',
+        { 'c11n-mode-on': sidebarOpen }
+      ]"
       type="button"
       :title="sidebarOpen ? 'Hide comment list' : 'Show comment list'"
       :aria-pressed="sidebarOpen"
       @click="comments.toggleSidebar()"
     >
-      ≡
+      <MessagesSquare :size="16"></MessagesSquare>
     </button>
     <span v-if="unresolvedCount > 0" class="c11n-badge">
       {{ unresolvedCount }}
@@ -245,7 +256,7 @@ const barStyle = computed(() => {
         />
         <span v-if="overflow" class="c11n-stack-more">+{{ overflow }}</span>
       </span>
-      <span v-else class="c11n-people-icon" aria-hidden="true">👥</span>
+      <UserPlus v-else :size="16" aria-hidden="true"></UserPlus>
     </button>
 
     <div v-if="me" ref="self" class="c11n-self">

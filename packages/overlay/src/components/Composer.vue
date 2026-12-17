@@ -5,7 +5,7 @@
 // a bottom sheet (6.7): the desktop anchor position is skipped, CSS pins it to
 // the viewport bottom, and the visualViewport keyboard inset keeps it above
 // the on-screen keyboard.
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, ref, useTemplateRef, watch } from 'vue'
 import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { useCommentsStore } from '../stores/comments'
 import { getLastPickedElement } from '../lib/picker'
@@ -18,8 +18,8 @@ const comments = useCommentsStore()
 const { loading, error } = storeToRefs(comments);
 
 const body = ref('')
-const panel = ref<HTMLElement | null>(null)
-const textarea = ref<HTMLTextAreaElement | null>(null)
+const panel = useTemplateRef('panel')
+const textarea = useTemplateRef('textarea')
 const mobile = useIsMobileLayout()
 const keyboardInset = useKeyboardInset()
 
@@ -69,8 +69,7 @@ function save() {
 <template>
   <div
     ref="panel"
-    class="c11n-composer"
-    :class="{ 'c11n-mobile-panel': mobile }"
+    :class="['c11n-composer', { 'c11n-mobile-panel': mobile }]"
     :style="{ '--c11n-kb-inset': `${keyboardInset}px` }"
   >
     <textarea

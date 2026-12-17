@@ -5,6 +5,7 @@
 // supplies the focus trap, Esc and the inert background. The server enforces
 // every rule shown here (ADR 0008); hiding a control is courtesy only.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { X } from '@lucide/vue'
 import Avatar from './Avatar.vue'
 import { usePeopleStore } from '../stores/people'
 import { useSessionStore } from '../stores/session'
@@ -49,12 +50,12 @@ onMounted(() => {
   if (!el) return
   // jsdom (and very old engines) have no showModal: an open, non-modal dialog
   // still renders the same content.
-  if (typeof el.showModal === 'function') el.showModal()
-  else el.setAttribute('open', '')
+  el.showModal()
 })
 
 onBeforeUnmount(() => {
-  if (dialog.value?.open && typeof dialog.value.close === 'function') dialog.value.close()
+  const el = dialog.value
+  if (el && el.open) el.close()
 })
 
 // Esc fires `cancel`; let the store close it so state and DOM stay in step.
@@ -116,7 +117,7 @@ async function copyInvite() {
           aria-label="Close people"
           @click="people.closeDialog()"
         >
-          ×
+          <X></X>
         </button>
       </header>
 
@@ -197,8 +198,7 @@ async function copyInvite() {
           <li
             v-for="m in members"
             :key="m.id"
-            class="c11n-member"
-            :class="{ 'c11n-member-disabled': m.disabled }"
+            :class="['c11n-member', { 'c11n-member-disabled': m.disabled }]"
             :data-member-email="m.email"
           >
             <Avatar :id="m.id" :name="m.name" :email="m.email" :role="m.role" />

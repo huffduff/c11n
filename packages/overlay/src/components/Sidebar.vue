@@ -9,6 +9,7 @@
 // same-document navigation the app's own router handles and the overlay
 // re-anchors off the hashchange.
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { X } from '@lucide/vue'
 import { useCommentsStore } from '../stores/comments'
 import { useSessionStore } from '../stores/session'
 import { canResolve } from '../lib/permissions'
@@ -150,14 +151,13 @@ async function reopen(c: CommentRec) {
         aria-label="Close comments panel"
         @click="comments.toggleSidebar()"
       >
-        ×
+        <X></X>
       </button>
     </div>
 
     <div class="c11n-sidebar-tabs" role="tablist">
       <button
-        class="c11n-sidebar-tab"
-        :class="{ 'c11n-tab-on': tab === 'unresolved' }"
+        :class="['c11n-sidebar-tab', { 'c11n-tab-on': tab === 'unresolved' }]"
         type="button"
         role="tab"
         :aria-selected="tab === 'unresolved'"
@@ -166,8 +166,7 @@ async function reopen(c: CommentRec) {
         Unresolved
       </button>
       <button
-        class="c11n-sidebar-tab"
-        :class="{ 'c11n-tab-on': tab === 'resolved' }"
+        :class="['c11n-sidebar-tab', { 'c11n-tab-on': tab === 'resolved' }]"
         type="button"
         role="tab"
         :aria-selected="tab === 'resolved'"
@@ -186,8 +185,7 @@ async function reopen(c: CommentRec) {
         <h3 class="c11n-sidebar-group-label">{{ g.label }}</h3>
         <div v-for="c in g.comments" :key="c.id" class="c11n-sidebar-row-wrap">
           <button
-            class="c11n-sidebar-row"
-            :class="{ 'c11n-orphan': isOrphan(c) }"
+            :class="['c11n-sidebar-row', { 'c11n-orphan': isOrphan(c) }]"
             type="button"
             @click="onRowClick(c)"
           >

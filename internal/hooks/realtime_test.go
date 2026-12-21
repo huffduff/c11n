@@ -150,7 +150,7 @@ func TestRealtimeTopicAccess(t *testing.T) {
 		want []string
 	}{
 		{"guest", "", []string{"comments"}},
-		{"client", clientTok, []string{topicPresence, "comments"}},
+		{"client", clientTok, []string{topicMembers, topicPresence, "comments"}},
 		{"team", teamTok, []string{topicMembers, topicPresence, "comments"}},
 		{"disabled", disabledTok, []string{"comments"}},
 	}
@@ -221,11 +221,14 @@ func TestMembersTopic(t *testing.T) {
 	client := v.realtime(otherTok, topicMembers, topicPresence)
 	client.next(t, topicPresence)
 
+	// Every member hears roster changes, a client included (ADR 0008).
 	wantStatus(t, v.do(req{method: "POST", path: "/api/c11n/invite", auth: ownerTok,
 		body: `{"email":"new@example.com","role":"team"}`}), 200)
-	invited := owner.next(t, topicMembers)["member"].(map[string]any)
-	if invited["email"] != "new@example.com" || invited["role"] != "team" {
-		t.Errorf("invite broadcast %v", invited)
+	for who, rt := range map[string]*rtClient{"owner": owner, "client": client} {
+		invited := rt.next(t, topicMembers)["member"].(map[string]any)
+		if invited["email"] != "new@example.com" || invited["role"] != "team" {
+			t.Errorf("%s: invite broadcast %v", who, invited)
+		}
 	}
 
 	clientSession := v.realtime(clientTok, topicPresence)
@@ -241,7 +244,9 @@ func TestMembersTopic(t *testing.T) {
 	if users, _ := client.next(t, topicPresence)["users"].([]any); len(users) != 1 {
 		t.Errorf("revoked member still online: %v", users)
 	}
-	client.none(t, topicMembers)
+	if revoked := client.next(t, topicMembers)["member"].(map[string]any); revoked["disabled"] != true {
+		t.Errorf("client: revoke broadcast %v", revoked)
+	}
 }
 
 func superuserAuth(v *env) string {

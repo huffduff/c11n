@@ -1,15 +1,16 @@
 <script setup lang="ts">
-// People: who is online (every role), and for owner/team the invite form and
-// the roster with revoke. A native modal <dialog> inside the shadow root: the
-// top layer puts it above anything on the reviewed page, and the browser
+// People: every member, with a badge on whoever is online, for every role;
+// the role only adds the invite form and revoke. A native modal <dialog>
+// inside the shadow root: the top layer puts it above anything on the
+// reviewed page, and the browser
 // supplies the focus trap, Esc and the inert background. The server enforces
 // every rule shown here (ADR 0008); hiding a control is courtesy only.
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { X } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { X, Send, ClipboardCopy, ClipboardCheck } from '@lucide/vue'
 import Avatar from './Avatar.vue'
 import { usePeopleStore } from '../stores/people'
 import { useSessionStore } from '../stores/session'
-import type { Role } from '../lib/types'
+import type { Role, RosterEntry } from '../lib/types'
 import { storeToRefs } from 'pinia'
 
 const people = usePeopleStore()
@@ -20,9 +21,8 @@ const {
     inviteError,
     revokingId,
     confirmingRevokeId,
-    canManage,
-    online,
-    members,
+    canInvite,
+    roster,
     membersLoading,
     membersError,
 } = storeToRefs(people);
@@ -30,13 +30,38 @@ const {
 const session = useSessionStore()
 const { me } = storeToRefs(session)
 
-const dialog = ref<HTMLDialogElement | null>(null)
+const dialog = useTemplateRef('dialog')
 
 const inviteEmail = ref('')
 const inviteName = ref('')
 const inviteRole = ref<Role>(invitableRoles.value[0] ?? 'client')
 const inviteCopied = ref(false)
-const linkInput = ref<HTMLInputElement | null>(null)
+const linkInput = useTemplateRef('linkInput')
+
+/**
+ * Me first, then whoever is online, then the other active members, then the
+ * revoked ones. Within a group the roster's own (role, email) order stands:
+ * Array.prototype.sort is stable.
+ */
+const sorted = computed(() => {
+  const meId = me.value?.id
+    const rank = (m: RosterEntry) => {
+      switch (true) {
+          case m.id === meId:
+              return 0;
+          case m.role === 'owner':
+              return 1;
+          case m.online:
+              return 2;
+          case !m.disabled:
+              return 3;
+          default:
+              return 4;
+      }
+  }
+
+  return [...roster.value].sort((a, b) => rank(a) - rank(b))
+})
 
 // A role that is no longer offered must not stay selected.
 watch(invitableRoles,
@@ -67,6 +92,10 @@ function onCancel(event: Event) {
 // A click on the backdrop lands on the <dialog> element itself.
 function onClick(event: MouseEvent) {
   if (event.target === dialog.value) people.closeDialog()
+}
+
+function closeDialog() {
+    people.closeDialog()
 }
 
 async function submitInvite() {
@@ -115,28 +144,17 @@ async function copyInvite() {
           class="c11n-people-close"
           type="button"
           aria-label="Close people"
-          @click="people.closeDialog()"
+          @click="closeDialog()"
         >
           <X></X>
         </button>
       </header>
 
-      <section class="c11n-online" aria-label="Online now">
-        <h3 class="c11n-people-section">Online now</h3>
-        <ul class="c11n-online-list">
-          <li v-for="u in online" :key="u.id" class="c11n-online-user" :data-user-id="u.id">
-            <Avatar :id="u.id" :name="u.name" :role="u.role" />
-            <span class="c11n-online-name">{{ u.name }}</span>
-            <span v-if="u.id === me?.id" class="c11n-online-you">you</span>
-            <span class="c11n-online-role">{{ u.role }}</span>
-          </li>
-        </ul>
-      </section>
-
-      <section v-if="canManage" class="c11n-invite" aria-label="Invite a reviewer">
-        <h3 class="c11n-people-section">Invite</h3>
+      <section v-if="canInvite" class="c11n-invite" aria-label="Invite a reviewer">
         <form class="c11n-invite-form" @submit.prevent="submitInvite">
-          <input
+        <div class="c11n-inset-field">
+            <label for="c11n-invite-email">Invite others</label>
+            <input id="c11n-invite-email"
             v-model="inviteEmail"
             class="c11n-input c11n-invite-email"
             type="email"
@@ -146,6 +164,9 @@ async function copyInvite() {
             required
             :disabled="inviteBusy"
           />
+        </div>
+
+          <!--
           <input
             v-model="inviteName"
             class="c11n-input c11n-invite-name"
@@ -156,6 +177,7 @@ async function copyInvite() {
             maxlength="80"
             :disabled="inviteBusy"
           />
+          -->
           <select
             v-model="inviteRole"
             class="c11n-input c11n-invite-role"
@@ -169,7 +191,7 @@ async function copyInvite() {
             type="submit"
             :disabled="inviteBusy || !inviteEmail"
           >
-            {{ inviteBusy ? 'Creating…' : 'Create link' }}
+              <Send></Send>
           </button>
         </form>
         <p v-if="inviteError" class="c11n-invite-error" role="alert">{{ inviteError }}</p>
@@ -183,31 +205,36 @@ async function copyInvite() {
             @focus="($event.target as HTMLInputElement).select()"
           />
           <button class="c11n-btn c11n-invite-copy" type="button" @click="copyInvite">
-            {{ inviteCopied ? 'Copied' : 'Copy' }}
+              <ClipboardCheck v-if="inviteCopied"></ClipboardCheck>
+              <ClipboardCopy v-else></ClipboardCopy>
           </button>
         </div>
       </section>
-
-      <section v-if="canManage" class="c11n-members" aria-label="Members">
-        <h3 class="c11n-people-section">Members</h3>
-        <p v-if="membersLoading && !members.length" class="c11n-members-loading">
+      <section class="c11n-members" aria-label="Members">
+        <!-- <h3 class="c11n-people-section">Members</h3> -->
+        <p v-if="membersLoading && !roster.length" class="c11n-members-loading">
           Loading members…
         </p>
         <p v-if="membersError" class="c11n-members-error" role="alert">{{ membersError }}</p>
-        <ul v-if="members.length" class="c11n-members-list">
+        <ul v-if="roster.length" class="c11n-members-list">
           <li
-            v-for="m in members"
+            v-for="m in sorted"
             :key="m.id"
             :class="['c11n-member', { 'c11n-member-disabled': m.disabled }]"
+            :data-user-id="m.id"
             :data-member-email="m.email"
+            :data-online="m.online"
           >
-            <Avatar :id="m.id" :name="m.name" :email="m.email" :role="m.role" />
+            <Avatar :id="m.id" :name="m.name" :email="m.email" :role="m.role" :online="m.online" />
             <span class="c11n-member-who">
-              <span class="c11n-member-name">{{ m.name }}</span>
-              <span class="c11n-member-email" :title="m.email">{{ m.email }}</span>
+              <span class="c11n-member-name">
+                {{ m.name }}
+                <span v-if="m.id === me?.id" class="c11n-member-you">(you)</span>
+              </span>
+              <span v-if="m.email" class="c11n-member-email" :title="m.email">{{ m.email }}</span>
             </span>
-            <span class="c11n-member-role">{{ m.role }}</span>
             <span v-if="m.disabled" class="c11n-member-disabled-tag">revoked</span>
+            <span v-else class="c11n-member-role">{{ m.role }}</span>
             <template v-if="people.canRevoke(m)">
               <template v-if="confirmingRevokeId === m.id">
                 <button

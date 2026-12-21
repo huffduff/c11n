@@ -16,7 +16,7 @@ type person struct {
 }
 
 // member is types.ts Member: a roster row, GET /api/c11n/members and the
-// c11n/members topic. Owner/team only, because it carries the email.
+// c11n/members topic. Every member sees it, email included (ADR 0008).
 type member struct {
 	ID       string `json:"id"`
 	Email    string `json:"email"`

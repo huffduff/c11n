@@ -397,7 +397,10 @@ func TestRevoke(t *testing.T) {
 	if !disabled {
 		t.Error("the roster must show the revoked member as disabled")
 	}
+	// The revoked client is signed out; a client in good standing reads the roster.
 	wantStatus(t, v.do(req{method: "GET", path: "/api/c11n/members", auth: client}), 401)
+	_, other := v.user("other@example.com", "client")
+	wantStatus(t, v.do(req{method: "GET", path: "/api/c11n/members", auth: other}), 200)
 
 	// Re-inviting restores the account.
 	rec = v.do(req{method: "POST", path: "/api/c11n/invite", auth: owner, body: `{"email":"client@example.com","role":"client"}`})

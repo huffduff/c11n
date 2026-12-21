@@ -31,7 +31,7 @@ There is one `role` field on `users`, with these values:
 | Revoke an `owner` | – | – | – | – |
 | Revoke yourself | – | – | – | – |
 | See who is online, and any member's name and role | ✓ | ✓ | ✓ | ✓ |
-| See member emails and revoked status (the roster) | ✓ | ✓ | – | – |
+| See member emails and revoked status (the roster) | ✓ | ✓ | ✓ | ✓ |
 
 ### Who can see whom (2026-12-07, Tom)
 
@@ -42,7 +42,9 @@ What a view says is cut by an `OnRecordEnrich("users")` hook
 (`internal/hooks/records.go`): `email`, `emailVisibility`, `verified`,
 `disabled` and `nameConfirmed` are hidden from everyone but a superuser, on direct views,
 expanded relations and realtime messages. `listRule` stays own-row; the
-roster (emails, revoked flags) is `/api/c11n/members`, owner/team only.
+roster (emails, revoked flags) is `/api/c11n/members`, open to every member
+(2026-12-17, Tom: everyone sees everyone; the role only decides who may
+invite and revoke).
 `TestUsersRedaction` pins the exact key set a member sees.
 
 Every user has a display name (`users.name` is required, 1–80 characters,
@@ -55,8 +57,8 @@ later. The name is the person's own: the users update rule and hook let an
 account write `name` and `nameConfirmed` on its own record, and nothing else
 privileged.
 
-Presence (`c11n/presence`) is open to every role; roster pushes
-(`c11n/members`) to owner/team. Both are custom realtime topics, which
+Presence (`c11n/presence`) and roster pushes (`c11n/members`) are open to
+every role. Both are custom realtime topics, which
 PocketBase does not check itself: `internal/hooks/realtime.go` drops a topic
 the caller may not hear from the subscription list.
 

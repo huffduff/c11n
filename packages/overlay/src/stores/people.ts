@@ -1,21 +1,20 @@
 import { defineStore } from 'pinia'
 import { backend } from '../lib/backend'
 import {
-    canManageMembers,
     canRevoke as iCanRevoke,
     invitableRoles as checkInvitableRoles,
 } from '../lib/permissions'
 import { useSessionStore } from './session'
-import type { InviteResult, Member, Person, Role } from '../lib/types'
+import type { InviteResult, Member, Person, Role, RosterEntry } from '../lib/types'
 import { computed, ref } from 'vue'
 
 /** How many other people the toolbar stack shows before a `+N` chip. */
 export const STACK_LIMIT = 4
 
 /**
- * People on this project: who is online (every role), and for owner/team the
- * roster, invites and revokes. The server pushes both lists (c11n/presence,
- * c11n/members), so the dialog never polls.
+ * People on this project: the roster and who of it is online, for every role.
+ * The role only decides who may invite and revoke. The server pushes both
+ * lists (c11n/presence, c11n/members), so the dialog never polls.
  */
 export const usePeopleStore = defineStore('people', () => {
     // state: () => ({
@@ -34,12 +33,26 @@ export const usePeopleStore = defineStore('people', () => {
     // }),
 
     //getters: {
-    const canManage = computed((): boolean => {
-        return canManageMembers(useSessionStore().me?.role)
-    });
-
     const invitableRoles = computed((): Role[] => {
         return checkInvitableRoles(useSessionStore().me?.role)
+    });
+
+    const canInvite = computed((): boolean => invitableRoles.value.length > 0);
+
+    /**
+     * One list for the dialog: every member in roster order, flagged online.
+     * Someone online but not (yet) in the roster, before the first load lands
+     * or past its 500-row cap, is appended so they are never missing.
+     */
+    const roster = computed((): RosterEntry[] => {
+        const onlineIds = new Set(online.value.map((u) => u.id))
+        const listed = new Set(members.value.map((m) => m.id))
+        return [
+            ...members.value.map((m) => ({ ...m, online: onlineIds.has(m.id) })),
+            ...online.value
+                .filter((u) => !listed.has(u.id))
+                .map((u) => ({ ...u, email: '', disabled: false, online: true })),
+        ]
     });
 
     /** Everyone online except me, in the server's (name) order. */
@@ -68,7 +81,6 @@ export const usePeopleStore = defineStore('people', () => {
                 },
                 onMember: (member) => applyMember(member),
             },
-            { members: canManage.value },
         )
     }
 
@@ -94,7 +106,6 @@ export const usePeopleStore = defineStore('people', () => {
     }
 
     async function loadMembers() {
-        if (!canManage.value) return
         membersLoading.value = true
         membersError.value = null
         try {
@@ -179,15 +190,14 @@ export const usePeopleStore = defineStore('people', () => {
         stack, // Toolbar.vue
         overflow, // Toolbar.vue
         invitableRoles, // PeopleDiaog.vue
+        canInvite, // PeopleDialog.vue
         closeDialog, // PeopleDialog.vue
         invite, // PeopleDialog.vue
         inviteResult, // PeopleDialog.vue
-        online, // PeopleDialog.vue
-        canManage, // PeopleDialog.vue
+        roster, // PeopleDialog.vue
         inviteBusy, // PeopleDialog.vue
         inviteError, // PeopleDialog.vue
         membersLoading, // PeopleDialog.vue
-        members, // PeopleDialog.vue
         membersError, // PeopleDialog.vue
         canRevoke, // PeopleDialog.vue
         confirmingRevokeId, // PeopleDialog.vue
@@ -196,6 +206,8 @@ export const usePeopleStore = defineStore('people', () => {
         cancelRevoke, // PeopleDialog.vue
 
         // tests only
+        online,
+        members,
         loadMembers,
     };
 });

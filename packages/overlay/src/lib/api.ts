@@ -57,7 +57,7 @@ export interface C11nBackend {
    * failed renewal is just "try again on the next page load").
    */
   renew(): Promise<void>
-  /** Owner/team: every member of the project, revoked ones included. */
+  /** Every member of the project, revoked ones included. Open to every role. */
   listMembers(): Promise<Member[]>
   /** Owner/team: end every session of one member and disable the account. */
   revokeMember(id: string): Promise<void>
@@ -80,9 +80,6 @@ export interface C11nBackend {
   /** Author only: delete a reply; the thread (and its other replies) stay. */
   deleteReply(id: string): Promise<void>
   subscribe(project: string, handlers: RealtimeHandlers): () => void
-  /**
-   * Who is online (every role) and, with `members`, roster changes (owner/team;
-   * the server refuses the topic to anyone else).
-   */
-  subscribePeople(handlers: PeopleHandlers, options: { members: boolean }): () => void
+  /** Who is online, and roster changes. Both open to every role. */
+  subscribePeople(handlers: PeopleHandlers): () => void
 }

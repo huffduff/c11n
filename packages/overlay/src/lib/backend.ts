@@ -33,7 +33,7 @@ export const backend: C11nBackend = {
   editReply: (id, body) => impl.editReply(id, body),
   deleteReply: (id) => impl.deleteReply(id),
   subscribe: (project, handlers) => impl.subscribe(project, handlers),
-  subscribePeople: (handlers, options) => impl.subscribePeople(handlers, options),
+  subscribePeople: (handlers) => impl.subscribePeople(handlers),
 }
 
 /** Test hook: replace the underlying backend implementation. */

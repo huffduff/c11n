@@ -207,7 +207,8 @@ it from `identity.pb.js`.
   aside): otherwise owner -> client via re-invite would make the
   "owners are not revocable" cell reachable in two steps. Who may revoke whom
   is ADR 0008's matrix; owners are not revocable and nobody revokes themselves.
-  `GET /api/c11n/members` (owner/team) feeds the sidebar's Members panel; it
+  `GET /api/c11n/members` (every member since 2026-12-17, ADR 0008) feeds
+  the People dialog's Members list; it
   caps at 500 rows and reports `hasMore` but takes no pagination parameters —
   a deployment with more than 500 accounts sees the first 500 and a flag that
   there are more, and no way to page to them. Known limit, accepted: one

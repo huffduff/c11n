@@ -176,6 +176,17 @@
   line-height: 1;
 }
 
+.c11n-avatar-online {
+  position: absolute;
+  right: -2px;
+  top: -1px;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: #22a559;
+}
+
 .c11n-people-toggle,
 .c11n-self-toggle {
   display: inline-flex;
@@ -416,52 +427,6 @@
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #6b6b80;
-}
-
-.c11n-online {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 16px 12px;
-  border-bottom: 1px solid #e6e6ee;
-}
-
-.c11n-online-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 200px;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.c11n-online-user {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 13px;
-}
-
-.c11n-online-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.c11n-online-you {
-  font-size: 11px;
-  color: #6b6b80;
-}
-
-.c11n-online-role {
-  flex: 0 0 auto;
-  font-size: 12px;
   color: #6b6b80;
 }
 
@@ -1113,7 +1078,7 @@
   flex: 0 0 auto;
 }
 
-/* ---- Members (People dialog, owner/team only; 6.9) ---------------------- */
+/* ---- Members (People dialog; revoke owner/team only, 6.9) --------------- */
 .c11n-members {
   display: flex;
   flex-direction: column;
@@ -1159,6 +1124,11 @@
   align-items: center;
   font-size: 12px;
   min-width: 0;
+}
+
+.c11n-member-you {
+  font-weight: 400;
+  color: #6b6b80;
 }
 
 .c11n-member-email {
@@ -1423,4 +1393,32 @@
   to {
     transform: translateY(0);
   }
+}
+
+/* A field with its label sitting on the top border. The wrapper, not the
+   input, is the flex item in a form row, so it carries the sizing and the
+   input fills it (width and the row's stretched height). */
+.c11n-inset-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.c11n-inset-field > .c11n-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.c11n-inset-field > label {
+  position: absolute;
+  top: 0;
+  left: 6px;
+  transform: translateY(-50%);
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: #6b6b80;
+  background: #fff;
 }

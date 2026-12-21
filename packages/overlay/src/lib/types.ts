@@ -16,6 +16,9 @@ export interface BaseMember {
 }
 
 export type Member = Omit<BaseMember, 'nameConfirmed'>;
+
+/** A row of the People dialog: a member, and whether they are online now. */
+export type RosterEntry = Member & { online: boolean };
 /**
  * Who wrote something. Every user has a display name (the server derives one
  * from the email until the person picks their own), and every comment and
@@ -86,6 +89,6 @@ export interface RealtimeHandlers {
 /** c11n's own topics, next to the collection events on the same stream. */
 export interface PeopleHandlers {
   onPresence?: (snapshot: PresenceSnapshot) => void
-  /** Owner/team only: one roster row each time it changes. */
+  /** One roster row each time it changes. */
   onMember?: (member: Member) => void
 }

@@ -849,14 +849,10 @@ describe('subscribe', () => {
 })
 
 describe('subscribePeople', () => {
-  it('subscribes to presence always and to members only when asked', async () => {
+  it('subscribes to presence and members', async () => {
     const { backend, pb } = setup()
-    backend.subscribePeople({}, { members: false })
-    expect(pb.realtime.subscribe.mock.calls.map((c: unknown[]) => c[0])).toEqual(['c11n/presence'])
-
-    const second = setup()
-    second.backend.subscribePeople({}, { members: true })
-    expect(second.pb.realtime.subscribe.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+    backend.subscribePeople({})
+    expect(pb.realtime.subscribe.mock.calls.map((c: unknown[]) => c[0])).toEqual([
       'c11n/presence',
       'c11n/members',
     ])
@@ -865,7 +861,7 @@ describe('subscribePeople', () => {
   it('maps snapshots and drops one older than the last it delivered', () => {
     const { backend, pb } = setup()
     const onPresence = vi.fn()
-    backend.subscribePeople({ onPresence }, { members: false })
+    backend.subscribePeople({ onPresence })
     const deliver = pb.realtime.subscribe.mock.calls[0][1]
 
     deliver({ version: 5, users: [{ id: 'u1', name: 'Ann', role: 'client' }] })
@@ -881,7 +877,7 @@ describe('subscribePeople', () => {
   it('maps a pushed member row', () => {
     const { backend, pb } = setup()
     const onMember = vi.fn()
-    backend.subscribePeople({ onMember }, { members: true })
+    backend.subscribePeople({ onMember })
     const deliver = pb.realtime.subscribe.mock.calls[1][1]
     deliver({ member: { id: 'u2', email: 'c@x.test', name: '', role: 'client', disabled: true } })
     expect(onMember).toHaveBeenCalledWith({
@@ -895,7 +891,7 @@ describe('subscribePeople', () => {
 
   it('the returned function unsubscribes every topic', async () => {
     const { backend, pb } = setup()
-    const stop = backend.subscribePeople({}, { members: true })
+    const stop = backend.subscribePeople({})
     const unsubscribers = await Promise.all(
       pb.realtime.subscribe.mock.results.map((r: { value: Promise<() => void> }) => r.value),
     )

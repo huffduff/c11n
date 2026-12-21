@@ -179,7 +179,7 @@ test.describe('3.9 overlay identity and invites', () => {
   test('a team user sees Invite, a client user does not', async ({ page }) => {
     await signInAs(page, undefined, 'client')
     const people = await openPeople(page)
-    await expect(people.locator('.c11n-online')).toBeVisible()
+    await expect(people.locator('.c11n-members')).toBeVisible()
     await expect(people.locator('.c11n-invite')).toHaveCount(0)
   })
 

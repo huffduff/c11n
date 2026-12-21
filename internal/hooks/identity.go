@@ -27,7 +27,7 @@ const noStore = "private, no-store"
 //	GET  /api/c11n/me                  what the overlay calls
 //	POST /api/c11n/auth/logout         sign out everywhere
 //	POST /api/c11n/auth/renew          sliding session
-//	GET  /api/c11n/members             roster (owner/team)
+//	GET  /api/c11n/members             roster (every member)
 //	POST /api/c11n/members/{id}/revoke revoke a member
 //
 // Every route resolves the user from the cookie the same way, and every route
@@ -498,8 +498,10 @@ func (h *Hooks) renew(e *core.RequestEvent) error {
 	})
 }
 
-// members lists up to 500 members plus `hasMore`. One deployment per site means
-// the list is that project's stakeholders anyway (ADR 0005).
+// members lists up to 500 members plus `hasMore`, for every member (ADR 0008:
+// everyone sees everyone, emails included; roles only decide who may invite
+// and revoke). One deployment per site means the list is that project's
+// stakeholders anyway (ADR 0005).
 func (h *Hooks) members(e *core.RequestEvent) error {
 	e.Response.Header().Set("Cache-Control", noStore)
 	superuser, caller := callerOf(e)
@@ -510,8 +512,8 @@ func (h *Hooks) members(e *core.RequestEvent) error {
 		if caller.GetBool("disabled") {
 			return msg(e, http.StatusForbidden, "this account is disabled")
 		}
-		if role := caller.GetString("role"); role != "owner" && role != "team" {
-			return msg(e, http.StatusForbidden, "your role cannot manage members")
+		if caller.GetString("role") == "" {
+			return msg(e, http.StatusForbidden, "this account has no role")
 		}
 	}
 

@@ -27,10 +27,6 @@ export function canDelete(role: Role | undefined, isAuthor: boolean): boolean {
   return role === 'owner' || isAuthor
 }
 
-/** See the roster and invite: owner and team. */
-export function canManageMembers(role: Role | undefined): boolean {
-  return role === 'owner' || role === 'team'
-}
 
 /**
  * The roles an inviter may hand out: team invites clients only, the owner

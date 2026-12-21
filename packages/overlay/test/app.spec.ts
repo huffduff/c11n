@@ -99,8 +99,7 @@ describe('App.vue auth states', () => {
     setBackend(mock)
     const wrapper = mountApp()
     await vi.waitFor(() => expect(wrapper.find('.c11n-toolbar').exists()).toBe(true))
-    // tom is team: the roster topic too.
-    expect(mock.subscribePeople).toHaveBeenCalledWith(expect.any(Object), { members: true })
+    expect(mock.subscribePeople).toHaveBeenCalledWith(expect.any(Object))
     wrapper.unmount()
     expect(unsubscribe).toHaveBeenCalled()
   })

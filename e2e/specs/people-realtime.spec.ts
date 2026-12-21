@@ -35,8 +35,11 @@ async function openAs(browser: Browser, user: PbUser) {
 const stackIds = (page: import('@playwright/test').Page) =>
   page.locator('.c11n-stack-avatar').evaluateAll((els) => els.map((el) => el.getAttribute('data-user-id')))
 
+/** Ids badged online in the People dialog's one members list. */
 const onlineIds = (page: import('@playwright/test').Page) =>
-  page.locator('.c11n-online-user').evaluateAll((els) => els.map((el) => el.getAttribute('data-user-id')))
+  page
+    .locator('.c11n-member[data-online="true"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-user-id')))
 
 test('who is online appears and leaves in another browser without a reload', async ({ browser }) => {
   const ann = await createUser(undefined, 'Ann Online', 'client')
@@ -59,14 +62,16 @@ test('who is online appears and leaves in another browser without a reload', asy
     await a.page.waitForTimeout(1_000)
     expect(await stackIds(a.page)).toContain(bob.id)
 
-    // The dialog lists both, and marks me.
+    // The dialog badges both online, and marks me.
     const people = await openPeople(a.page)
-    expect(await onlineIds(a.page)).toEqual(expect.arrayContaining([ann.id, bob.id]))
-    await expect(people.locator(`.c11n-online-user[data-user-id="${ann.id}"] .c11n-online-you`)).toBeVisible()
+    await expect.poll(() => onlineIds(a.page)).toEqual(expect.arrayContaining([ann.id, bob.id]))
+    await expect(people.locator(`.c11n-member[data-user-id="${ann.id}"] .c11n-member-you`)).toBeVisible()
 
-    // Closing Bob's only page takes him offline after the grace period, live.
+    // Closing Bob's only page takes him offline after the grace period, live;
+    // he stays listed as a member.
     await b.ctx.close()
     await expect.poll(() => onlineIds(a.page), { timeout: 15_000 }).not.toContain(bob.id)
+    await expect(people.locator(`.c11n-member[data-user-id="${bob.id}"]`)).toBeVisible()
     await a.page.locator('.c11n-people-close').click()
     expect(await stackIds(a.page)).not.toContain(bob.id)
   } finally {
@@ -90,10 +95,9 @@ test("another author's name arrives with a live comment", async ({ browser }) =>
   }
 })
 
-// The server dropping a client's c11n/members subscription is pinned by
-// TestRealtimeTopicAccess (internal/hooks); here a client gets no roster UI
-// and the route refuses it.
-test('the roster updates live for owner/team; a client cannot read it', async ({ browser }) => {
+// Every member reads the roster and hears its changes (ADR 0008); only
+// owner/team get Revoke.
+test('the roster updates live for everyone; a client cannot revoke', async ({ browser }) => {
   const owner = await createUser(undefined, 'Roster Owner', 'owner')
   const target = await createUser(undefined, 'Roster Client', 'client')
   const bystander = await createUser(undefined, 'Roster Bystander', 'client')
@@ -119,9 +123,11 @@ test('the roster updates live for owner/team; a client cannot read it', async ({
     await expect(row.locator('.c11n-member-disabled-tag')).toBeVisible({ timeout: 10_000 })
 
     const clientPeople = await openPeople(c.page)
-    await expect(clientPeople.locator('.c11n-members')).toHaveCount(0)
+    const clientRow = clientPeople.locator(`.c11n-member[data-member-email="${target.email}"]`)
+    await expect(clientRow.locator('.c11n-member-disabled-tag')).toBeVisible()
+    await expect(clientPeople.locator('.c11n-member-revoke')).toHaveCount(0)
     const status = await c.page.evaluate(async () => (await fetch('/__c11n/pb/api/c11n/members')).status)
-    expect(status).toBe(403)
+    expect(status).toBe(200)
   } finally {
     await o.ctx.close()
     await c.ctx.close()

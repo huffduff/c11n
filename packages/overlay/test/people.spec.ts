@@ -6,7 +6,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, Member, Person, PeopleHandlers, Role } from '../src/lib/api'
-import { canManageMembers, canRevoke, invitableRoles } from '../src/lib/permissions'
+import { canRevoke, invitableRoles } from '../src/lib/permissions'
 import { usePeopleStore, STACK_LIMIT } from '../src/stores/people'
 import { useSessionStore } from '../src/stores/session'
 import PeopleDialog from '../src/components/PeopleDialog.vue'
@@ -50,13 +50,6 @@ function signInAs(role: Role, id = 'u1') {
 }
 
 describe('people permissions (ADR 0008)', () => {
-  it('owner and team manage members; client and agent do not', () => {
-    expect(canManageMembers('owner')).toBe(true)
-    expect(canManageMembers('team')).toBe(true)
-    expect(canManageMembers('client')).toBe(false)
-    expect(canManageMembers('agent')).toBe(false)
-    expect(canManageMembers(undefined)).toBe(false)
-  })
 
   it('team invites clients only; the owner team/client/owner; nobody an agent', () => {
     expect(invitableRoles('team')).toEqual(['client'])
@@ -82,7 +75,7 @@ describe('people store', () => {
     setActivePinia(createPinia())
   })
 
-  function wire(role: Role) {
+  function wire(role: Role, id = 'u1') {
     let handlers: PeopleHandlers = {}
     const unsubscribe = vi.fn()
     const subscribePeople = vi.fn((h: PeopleHandlers) => {
@@ -90,17 +83,12 @@ describe('people store', () => {
       return unsubscribe
     })
     setBackend(makeMockBackend({ subscribePeople }))
-    signInAs(role)
+    signInAs(role, id)
     const people = usePeopleStore()
     people.start()
     return { people, subscribePeople, unsubscribe, handlers: () => handlers }
   }
 
-  it('asks for the roster topic only as owner/team', () => {
-    expect(wire('client').subscribePeople).toHaveBeenCalledWith(expect.any(Object), { members: false })
-    setActivePinia(createPinia())
-    expect(wire('team').subscribePeople).toHaveBeenCalledWith(expect.any(Object), { members: true })
-  })
 
   it('start is idempotent and stop tears down', () => {
     const { people, subscribePeople, unsubscribe } = wire('client')
@@ -132,6 +120,40 @@ describe('people store', () => {
       ['u3', true],
       ['u2', false],
     ])
+  })
+
+  it('the roster is every member, flagged online, plus anyone online not yet listed', () => {
+    const { people, handlers } = wire('client', 'u3')
+    people.members = [...members]
+    handlers().onPresence!({
+      version: 1,
+      users: [
+        { id: 'u3', name: 'Client', role: 'client' },
+        { id: 'u9', name: 'New', role: 'team' },
+      ],
+    })
+    expect(people.roster.map((m) => [m.id, m.online])).toEqual([
+      ['u1', false],
+      ['u2', false],
+      ['u3', true],
+      ['u4', false],
+      ['u5', false],
+      ['u9', true],
+    ])
+    expect(people.roster.find((m) => m.id === 'u9')).toMatchObject({ email: '', disabled: false })
+  })
+
+  it('invite sends the optional name, and none when it is blank', async () => {
+    const invite = vi.fn().mockResolvedValue({ link: 'http://x/__c11n/auth/#t=a', expiresAt: '' })
+    setBackend(makeMockBackend({ invite }))
+    signInAs('owner')
+    const people = usePeopleStore()
+
+    await people.invite('ann@example.com', 'team', '  Ann Lee ')
+    expect(invite).toHaveBeenLastCalledWith('ann@example.com', 'team', 'Ann Lee')
+
+    await people.invite('ann@example.com', 'team', '   ')
+    expect(invite.mock.calls[1]).toEqual(['ann@example.com', 'team'])
   })
 
   it('revoke marks the row revoked without refetching', async () => {
@@ -172,7 +194,7 @@ describe('PeopleDialog.vue', () => {
     const people = usePeopleStore()
     people.online = [
       { id, name: `My ${role}`, role },
-      { id: 'u9', name: 'Ana', role: 'client' },
+      { id: 'u4', name: 'Boss', role: 'owner' },
     ]
     people.openDialog()
     wrapper = mount(PeopleDialog, { global: { plugins: [pinia] } })
@@ -191,20 +213,36 @@ describe('PeopleDialog.vue', () => {
       .map((row) => row.attributes('data-member-email') ?? '')
   }
 
-  it('every role sees who is online, me marked', async () => {
-    const { wrapper } = await mountAs('client')
-    const rows = wrapper.findAll('.c11n-online-user')
-    expect(rows.map((r) => r.find('.c11n-online-name').text())).toEqual(['My client', 'Ana'])
-    expect(rows[0].find('.c11n-online-you').exists()).toBe(true)
-  })
-
-  it('a client sees no Invite or Members and never asks for the roster', async () => {
+  it('every role sees every member once, emails included, online ones badged; me, owners, online, active, revoked', async () => {
     for (const role of ['client', 'agent'] as Role[]) {
       setActivePinia((pinia = createPinia()))
-      const { mock, wrapper: w } = await mountAs(role)
+      const { mock, wrapper: w } = await mountAs(role, {}, 'u3')
+      expect(mock.listMembers).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(w.findAll('.c11n-member')).toHaveLength(5))
+      const rows = w.findAll('.c11n-member')
+      expect(rows.map((r) => r.attributes('data-user-id'))).toEqual(['u3', 'u1', 'u4', 'u2', 'u5'])
+      expect(rows.map((r) => r.find('.c11n-member-email').text())).toEqual([
+        'client@example.com',
+        'me@example.com',
+        'boss@example.com',
+        'team@example.com',
+        'gone@example.com',
+      ])
+      const badged = rows.filter((r) => r.find('.c11n-avatar-online').exists())
+      expect(badged.map((r) => r.attributes('data-user-id'))).toEqual(['u3', 'u4'])
+      expect(w.find('[data-user-id="u3"] .c11n-member-you').exists()).toBe(true)
+      w.unmount()
+      wrapper = null
+    }
+  })
+
+  it('a client or agent sees no Invite form and no Revoke', async () => {
+    for (const role of ['client', 'agent'] as Role[]) {
+      setActivePinia((pinia = createPinia()))
+      const { wrapper: w } = await mountAs(role, {}, 'u3')
+      await vi.waitFor(() => expect(w.findAll('.c11n-member')).toHaveLength(5))
       expect(w.find('.c11n-invite').exists()).toBe(false)
-      expect(w.find('.c11n-members').exists()).toBe(false)
-      expect(mock.listMembers).not.toHaveBeenCalled()
+      expect(revocable(w)).toEqual([])
       w.unmount()
       wrapper = null
     }
@@ -220,21 +258,6 @@ describe('PeopleDialog.vue', () => {
     expect(optionTexts(owner.wrapper)).toEqual(['team', 'client', 'owner'])
   })
 
-  it('sends the optional name with the invite, and none when it is blank', async () => {
-    const invite = vi.fn().mockResolvedValue({ link: 'http://x/__c11n/auth/#t=a', expiresAt: '' })
-    const { wrapper } = await mountAs('owner', { invite })
-
-    await wrapper.find('.c11n-invite-email').setValue('ann@example.com')
-    await wrapper.find('.c11n-invite-name').setValue('  Ann Lee ')
-    await wrapper.find('.c11n-invite-form').trigger('submit')
-    await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(1))
-    expect(invite).toHaveBeenLastCalledWith('ann@example.com', 'team', 'Ann Lee')
-
-    await wrapper.find('.c11n-invite-name').setValue('   ')
-    await wrapper.find('.c11n-invite-form').trigger('submit')
-    await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(2))
-    expect(invite.mock.calls[1]).toEqual(['ann@example.com', 'team'])
-  })
 
   it('creating an invite shows the returned link; Copy copies it', async () => {
     const link = 'http://127.0.0.1:18080/__c11n/auth/#t=abc'
@@ -251,9 +274,12 @@ describe('PeopleDialog.vue', () => {
     expect(mock.invite).toHaveBeenCalledWith('client@example.com', 'client')
     expect((wrapper.find('.c11n-invite-link').element as HTMLInputElement).value).toBe(link)
 
-    await wrapper.find('.c11n-invite-copy').trigger('click')
+    const copy = () => wrapper.find('.c11n-invite-copy')
+    expect(copy().find('.lucide-clipboard-copy').exists()).toBe(true)
+    await copy().trigger('click')
     expect(writeText).toHaveBeenCalledWith(link)
-    await vi.waitFor(() => expect(wrapper.find('.c11n-invite-copy').text()).toBe('Copied'))
+    await vi.waitFor(() => expect(copy().find('.lucide-clipboard-check').exists()).toBe(true))
+    expect(copy().find('.lucide-clipboard-copy').exists()).toBe(false)
   })
 
   it('shows the server message when the invite is refused', async () => {

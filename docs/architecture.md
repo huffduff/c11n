@@ -192,8 +192,8 @@ Passwordless, proxy-enforced (ADR 0006; roles per ADR 0008):
   Renewal validates the token first, so a revoked session is never extended;
   the old token keeps its own `exp`, so revoke is the kill switch rather than
   renewal.
-- **Revoke (6.9).** Owner/team see a **Members** list in the People dialog and can
-  revoke a member (`POST /api/c11n/members/{id}/revoke`, same-origin JSON):
+- **Revoke (6.9).** Every member sees the **Members** list in the People
+  dialog; owner/team can revoke a member (`POST /api/c11n/members/{id}/revoke`, same-origin JSON):
   one targeted UPDATE rotates the target's `tokenKey` (every session dies at
   once) and sets `disabled`, then the route re-reads the row and refuses to
   report 200 unless both took. It also **closes the target's open realtime
@@ -255,7 +255,7 @@ Key mechanics:
     so a page load or PocketBase's 30-minute reconnect is not a leave;
     revoke and logout remove them at once. In memory, which is correct
     because one process serves one site (ADR 0005, ADR 0011).
-  - `c11n/members`, owner/team: one roster row after an invite (route),
+  - `c11n/members`, every role: one roster row after an invite (route),
     a revoke or a users record save. `c11n invite` writes the database
     out of process, so its users appear on the next People dialog open.
   PocketBase does not check custom topics; the subscribe hook drops one the
@@ -265,8 +265,9 @@ Key mechanics:
   left/centre/right; top/bottom only on a phone), remembered in the one
   `localStorage` key the overlay owns (ADR 0004). Shows the unresolved count,
   an overlapping stack of the others online (initials avatars, no images or
-  third-party requests) that opens the **People** dialog (online list; for
-  owner/team also invite and the roster with revoke), and my own avatar,
+  third-party requests) that opens the **People** dialog (every member,
+  emails included, with an online badge on the avatar; for owner/team also
+  invite and revoke), and my own avatar,
   whose menu holds Sign out.
 - **Positioning:** [`@floating-ui/dom`](https://floating-ui.com/) for
   composer/popover placement; pins reposition on scroll/resize/mutation via a

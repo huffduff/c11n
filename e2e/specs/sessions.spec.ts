@@ -144,14 +144,17 @@ test.describe('6.9 revoke', () => {
     await ctxB.close()
   })
 
-  test('a client sees no Members panel (the UI half of "cannot revoke")', async ({ page }) => {
-    const client = await createUser(undefined, 'No Panel Client', 'client')
+  test('a client sees the members but no Revoke (the UI half of "cannot revoke")', async ({ page }) => {
+    const client = await createUser(undefined, 'No Revoke Client', 'client')
+    const other = await createUser(undefined, 'No Revoke Other', 'client')
     await signInAs(page, client.email, 'client')
     await page.goto(creds.baseUrl + '/')
     const people = await openPeople(page)
 
-    await expect(people.locator('.c11n-online')).toBeVisible()
-    await expect(people.locator('.c11n-members')).toHaveCount(0)
+    const row = people.locator(`.c11n-member[data-member-email="${other.email}"]`)
+    await expect(row).toBeVisible()
+    await expect(row.locator('.c11n-member-email')).toHaveText(other.email)
+    await expect(people.locator('.c11n-member-revoke')).toHaveCount(0)
   })
 
   test('revoke kills the unused link, blocks the claim, and a re-invite clears it', async ({
@@ -248,13 +251,13 @@ test.describe('6.9 revoke', () => {
     expect((await revokeAs(request, team.token, otherTeam.id)).status).toBe(403)
     expect((await revokeAs(request, team.token, owner.id)).status).toBe(403)
 
-    // client → nobody; and no member list either.
+    // client → nobody; but every member may read the list.
     const clientVictim = await createUser(undefined, 'Client Revoke Victim', 'client')
     expect((await revokeAs(request, clientActor.token, clientVictim.id)).status).toBe(403)
 
     expect((await membersAs(request, owner.token)).status).toBe(200)
     expect((await membersAs(request, team.token)).status).toBe(200)
-    expect((await membersAs(request, clientActor.token)).status).toBe(403)
+    expect((await membersAs(request, clientActor.token)).status).toBe(200)
     expect((await membersAs(request, null)).status).toBe(401)
   })
 

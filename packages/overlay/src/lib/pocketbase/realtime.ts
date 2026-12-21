@@ -102,7 +102,7 @@ export function realtime(client: Client, projects: Projects): Realtime {
       }
     },
 
-    subscribePeople(handlers, { members }) {
+    subscribePeople(handlers) {
       const subs = subscriptions()
 
       // The server answers a presence subscription with the current list and
@@ -120,15 +120,12 @@ export function realtime(client: Client, projects: Projects): Realtime {
         'presence',
       )
 
-      // Owner/team only: the server refuses the topic to anyone else.
-      if (members) {
-        subs.add(
-          pb.realtime.subscribe(TOPIC_MEMBERS, (data: PbRecord) => {
-            if (data.member) handlers.onMember?.(toMember(data.member))
-          }),
-          'members',
-        )
-      }
+      subs.add(
+        pb.realtime.subscribe(TOPIC_MEMBERS, (data: PbRecord) => {
+          if (data.member) handlers.onMember?.(toMember(data.member))
+        }),
+        'members',
+      )
 
       return () => subs.stopAll()
     },

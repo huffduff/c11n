@@ -17,14 +17,14 @@ import (
 // the collection events:
 //
 //	c11n/presence  every member: who has an overlay open right now
-//	c11n/members   owner/team: one roster row each time it changes
+//	c11n/members   every member: one roster row each time it changes
 //
 // PocketBase does not check custom topics at all (any client may subscribe to
 // any name that is not a collection), so the subscribe hook below is their
 // access control. A topic the caller may not hear is dropped from the list,
 // not refused with the whole request: the SDK re-sends every subscription in
-// one POST, so a team member demoted to client would otherwise lose the
-// comment stream along with the roster on the next reconnect.
+// one POST, so a revoked or role-less caller would otherwise turn a dropped
+// topic into a failed comment stream.
 const (
 	topicPrefix   = "c11n/"
 	topicPresence = topicPrefix + "presence"
@@ -84,8 +84,8 @@ func (h *Hooks) registerRealtimeHooks(app core.App) {
 func topicOf(sub string) string { return strings.SplitN(sub, "?", 2)[0] }
 
 // mayHear reports whether the caller may subscribe to topic. Collection
-// topics are PocketBase's to check; a c11n topic needs a signed-in member
-// (c11n/members: owner or team), and an unknown c11n topic is nobody's.
+// topics are PocketBase's to check; a c11n topic needs a signed-in member,
+// and an unknown c11n topic is nobody's.
 func mayHear(e *core.RequestEvent, topic string) bool {
 	if !strings.HasPrefix(topic, topicPrefix) {
 		return true
@@ -97,13 +97,13 @@ func mayHear(e *core.RequestEvent, topic string) bool {
 	if superuser {
 		return true
 	}
-	if user == nil || user.GetBool("disabled") || user.GetString("role") == "" {
-		return false
-	}
-	return topic != topicMembers || managesMembers(user.GetString("role"))
+	return isMember(user)
 }
 
-func managesMembers(role string) bool { return role == "owner" || role == "team" }
+// isMember is a signed-in, non-revoked user with a role.
+func isMember(user *core.Record) bool {
+	return user != nil && !user.GetBool("disabled") && user.GetString("role") != ""
+}
 
 // syncPresence counts a client once it subscribes to c11n/presence, and stops
 // counting it if a later subscription list drops the topic. The SDK re-sends
@@ -133,13 +133,13 @@ func (h *Hooks) syncPresence(e *core.RealtimeSubscribeRequestEvent) {
 	}
 }
 
-// broadcastMember tells owner/team subscribers about one roster row. The role
-// is re-read per subscriber: a client's auth record is a snapshot from when
-// it subscribed, and an owner may have demoted that member since.
+// broadcastMember tells every member subscriber about one roster row. The
+// subscriber is re-read: a client's auth record is a snapshot from when it
+// subscribed, and it may have been revoked since.
 func (h *Hooks) broadcastMember(app core.App, member *core.Record) {
 	broadcast(app, topicMembers, map[string]any{"member": memberOf(member)}, func(auth *core.Record) bool {
 		fresh, err := app.FindRecordById("users", auth.Id)
-		return err == nil && !fresh.GetBool("disabled") && managesMembers(fresh.GetString("role"))
+		return err == nil && isMember(fresh)
 	})
 }
 

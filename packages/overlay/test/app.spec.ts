@@ -85,9 +85,9 @@ describe('App.vue auth states', () => {
 
     expect(wrapper.find('.c11n-signin-chip').exists()).toBe(false)
     expect(wrapper.find('.c11n-self-toggle').attributes('aria-label')).toBe('Account: Tom')
-    expect(wrapper.find('.c11n-signout').exists()).toBe(false)
-    await wrapper.find('.c11n-self-toggle').trigger('click')
-    expect(wrapper.find('.c11n-signout').exists()).toBe(true)
+    // A native popover the avatar toggles; the browser shows and hides it.
+    expect(wrapper.find('.c11n-self-toggle').attributes('popovertarget')).toBe('c11n-self-menu')
+    expect(wrapper.find('#c11n-self-menu[popover] .c11n-signout').exists()).toBe(true)
   })
 
   it('signed in: subscribes to presence and stops on unmount', async () => {

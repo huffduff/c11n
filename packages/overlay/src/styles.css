@@ -251,37 +251,99 @@
   background: rgba(255, 255, 255, 0.28);
 }
 
+/* --- Menus (lib/menu.ts) -------------------------------------------------
+   Native popovers in the top layer: undo the UA's centred, inset-0
+   placement; floating-ui sets left/top (fixed strategy) against the toggle. */
+
+.c11n-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid #e2e2ea;
+  border-radius: 8px;
+  background: #fff;
+  color: #1a1a1a;
+  font: inherit;
+  font-size: 12px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+}
+
+/* Hidden until floating-ui has placed it, so it never flashes at the top
+   left of the viewport. */
+.c11n-menu:not([data-placed]) {
+  visibility: hidden;
+}
+
+.c11n-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.c11n-menu-item:hover:not(:disabled),
+.c11n-menu-item:focus-visible {
+  background: #f2f2f7;
+  outline: none;
+}
+
+.c11n-menu-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.c11n-menu-item-danger {
+  color: #a33;
+}
+
+.c11n-menu-prompt {
+  margin: 0;
+  padding: 6px 8px 8px;
+  max-width: 220px;
+  overflow-wrap: anywhere;
+}
+
+.c11n-menu-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 4px 4px;
+}
+
+.c11n-menu-actions .c11n-btn {
+  padding: 5px 10px;
+}
+
 /* --- Self menu ----------------------------------------------------------- */
 
 .c11n-self {
-  position: relative;
   display: inline-flex;
 }
 
+/* `display` only while open: an author `display` would beat the UA's
+   `[popover]:not(:popover-open) { display: none }` and keep it on screen. */
 .c11n-self-menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 10px);
-  display: flex;
-  flex-direction: column;
   gap: 2px;
   min-width: 180px;
   max-width: 260px;
   padding: 12px;
+  border: 0;
   border-radius: 12px;
-  background: #fff;
-  color: #1a1a1a;
+  font-size: inherit;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
 }
 
-.c11n-toolbar[data-dock^='top'] .c11n-self-menu {
-  top: calc(100% + 10px);
-  bottom: auto;
-}
-
-.c11n-toolbar[data-dock$='left'] .c11n-self-menu {
-  right: auto;
-  left: 0;
+.c11n-self-menu:popover-open {
+  display: flex;
+  flex-direction: column;
 }
 
 .c11n-self-name {
@@ -1146,6 +1208,46 @@
 
 .c11n-member-disabled {
   opacity: 0.65;
+}
+
+.c11n-member-menu-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b6b80;
+  cursor: pointer;
+}
+
+.c11n-member-menu-toggle:hover:not(:disabled) {
+  background: #f2f2f7;
+  color: #1a1a2e;
+}
+
+/* No actions for this member: a faded, inert icon, so the column still lines
+   up but nothing invites a click. */
+.c11n-member-menu-toggle:disabled {
+  color: #c8c8d2;
+  cursor: default;
+}
+
+.c11n-member-menu-toggle:focus-visible {
+  outline: 2px solid #4f6df5;
+  outline-offset: 1px;
+}
+
+.c11n-btn-danger {
+  background: #a33;
+}
+
+.c11n-btn-danger:hover:not(:disabled) {
+  background: #8a2a2a;
 }
 
 .c11n-member-disabled-tag {

@@ -3,15 +3,16 @@
 // unresolved badge, who else is online (opens People), and my own avatar (a
 // menu with Sign out). Dragging the handle snaps the bar to one of six docks
 // (lib/dock.ts); the DOM wiring for comment mode stays in App.vue.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import Avatar from './Avatar.vue'
 import { useCommentsStore } from '../stores/comments'
 import { usePeopleStore } from '../stores/people'
 import { useSessionStore } from '../stores/session'
 import { useUiStore } from '../stores/ui'
 import { canComment } from '../lib/permissions'
-import { nearestDock, stepDock, type Dock } from '../lib/dock'
+import { nearestDock, stepDock, type Dock, type DockAlign, type DockEdge } from '../lib/dock'
 import { paintableViewport } from '../lib/pins'
+import { hideMenu, useMenuPopover } from '../lib/menu'
 import { storeToRefs } from 'pinia'
 
 import { GripVertical, UserPlus, Plus, TagPlus, MessageSquarePlus, MessagesSquare } from '@lucide/vue'
@@ -32,8 +33,7 @@ const ui = useUiStore()
 const { mobile, effectiveDock } = storeToRefs(ui);
 
 const bar = ref<HTMLElement | null>(null)
-const self = ref<HTMLElement | null>(null)
-const menuOpen = ref(false)
+const selfMenu = useTemplateRef('selfMenu')
 
 function toggleMode() {
   if (mode.value === 'pick') comments.exitPickMode()
@@ -41,13 +41,11 @@ function toggleMode() {
 }
 
 function openPeople() {
-  menuOpen.value = false
   comments.exitPickMode()
   people.openDialog()
 }
 
 function editName() {
-  menuOpen.value = false
   comments.exitPickMode()
   session.editName()
 }
@@ -58,21 +56,25 @@ const peopleLabel = computed(() => {
 })
 
 // ---- Self menu ------------------------------------------------------------
+// A native popover (lib/menu.ts): the browser handles outside clicks, Esc and
+// focus return. It opens away from the screen edge the bar is docked to, and
+// lines up with the bar's inner end.
 
-function onOutsidePointer(event: PointerEvent) {
-  if (self.value && !event.composedPath().includes(self.value)) menuOpen.value = false
-}
-
-watch(menuOpen, (open) => {
-  if (open) window.addEventListener('pointerdown', onOutsidePointer, true)
-  else window.removeEventListener('pointerdown', onOutsidePointer, true)
+const selfMenuPopover = useMenuPopover({
+  offset: 10,
+  placement: () => {
+    const [edge, align] = effectiveDock.value.split('-') as [DockEdge, DockAlign]
+    const side = edge === 'top' ? 'bottom' : 'top'
+    const end = align === 'left' ? 'start' : 'end'
+    return `${side}-${end}` as const
+  },
 })
 
 // Entering comment mode puts a layer over the page; the menu should not float
 // above it.
 watch(mode,
   () => {
-    menuOpen.value = false
+    hideMenu(selfMenu.value)
   },
 )
 
@@ -121,7 +123,7 @@ function onGripMove(event: PointerEvent) {
     const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY)
     if (distance < DRAG_THRESHOLD_PX) return
     drag.moved = true
-    menuOpen.value = false
+    hideMenu(selfMenu.value)
   }
   const vp = paintableViewport(document)
   const left = clamp(event.clientX - drag.offsetX, 0, Math.max(0, vp.width - drag.width))
@@ -153,9 +155,6 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
 }
 
-onBeforeUnmount(() => {
-  window.removeEventListener('pointerdown', onOutsidePointer, true)
-})
 
 const barStyle = computed(() => {
   const p = dragPosition.value
@@ -259,31 +258,48 @@ const barStyle = computed(() => {
       <UserPlus v-else :size="16" aria-hidden="true"></UserPlus>
     </button>
 
-    <div v-if="me" ref="self" class="c11n-self">
+    <div v-if="me" class="c11n-self">
       <button
         class="c11n-self-toggle"
         type="button"
+        popovertarget="c11n-self-menu"
+        aria-controls="c11n-self-menu"
         aria-haspopup="menu"
-        :aria-expanded="menuOpen"
         :aria-label="`Account: ${me.name}`"
-        @click="menuOpen = !menuOpen"
       >
         <Avatar :id="me.id" :name="me.name" :email="me.email" />
       </button>
       <div
-        v-if="menuOpen"
-        class="c11n-self-menu"
+        id="c11n-self-menu"
+        ref="selfMenu"
+        class="c11n-menu c11n-self-menu"
+        popover="auto"
         role="menu"
         :aria-label="me.name"
-        @keydown.escape.stop="menuOpen = false"
+        @toggle="selfMenuPopover.onToggle"
+        @keydown="selfMenuPopover.onKeydown"
       >
         <div class="c11n-self-name">{{ me.name }}</div>
         <div class="c11n-self-email">{{ me.email }}</div>
         <div class="c11n-self-role">{{ me.role }}</div>
-        <button class="c11n-self-edit-name" type="button" role="menuitem" @click="editName">
+        <button
+          class="c11n-self-edit-name"
+          type="button"
+          role="menuitem"
+          popovertarget="c11n-self-menu"
+          popovertargetaction="hide"
+          @click="editName"
+        >
           Edit name
         </button>
-        <button class="c11n-signout" type="button" role="menuitem" @click="session.logout()">
+        <button
+          class="c11n-signout"
+          type="button"
+          role="menuitem"
+          popovertarget="c11n-self-menu"
+          popovertargetaction="hide"
+          @click="session.logout()"
+        >
           Sign out
         </button>
       </div>

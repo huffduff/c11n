@@ -6,8 +6,9 @@
 // supplies the focus trap, Esc and the inert background. The server enforces
 // every rule shown here (ADR 0008); hiding a control is courtesy only.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
-import { X, Send, ClipboardCopy, ClipboardCheck } from '@lucide/vue'
+import { X, Send, ClipboardCopy, ClipboardCheck, EllipsisVertical } from '@lucide/vue'
 import Avatar from './Avatar.vue'
+import { useMenuPopover } from '../lib/menu'
 import { usePeopleStore } from '../stores/people'
 import { useSessionStore } from '../stores/session'
 import type { Role, RosterEntry } from '../lib/types'
@@ -82,6 +83,38 @@ onBeforeUnmount(() => {
   const el = dialog.value
   if (el && el.open) el.close()
 })
+
+/**
+ * Per-member action menu (lib/menu.ts): in the top layer it sits above this
+ * modal dialog and is not clipped by the scrolling list. Add new actions to
+ * the menu and to `hasActions`; a one-click item closes the menu itself with
+ * `popovertargetaction="hide"`. Revoke instead swaps the items for its
+ * Confirm/Cancel step in place.
+ */
+function hasActions(m: RosterEntry): boolean {
+  return people.canRevoke(m)
+}
+
+function menuId(m: RosterEntry): string {
+  return `c11n-member-menu-${m.id}`
+}
+
+const memberMenu = useMenuPopover()
+
+function onMenuToggle(event: Event, m: RosterEntry) {
+  memberMenu.onToggle(event)
+  // However the menu closed (Cancel, Esc, light dismiss, another row's menu),
+  // an armed revoke must not outlive the only place that shows it.
+  if ((event as ToggleEvent).newState === 'open') return
+  if (confirmingRevokeId.value === m.id && revokingId.value !== m.id) people.cancelRevoke()
+}
+
+/** Arms the two-step revoke; the menu then shows Confirm/Cancel in place. */
+async function startRevoke(m: RosterEntry) {
+  await people.revoke(m)
+  await nextTick()
+  dialog.value?.querySelector<HTMLElement>(`#${menuId(m)} .c11n-member-revoke-confirm`)?.focus()
+}
 
 // Esc fires `cancel`; let the store close it so state and DOM stay in step.
 function onCancel(event: Event) {
@@ -235,35 +268,66 @@ async function copyInvite() {
             </span>
             <span v-if="m.disabled" class="c11n-member-disabled-tag">revoked</span>
             <span v-else class="c11n-member-role">{{ m.role }}</span>
-            <template v-if="people.canRevoke(m)">
-              <template v-if="confirmingRevokeId === m.id">
-                <button
-                  class="c11n-btn c11n-member-revoke-confirm"
-                  type="button"
-                  :disabled="revokingId === m.id"
-                  @click="people.revoke(m)"
-                >
-                  {{ revokingId === m.id ? 'Revoking…' : 'Confirm' }}
-                </button>
-                <button
-                  class="c11n-btn c11n-btn-ghost c11n-member-revoke-cancel"
-                  type="button"
-                  :disabled="revokingId === m.id"
-                  @click="people.cancelRevoke()"
-                >
-                  Cancel
-                </button>
-              </template>
+            <!-- <template> -->
               <button
-                v-else
-                class="c11n-btn c11n-btn-ghost c11n-member-revoke"
+                class="c11n-member-menu-toggle"
                 type="button"
-                :disabled="!!revokingId"
-                @click="people.revoke(m)"
+                :disabled="!hasActions(m)"
+                :popovertarget="menuId(m)"
+                :aria-controls="menuId(m)"
+                aria-haspopup="menu"
+                :aria-label="`Actions for ${m.name}`"
               >
-                Revoke
+                <EllipsisVertical :size="16" />
               </button>
-            </template>
+              <div
+                :id="menuId(m)"
+                class="c11n-menu c11n-member-menu"
+                popover="auto"
+                role="menu"
+                :aria-label="`Actions for ${m.name}`"
+                @toggle="onMenuToggle($event, m)"
+                @keydown="memberMenu.onKeydown"
+              >
+                <template v-if="confirmingRevokeId === m.id">
+                  <p class="c11n-menu-prompt">Revoke access for {{ m.name }}?</p>
+                  <div class="c11n-menu-actions">
+                    <button
+                      class="c11n-btn c11n-btn-ghost c11n-member-revoke-cancel"
+                      type="button"
+                      role="menuitem"
+                      :popovertarget="menuId(m)"
+                      popovertargetaction="hide"
+                      :disabled="revokingId === m.id"
+                      @click="people.cancelRevoke()"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      class="c11n-btn c11n-btn-danger c11n-member-revoke-confirm"
+                      type="button"
+                      role="menuitem"
+                      :disabled="revokingId === m.id"
+                      @click="people.revoke(m)"
+                    >
+                      {{ revokingId === m.id ? 'Revoking…' : 'Revoke' }}
+                    </button>
+                  </div>
+                </template>
+                <template v-else>
+                  <button
+                    v-if="people.canRevoke(m)"
+                    class="c11n-menu-item c11n-menu-item-danger c11n-member-revoke"
+                    type="button"
+                    role="menuitem"
+                    :disabled="!!revokingId"
+                    @click="startRevoke(m)"
+                  >
+                    Revoke
+                  </button>
+                </template>
+              </div>
+            <!-- </template> -->
           </li>
         </ul>
       </section>

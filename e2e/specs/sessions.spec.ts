@@ -120,6 +120,7 @@ test.describe('6.9 revoke', () => {
     await expect(row.locator('.c11n-member-role')).toHaveText('client')
 
     // Two-step: the first click only arms the confirm.
+    await row.locator('.c11n-member-menu-toggle').click()
     await row.locator('.c11n-member-revoke').click()
     await expect(row.locator('.c11n-member-revoke-confirm')).toBeVisible()
     await row.locator('.c11n-member-revoke-confirm').click()

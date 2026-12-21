@@ -481,13 +481,16 @@ describe('Toolbar.vue people and self menu', () => {
     expect(usePeopleStore().dialogOpen).toBe(true)
   })
 
-  it('Edit name in my menu opens the name dialog', async () => {
+  // The menu is a native popover: the browser opens and closes it, and the
+  // test DOM implements neither, so these pin the wiring that drives it.
+  it('Edit name in my menu opens the name dialog and closes the menu', async () => {
     signInAs('client')
     const w = mountToolbar()
-    await w.find('.c11n-self-toggle').trigger('click')
-    await w.find('.c11n-self-edit-name').trigger('click')
+    const item = w.find('#c11n-self-menu .c11n-self-edit-name')
+    expect(item.attributes('popovertarget')).toBe('c11n-self-menu')
+    expect(item.attributes('popovertargetaction')).toBe('hide')
+    await item.trigger('click')
     expect(useSessionStore().nameDialogOpen).toBe(true)
-    expect(w.find('.c11n-self-menu').exists()).toBe(false)
   })
 
   it('my avatar opens a menu with name, email and Sign out', async () => {
@@ -495,10 +498,12 @@ describe('Toolbar.vue people and self menu', () => {
     const session = useSessionStore()
     const logout = vi.spyOn(session, 'logout').mockResolvedValue(undefined)
     const w = mountToolbar()
-    expect(w.find('.c11n-self-menu').exists()).toBe(false)
 
-    await w.find('.c11n-self-toggle').trigger('click')
-    const menu = w.find('.c11n-self-menu')
+    const toggle = w.find('.c11n-self-toggle')
+    expect(toggle.attributes('popovertarget')).toBe('c11n-self-menu')
+    const menu = w.find('#c11n-self-menu')
+    expect(menu.attributes('popover')).toBe('auto')
+    expect(menu.attributes('role')).toBe('menu')
     expect(menu.text()).toContain('My client')
     expect(menu.text()).toContain('client@example.com')
     await menu.find('.c11n-signout').trigger('click')

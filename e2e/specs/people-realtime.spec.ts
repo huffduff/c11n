@@ -116,6 +116,7 @@ test('the roster updates live for everyone; a client cannot revoke', async ({ br
 
     const acting = await openPeople(o.page)
     const actingRow = acting.locator(`.c11n-member[data-member-email="${target.email}"]`)
+    await actingRow.locator('.c11n-member-menu-toggle').click()
     await actingRow.locator('.c11n-member-revoke').click()
     await actingRow.locator('.c11n-member-revoke-confirm').click()
 

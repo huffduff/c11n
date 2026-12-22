@@ -183,6 +183,11 @@ jobs:
           go-version-file: .tool-versions
           cache-dependency-path: go.sum
 
+      # Before the binary build: fetch-tools.sh builds the overlay (vite) that
+      # the binary //go:embed-s.
+      - name: Install dependencies
+        run: npm ci
+
       # .tools/c11n is a ~30 s build. Cache it on the sources that change the
       # binary (module graph, every .go file, and the embedded sign-in page and
       # overlay sources); fetch-tools.sh
@@ -251,9 +256,6 @@ jobs:
       # PocketBases, no browser.
       - name: Backups (settings + local round trip)
         run: node scripts/check-backups.mjs
-
-      - name: Install dependencies
-        run: npm ci
 
       # Chromium runs every spec; WebKit runs the mobile (6.7) and error-beacon
       # (6.8) projects, which is the engine the client's phones actually use.

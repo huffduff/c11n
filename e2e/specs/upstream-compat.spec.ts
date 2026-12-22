@@ -252,13 +252,15 @@ const REALTIME_PATH = '/__c11n/pb/api/realtime'
 interface Network {
   failed: string[]
   abortedSse: string[]
-  /** Comment-list GETs cancelled by a navigation (see collectNetwork). */
+  /** Per-page comment-list GETs cancelled by a navigation (see collectNetwork). */
   abortedCommentLists: string[]
+  /** The project-wide list (toolbar total) cancelled the same way. */
+  abortedProjectLists: string[]
   realtimeStreams: number
 }
 
 function collectNetwork(page: Page): Network {
-  const net: Network = { failed: [], abortedSse: [], abortedCommentLists: [], realtimeStreams: 0 }
+  const net: Network = { failed: [], abortedSse: [], abortedCommentLists: [], abortedProjectLists: [], realtimeStreams: 0 }
   page.on('response', (res) => {
     if (res.url().includes(REALTIME_PATH) && res.status() === 200) net.realtimeStreams++
     if (res.url().startsWith(REVIEW_ORIGIN) && res.status() >= 400) {
@@ -275,13 +277,17 @@ function collectNetwork(page: Page): Network {
     // Since ADR 0010 the overlay loads a comment list per route, and a
     // navigation that leaves the route cancels the still-running GET
     // (net::ERR_ABORTED, decided by the renderer, never by the proxy). Count
-    // them separately and only fail the run on anything else.
+    // them separately and only fail the run on anything else. The overlay
+    // also loads the project-wide list (no `path` filter) once per document
+    // for the toolbar's total; a document load can cancel that one too, so it
+    // is bucketed on its own and the per-page bound below stays exact.
     if (
       req.failure()?.errorText === 'net::ERR_ABORTED' &&
       req.method() === 'GET' &&
       req.url().includes('/api/collections/comments/records')
     ) {
-      net.abortedCommentLists.push(entry)
+      if (decodeURIComponent(req.url()).includes('path =')) net.abortedCommentLists.push(entry)
+      else net.abortedProjectLists.push(entry)
       return
     }
     net.failed.push(entry)
@@ -544,7 +550,8 @@ test.describe('realworld upstream compatibility', () => {
       console.log(
         `[compat ${route.label}] overlay realtime streams: ${net.realtimeStreams} established ` +
           `(${streamsBefore} at the sign-in baseline), ${net.abortedSse.length} aborted by navigation, ` +
-          `${net.abortedCommentLists.length} comment-list loads cancelled by navigation`,
+          `${net.abortedCommentLists.length} comment-list loads cancelled by navigation, ` +
+          `${net.abortedProjectLists.length} project-list loads cancelled`,
       )
       await expect
         .poll(() => net.realtimeStreams, {
@@ -567,6 +574,12 @@ test.describe('realworld upstream compatibility', () => {
       expect(
         net.abortedCommentLists.length,
         `comment-list loads cancelled by navigation on ${route.path}`,
+      ).toBeLessThanOrEqual(1)
+      // The project-wide list is loaded once per document (sign-in), never per
+      // navigation, so this route's one document load cancels at most one.
+      expect(
+        net.abortedProjectLists.length,
+        `project-list loads cancelled on ${route.path}`,
       ).toBeLessThanOrEqual(1)
       // The one exclusion collectNetwork() grants is the overlay's own
       // EventSource aborting on a document load. This route performs exactly
@@ -829,7 +842,8 @@ test.describe('realworld upstream compatibility', () => {
     await expect(page.locator(ARTICLE_ANCHOR)).toBeVisible()
     const BODY = 'compat: this comment belongs to the article route'
     await commentOn(page, ARTICLE_ANCHOR, BODY)
-    await expect(page.locator('.c11n-badge')).toHaveText('1')
+    await expect(page.locator('.c11n-badge-page')).toHaveText('1')
+    await expect(page.locator('.c11n-badge-total')).toHaveText('1')
 
     // ADR 0010: the stored key IS the hash route, not `/`.
     await expect.poll(async () => (await listComments()).length).toBe(1)
@@ -843,14 +857,16 @@ test.describe('realworld upstream compatibility', () => {
     // Another hash route: a different page, so its own (empty) comment list.
     await page.goto('/#/')
     await expect(page.locator('[data-testid=article-preview]').first()).toBeVisible()
-    await expect(page.locator('.c11n-badge'), 'the article comment must not follow you to /#/').toHaveCount(0, {
+    await expect(page.locator('.c11n-badge-page'), 'the article comment must not follow you to /#/').toHaveText('0', {
       timeout: 2_000,
     })
+    // ...but it is still counted in the project total.
+    await expect(page.locator('.c11n-badge-total')).toHaveText('1')
 
     await page.goto(PROFILE_PATH)
     await expect(page.locator('.profile-page h4')).toBeVisible()
-    await expect(page.locator('.c11n-badge'), `the article comment must not follow you to ${PROFILE_PATH}`).toHaveCount(
-      0,
+    await expect(page.locator('.c11n-badge-page'), `the article comment must not follow you to ${PROFILE_PATH}`).toHaveText(
+      '0',
       { timeout: 2_000 },
     )
     expect(mocked.unmocked, 'API requests with no mock on the hash-route pages').toEqual([])

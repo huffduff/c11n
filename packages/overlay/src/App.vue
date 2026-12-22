@@ -48,6 +48,9 @@ watch(isAuthed,
   (authed) => {
     if (authed) {
       comments.setPath(normalizePath(location.href))
+      // The project-wide list feeds the toolbar's total; realtime keeps it
+      // current, and opening the sidebar refreshes it.
+      comments.loadSidebar()
       stopNav = onNavigate((path) => comments.setPath(path))
       comments.startRealtime()
       people.start()
@@ -77,10 +80,14 @@ watch(
 )
 
 // Sidebar opening triggers the project-wide load (kept out of toggleSidebar
-// so the store action stays a pure flag flip).
+// so the store action stays a pure flag flip). The toolbar is hidden while the
+// sidebar is open, so comment mode ends too: its toggle would be gone, and a
+// phone has no Esc to leave it.
 watch(sidebarOpen,
   (open) => {
-    if (open) comments.loadSidebar()
+    if (!open) return
+    comments.exitPickMode()
+    comments.loadSidebar()
   },
 )
 
@@ -108,8 +115,9 @@ window.addEventListener('beforeunload', onBeforeUnload)
 function handleKeydown(e: KeyboardEvent): boolean {
   if (!isAuthed.value) return false
   // The dialogs are modal: their own Esc closes them, and `c` must not start
-  // comment mode behind one.
-  if (dialogOpen.value || nameDialogOpen.value) return false
+  // comment mode behind one. Nor behind the sidebar, which hides the toolbar
+  // and with it the way out of comment mode.
+  if (dialogOpen.value || nameDialogOpen.value || sidebarOpen.value) return false
   if (e.key === 'Escape') {
     if (mode.value !== 'pick') return false
     if (pendingAnchor.value) comments.cancelCompose()
@@ -165,7 +173,8 @@ onBeforeUnmount(() => {
     <!-- Pins live in the shadow root, so the picker's #c11n-root filter
          already keeps pick-mode clicks and pin clicks from fighting. -->
     <PinLayer />
-    <Toolbar />
+    <!-- The toolbar and the sidebar are never on screen together. -->
+    <Toolbar v-if="!sidebarOpen" />
     <Sidebar v-if="sidebarOpen" />
     <Composer v-if="pendingAnchor" />
     <!-- Keyed so switching threads remounts (fresh replies load + position). -->

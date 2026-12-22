@@ -24,7 +24,7 @@ const session = useSessionStore();
 const { me } = storeToRefs(session);
 
 const comments = useCommentsStore();
-const { mode, sidebarOpen, unresolvedCount } = storeToRefs(comments);
+const { mode, unresolvedCount, unresolvedTotal } = storeToRefs(comments);
 
 const people = usePeopleStore();
 const { others, overflow, stack } = storeToRefs(people);
@@ -49,6 +49,11 @@ function editName() {
   comments.exitPickMode()
   session.editName()
 }
+
+const listLabel = computed(
+  () =>
+    `Show comment list (${unresolvedCount.value} unresolved on this page, ${unresolvedTotal.value} in total)`,
+)
 
 const peopleLabel = computed(() => {
   const n = others.value.length
@@ -187,7 +192,7 @@ const barStyle = computed(() => {
       'c11n-toolbar',
       'c11n-docked',
       `c11n-dock-${effectiveDock}`,
-      { 'c11n-dragging': dragPosition, 'c11n-beside-sidebar': sidebarOpen },
+      { 'c11n-dragging': dragPosition },
     ]"
     :style="barStyle"
     :data-dock="effectiveDock"
@@ -221,21 +226,28 @@ const barStyle = computed(() => {
         <!-- <TagPlus :size="16"></TagPlus> -->
         <MessageSquarePlus :size="16"></MessageSquarePlus>
     </button>
+    <!-- One pill: the list icon and the unresolved counts (0 included) are a
+         single button. The badge has two halves, this page then the whole
+         project, each red only while its own count is above zero. Opening
+         the list hides this toolbar (App.vue); the sidebar's own close button
+         brings it back. -->
     <button
-      :class="[
-        'c11n-sidebar-toggle',
-        { 'c11n-mode-on': sidebarOpen }
-      ]"
+      class="c11n-sidebar-toggle"
       type="button"
-      :title="sidebarOpen ? 'Hide comment list' : 'Show comment list'"
-      :aria-pressed="sidebarOpen"
+      :aria-label="listLabel"
+      :title="listLabel"
       @click="comments.toggleSidebar()"
     >
-      <MessagesSquare :size="16"></MessagesSquare>
+      <MessagesSquare :size="16" aria-hidden="true"></MessagesSquare>
+      <span class="c11n-badge" aria-hidden="true">
+        <span
+          :class="['c11n-badge-half', 'c11n-badge-page', { 'c11n-badge-zero': unresolvedCount === 0 }]"
+        >{{ unresolvedCount }}</span>
+        <span
+          :class="['c11n-badge-half', 'c11n-badge-total', { 'c11n-badge-zero': unresolvedTotal === 0 }]"
+        >{{ unresolvedTotal }}</span>
+      </span>
     </button>
-    <span v-if="unresolvedCount > 0" class="c11n-badge">
-      {{ unresolvedCount }}
-    </span>
 
     <button
       class="c11n-people-toggle"

@@ -61,7 +61,11 @@ export const useCommentsStore = defineStore('comments', () => {
 
     /** Sidebar visibility. UI-ish, but one flag doesn't warrant its own store. */
     const sidebarOpen = ref(false);
-    /** Project-wide comment list (every page), loaded when the sidebar opens. */
+    /**
+     * Project-wide comment list (every page): loaded at sign-in for the
+     * toolbar's total, reloaded whenever the sidebar opens, and patched by
+     * realtime in between.
+     */
     const sidebarComments = ref<CommentRec[]>([]);
     const sidebarLoading = ref(false);
     /** Realtime teardown fn; null when not subscribed (also the re-entry guard). */
@@ -85,6 +89,21 @@ export const useCommentsStore = defineStore('comments', () => {
     const forCurrentPath = unresolvedForCurrentPath;
 
     const unresolvedCount = computed(() => unresolvedForCurrentPath.value.length);
+
+    /**
+     * Unresolved comments across the project. Counted over the project list
+     * merged with this page's list by id, so it can never be lower than
+     * `unresolvedCount` (e.g. before the project list has loaded, or when its
+     * fetch failed).
+     */
+    const unresolvedTotal = computed(() => {
+        const byId = new Map<string, CommentRec>();
+        for (const c of sidebarComments.value) byId.set(c.id, c);
+        for (const c of items.value) byId.set(c.id, c);
+        let n = 0;
+        for (const c of byId.values()) if (!c.resolved) n++;
+        return n;
+    });
 
 
         /**
@@ -514,6 +533,7 @@ export const useCommentsStore = defineStore('comments', () => {
         loading, // Sidebar.vue, Composer.vue, ThreadPopover.vue
 
         unresolvedCount, // Toolbar.vue
+        unresolvedTotal, // Toolbar.vue
 
         saveComment, // Composer.vue
         error, // Composer.vue, ThreadPopover.vue

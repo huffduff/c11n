@@ -9,10 +9,11 @@
  * under a sheet that is actually at the bottom).
  *
  * The toolbar docks at the top or the bottom (lib/dock.ts); the pins reserve
- * its band on that edge only.
+ * its band on that edge only. The toolbar is hidden while the sidebar is open
+ * (App.vue), so an open sidebar reserves no toolbar band at all.
  *
- * The mobile sidebar is a bottom sheet: `left:0; right:0`, clear of the
- * toolbar when that is at the bottom. Its height is NOT a formula here: the sheet is capped
+ * The mobile sidebar is a bottom sheet: `left:0; right:0; bottom:0`. Its
+ * height is NOT a formula here: the sheet is capped
  * in CSS (`min(62dvh, …)`) but a short list makes it shorter, so the clamp
  * reserves the sheet's measured `getBoundingClientRect().height` (lib/chrome.ts
  * reads it from the shadow root). Likewise the toolbar band — 64px plus
@@ -62,11 +63,10 @@ export interface ChromeInsets {
 }
 
 /**
- * Fixed chrome a pin must stay clear of. The toolbar band is reserved on the
- * edge it is docked to. On mobile the sidebar is a bottom sheet, so its
- * reservation is at the bottom: the MEASURED sheet height, plus the toolbar
- * band when the toolbar is below the sheet. On desktop the sidebar is a
- * right-hand panel and stays `rightInset`.
+ * Fixed chrome a pin must stay clear of. With the sidebar closed, that is the
+ * toolbar band on the edge it is docked to. With it open, the toolbar is
+ * hidden and only the sidebar counts: on mobile a bottom sheet (its MEASURED
+ * height at the bottom), on desktop a right-hand panel (`rightInset`).
  */
 export function chromeInsets(input: {
   viewportWidth: number
@@ -75,19 +75,20 @@ export function chromeInsets(input: {
   toolbarEdge: DockEdge
 }): ChromeInsets {
   const mobile = isMobileLayout(input.viewportWidth)
-  const top = input.toolbarEdge === 'top'
-  if (!mobile) {
-    return {
-      rightInset: input.sidebarOpen ? SIDEBAR_WIDTH : 0,
-      bottomInset: top ? 0 : TOOLBAR_RESERVE,
-      topInset: top ? TOOLBAR_RESERVE : 0,
-    }
+  if (input.sidebarOpen) {
+    return mobile
+      ? { rightInset: 0, bottomInset: Math.max(0, input.measurement.sheetHeight), topInset: 0 }
+      : { rightInset: SIDEBAR_WIDTH, bottomInset: 0, topInset: 0 }
   }
-  const toolbar = input.measurement.toolbarOffset > 0 ? input.measurement.toolbarOffset : MOBILE_TOOLBAR_OFFSET
-  const sheet = input.sidebarOpen ? Math.max(0, input.measurement.sheetHeight) : 0
+  const top = input.toolbarEdge === 'top'
+  const toolbar = !mobile
+    ? TOOLBAR_RESERVE
+    : input.measurement.toolbarOffset > 0
+      ? input.measurement.toolbarOffset
+      : MOBILE_TOOLBAR_OFFSET
   return {
     rightInset: 0,
-    bottomInset: (top ? 0 : toolbar) + sheet,
+    bottomInset: top ? 0 : toolbar,
     topInset: top ? toolbar : 0,
   }
 }

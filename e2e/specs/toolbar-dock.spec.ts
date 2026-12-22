@@ -123,7 +123,7 @@ test.describe('desktop', () => {
 test.describe('phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
 
-  test('drags between top and bottom only, full width, and the sheet clears a top bar', async ({ page }) => {
+  test('drags between top and bottom only, full width, and the sheet replaces the bar', async ({ page }) => {
     await signedIn(page)
     expect(await dock(page)).toBe('bottom-center')
 
@@ -137,7 +137,8 @@ test.describe('phone', () => {
       expect(box.height, `${control} is a touch target`).toBeGreaterThanOrEqual(44)
     }
 
-    // The sheet now sits on the bottom edge and never overlaps the bar.
+    // The sheet sits on the bottom edge and the bar is hidden while it is
+    // open; closing the sheet brings the bar back where it was docked.
     await page.locator('.c11n-sidebar-toggle').click()
     const sheet = page.locator('.c11n-sidebar')
     await expect(sheet).toBeVisible()
@@ -147,8 +148,10 @@ test.describe('phone', () => {
         return Math.round(s.y + s.height)
       })
       .toBe(812)
-    const s = (await sheet.boundingBox())!
-    expect(s.y).toBeGreaterThan(bar.y + bar.height)
+    await expect(page.locator('.c11n-toolbar')).toHaveCount(0)
+    await page.locator('.c11n-sidebar-close').click()
+    await expect(sheet).toHaveCount(0)
+    expect(await dock(page)).toBe('top-center')
 
     await dragBarTo(page, 300, 700)
     await expect.poll(() => dock(page)).toBe('bottom-center')

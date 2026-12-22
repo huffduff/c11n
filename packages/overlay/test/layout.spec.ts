@@ -54,14 +54,25 @@ describe('small-screen layout math (6.7)', () => {
     // MUTATION GUARD: swapping this back to the desktop 320px right inset
     // (or a viewport-fraction formula) fails here.
     expect(insets.rightInset).toBe(0)
-    expect(insets.bottomInset).toBe(72 + 340)
-    expect(insets.bottomInset).toBeLessThan(72 + 0.62 * 812)
+    expect(insets.bottomInset).toBe(340)
+    expect(insets.bottomInset).toBeLessThan(0.62 * 812)
   })
 
   it('keeps the desktop right-hand sidebar reservation at 1280', () => {
     expect(
       chromeInsets({ viewportWidth: 1280, sidebarOpen: true, measurement: { sheetHeight: 0, toolbarOffset: 0 }, toolbarEdge: 'bottom' }),
-    ).toEqual({ rightInset: SIDEBAR_WIDTH, bottomInset: TOOLBAR_RESERVE, topInset: 0 })
+    ).toEqual({ rightInset: SIDEBAR_WIDTH, bottomInset: 0, topInset: 0 })
+  })
+
+  it('an open sidebar hides the toolbar, so its band is not reserved on either edge', () => {
+    for (const toolbarEdge of ['top', 'bottom'] as const) {
+      expect(
+        chromeInsets({ viewportWidth: 1280, sidebarOpen: true, measurement: { sheetHeight: 0, toolbarOffset: 0 }, toolbarEdge }),
+      ).toEqual({ rightInset: SIDEBAR_WIDTH, bottomInset: 0, topInset: 0 })
+      expect(
+        chromeInsets({ viewportWidth: 375, sidebarOpen: true, measurement: { sheetHeight: 340, toolbarOffset: 78 }, toolbarEdge }),
+      ).toEqual({ rightInset: 0, bottomInset: 340, topInset: 0 })
+    }
   })
 
   it('a top toolbar moves the band to the top; the mobile sheet then sits on the bottom edge', () => {
@@ -71,10 +82,6 @@ describe('small-screen layout math (6.7)', () => {
     expect(
       chromeInsets({ viewportWidth: 375, sidebarOpen: false, measurement: { sheetHeight: 0, toolbarOffset: 78 }, toolbarEdge: 'top' }),
     ).toEqual({ rightInset: 0, bottomInset: 0, topInset: 78 })
-    // MUTATION GUARD: the sheet must not also reserve the (top) toolbar band.
-    expect(
-      chromeInsets({ viewportWidth: 375, sidebarOpen: true, measurement: { sheetHeight: 340, toolbarOffset: 78 }, toolbarEdge: 'top' }),
-    ).toEqual({ rightInset: 0, bottomInset: 340, topInset: 78 })
   })
 
   it('measures the probe height and the rendered sheet box', () => {

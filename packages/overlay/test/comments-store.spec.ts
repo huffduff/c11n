@@ -488,6 +488,38 @@ describe('useCommentsStore', () => {
       expect(store.unresolvedForCurrentPath.map((c) => c.id)).toEqual(['here'])
       expect(store.unresolvedCount).toBe(1)
     })
+
+    it('unresolvedTotal counts unresolved across the project list and this page, once per id', async () => {
+      setBackend(makeMockBackend({ listComments: vi.fn().mockResolvedValue([rec({ id: 'here' })]) }))
+      const store = useCommentsStore()
+      await store.setPath('/pricing')
+      // Before the project list has loaded, the total is at least this page.
+      expect(store.unresolvedTotal).toBe(1)
+
+      store.sidebarComments = [
+        rec({ id: 'here' }), // the same row as items: counted once
+        rec({ id: 'away', path: '/about' }),
+        rec({ id: 'done', path: '/about', resolved: true }),
+      ]
+      expect(store.unresolvedTotal).toBe(2)
+
+      // A realtime create on another page reaches the total live.
+      store.upsertFromRealtime(rec({ id: 'new', path: '/blog' }))
+      expect(store.unresolvedTotal).toBe(3)
+    })
+
+    it('unresolvedTotal follows resolve on this page even before the project copy changes', async () => {
+      const here = rec({ id: 'here' })
+      setBackend(makeMockBackend({ listComments: vi.fn().mockResolvedValue([here]) }))
+      const store = useCommentsStore()
+      await store.setPath('/pricing')
+      store.sidebarComments = [rec({ id: 'here' })]
+      expect(store.unresolvedTotal).toBe(1)
+
+      store.items[0].resolved = true
+      // The page copy is the fresher one for this page's rows.
+      expect(store.unresolvedTotal).toBe(0)
+    })
   })
 
   describe('realtime helpers', () => {

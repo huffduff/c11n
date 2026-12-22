@@ -99,13 +99,6 @@
   transform: translateX(-50%);
 }
 
-/* A right-docked bar steps out from under the open sidebar (320px,
-   SIDEBAR_WIDTH in lib/pins.ts), so the sidebar's close button and the bar's
-   own controls stay reachable. */
-.c11n-toolbar.c11n-beside-sidebar.c11n-dock-top-right,
-.c11n-toolbar.c11n-beside-sidebar.c11n-dock-bottom-right {
-  right: calc(16px + 320px);
-}
 
 .c11n-toolbar.c11n-dragging {
   cursor: grabbing;
@@ -633,15 +626,20 @@
   background: #4f6df5;
 }
 
-/* The sidebar toggle had no base rule: it inherited the UA button style.
-   6.7 makes both toolbar controls real buttons; desktop keeps the compact
-   round shape, the mobile query grows it to a touch target. */
+/* The comment-list toggle IS the pill: the list icon, then the two counts
+   as segments that fill the rest of its height. The button's rounded end
+   clips the last segment, so there is one outline, not a pill inside a pill.
+   Desktop keeps it 24px tall like the other controls; the mobile query grows
+   it to a touch target. */
 .c11n-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 0;
-  width: 24px;
   height: 24px;
-  padding: 0;
-  border-radius: 50%;
+  padding: 0 0 0 6px;
+  overflow: hidden;
+  border-radius: 999px;
   font: inherit;
   font-size: 16px;
   line-height: 1;
@@ -654,19 +652,35 @@
   background: rgba(255, 255, 255, 0.28);
 }
 
-.c11n-sidebar-toggle.c11n-mode-on {
-  background: #4f6df5;
-}
-
+/* Segments: this page, then the whole project, full height and square-edged.
+   The 1px gap shows the button's own background as the divider. */
 .c11n-badge {
-  min-width: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  text-align: center;
+  display: flex;
+  align-self: stretch;
+  gap: 1px;
   font-size: 11px;
   font-weight: 700;
-  background: #e74c3c;
+  font-variant-numeric: tabular-nums;
   color: #fff;
+}
+
+.c11n-badge-half {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 5px;
+  background: #e74c3c;
+}
+
+/* The last segment runs into the rounded end: room so the digit clears it. */
+.c11n-badge-half:last-child {
+  padding-right: 8px;
+}
+
+/* Nothing to act on in this half: the count stays, the alert colour does not. */
+.c11n-badge-half.c11n-badge-zero {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .c11n-composer {
@@ -1271,19 +1285,15 @@
   /* One source of truth for the band the toolbar + its safe-area inset
      occupy, on whichever edge it is docked to (top or bottom only on a phone:
      lib/dock.ts effectiveDock). The probe's resolved height is what
-     lib/chrome.ts measures. --c11n-bottom-chrome is what the bottom sheet
-     stays above (the band, or nothing with the toolbar on top);
-     --c11n-panel-bottom is the floating panels' offset (the band, or just
-     clear of the home indicator). */
+     lib/chrome.ts measures. --c11n-panel-bottom is the floating panels'
+     offset (the band, or just clear of the home indicator). */
   :host {
     --c11n-toolbar-offset: calc(64px + env(safe-area-inset-bottom));
-    --c11n-bottom-chrome: var(--c11n-toolbar-offset);
     --c11n-panel-bottom: var(--c11n-toolbar-offset);
   }
 
   :host([data-c11n-toolbar-edge='top']) {
     --c11n-toolbar-offset: calc(64px + env(safe-area-inset-top));
-    --c11n-bottom-chrome: 0px;
     --c11n-panel-bottom: calc(8px + env(safe-area-inset-bottom));
   }
 
@@ -1327,6 +1337,27 @@
     width: 44px;
     height: 44px;
     font-size: 20px;
+  }
+
+  /* The pill grows with its counts; 44px is the floor, not the width. */
+  .c11n-toolbar .c11n-sidebar-toggle {
+    width: auto;
+    min-width: 44px;
+    padding: 0 0 0 12px;
+    gap: 8px;
+  }
+
+  .c11n-toolbar .c11n-badge {
+    font-size: 13px;
+  }
+
+  .c11n-toolbar .c11n-badge-half {
+    min-width: 28px;
+    padding: 0 8px;
+  }
+
+  .c11n-toolbar .c11n-badge-half:last-child {
+    padding-right: 14px;
   }
 
   .c11n-toolbar .c11n-grip {
@@ -1389,13 +1420,14 @@
     border-radius: 10px 10px 0 0;
   }
 
-  /* Sidebar = bottom sheet, ending above a bottom toolbar so the toolbar's ≡
-     stays tappable while it is open. It scrolls internally. */
+  /* Sidebar = bottom sheet on the bottom edge: the toolbar is hidden while it
+     is open (App.vue), so there is no band to stay above. It scrolls
+     internally; the list pads for the home indicator. */
   .c11n-sidebar {
     top: auto;
     left: 0;
     right: 0;
-    bottom: var(--c11n-bottom-chrome);
+    bottom: 0;
     width: auto;
     /* `dvh` tracks the collapsing browser UI on a phone; `vh` is the fallback
        for engines without it. The JS side measures the rendered box (a short

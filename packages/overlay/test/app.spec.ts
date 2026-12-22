@@ -13,6 +13,7 @@ vi.mock('../src/lib/signin', () => ({
 
 import { setBackend } from '../src/lib/backend'
 import type { C11nBackend, Me } from '../src/lib/api'
+import type { CommentRec } from '../src/lib/types'
 import { PROJECT } from '../src/lib/project'
 import { useCommentsStore } from '../src/stores/comments'
 import { useSessionStore } from '../src/stores/session'
@@ -328,6 +329,86 @@ describe('App.vue comment mode integration', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
     await nextTick()
     expect(comments.mode).toBe('off')
+  })
+
+  it('the comment-list pill shows two 0 halves with no comments, and the counts are part of the button', async () => {
+    const { wrapper } = await mountAuthed()
+    const pill = wrapper.find('.c11n-sidebar-toggle')
+    const badge = pill.find('.c11n-badge')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).not.toContain('|')
+    expect(badge.find('.c11n-badge-page').text()).toBe('0')
+    expect(badge.find('.c11n-badge-total').text()).toBe('0')
+    expect(badge.find('.c11n-badge-page').classes()).toContain('c11n-badge-zero')
+    expect(badge.find('.c11n-badge-total').classes()).toContain('c11n-badge-zero')
+    expect(pill.attributes('aria-label')).toBe(
+      'Show comment list (0 unresolved on this page, 0 in total)',
+    )
+
+    // Clicking the count itself opens the list: it is inside the button.
+    await badge.trigger('click')
+    await nextTick()
+    expect(wrapper.find('.c11n-sidebar').exists()).toBe(true)
+  })
+
+  it('the pill shows this page | the project total, unresolved only, loaded at sign-in', async () => {
+    const rec = (id: string, path: string, resolved = false): CommentRec => ({
+      id, project: PROJECT, path, selector: '#x', anchorMeta: anchorMeta(),
+      body: id, author: { id: tom.id, name: tom.name, role: tom.role }, resolved, created: 'now', updated: 'now',
+    })
+    const here = [rec('a', '/'), rec('b', '/'), rec('c', '/', true)]
+    const elsewhere = [rec('d', '/about'), rec('e', '/about', true)]
+    // No path: the project-wide list (every page). A path: that page only.
+    const listComments = vi.fn((_project: string, path?: string) =>
+      Promise.resolve(path === undefined ? [...here, ...elsewhere] : here),
+    )
+    const { wrapper } = await mountAuthed({ listComments })
+
+    // The total is there before the sidebar was ever opened.
+    expect(listComments).toHaveBeenCalledWith(PROJECT)
+    await vi.waitFor(() => expect(wrapper.find('.c11n-badge-total').text()).toBe('3'))
+    expect(wrapper.find('.c11n-badge-page').text()).toBe('2')
+    expect(wrapper.find('.c11n-badge-page').classes()).not.toContain('c11n-badge-zero')
+    expect(wrapper.find('.c11n-badge-total').classes()).not.toContain('c11n-badge-zero')
+  })
+
+  it('each half is red on its own: 0 here is muted while the project total stays red', async () => {
+    const away: CommentRec = {
+      id: 'd', project: PROJECT, path: '/about', selector: '#x', anchorMeta: anchorMeta(),
+      body: 'd', author: { id: tom.id, name: tom.name, role: tom.role }, resolved: false, created: 'now', updated: 'now',
+    }
+    const listComments = vi.fn((_project: string, path?: string) =>
+      Promise.resolve(path === undefined ? [away] : []),
+    )
+    const { wrapper } = await mountAuthed({ listComments })
+    await vi.waitFor(() => expect(wrapper.find('.c11n-badge-total').text()).toBe('1'))
+    expect(wrapper.find('.c11n-badge-page').text()).toBe('0')
+    expect(wrapper.find('.c11n-badge-page').classes()).toContain('c11n-badge-zero')
+    expect(wrapper.find('.c11n-badge-total').classes()).not.toContain('c11n-badge-zero')
+  })
+
+  it('opening the sidebar hides the toolbar and ends comment mode; closing it brings the toolbar back', async () => {
+    const { wrapper } = await mountAuthed()
+    const comments = useCommentsStore()
+    await wrapper.find('.c11n-mode-toggle').trigger('click')
+    expect(comments.mode).toBe('pick')
+
+    await wrapper.find('.c11n-sidebar-toggle').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.c11n-sidebar').exists()).toBe(true)
+    expect(wrapper.find('.c11n-toolbar').exists()).toBe(false)
+    expect(comments.mode).toBe('off')
+    expect(document.querySelector('.c11n-capture-layer')).toBeNull()
+
+    // With the toolbar gone, `c` must not start a comment mode it can't exit.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(comments.mode).toBe('off')
+
+    await wrapper.find('.c11n-sidebar-close').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.c11n-sidebar').exists()).toBe(false)
+    expect(wrapper.find('.c11n-toolbar').exists()).toBe(true)
   })
 
   it('unmount tears the capture layer down', async () => {

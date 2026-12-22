@@ -20,8 +20,9 @@ import { createUser, resetData, signInAs } from '../fixtures'
  *
  * The flow is the client's: sign in, open the toolbar, enter comment mode by
  * TAP (not `c`), tap something, write, save, open the sheet, open the thread.
- * Every panel has to be fully inside the viewport, the sheet has to leave the
- * toolbar tappable, and the overlay must not create horizontal page scroll.
+ * Every panel has to be fully inside the viewport, the sheet replaces the
+ * toolbar while it is open, and the overlay must not create horizontal page
+ * scroll.
  */
 
 test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 })
@@ -149,7 +150,7 @@ test.describe('6.7 mobile overlay', () => {
     await expect(page.locator('.c11n-pin')).toHaveCount(1)
     await expectInside(page, page.locator('.c11n-pin'), 'pin')
 
-    // The sheet: full-width, above the toolbar, scrollable and closeable. The
+    // The sheet: full-width, on the bottom edge, scrollable and closeable. The
     // slide-in is a transform animation; stableBox polls until the box stops
     // moving, so no getAnimations() and no fixed sleep.
     await page.locator('.c11n-sidebar-toggle').tap()
@@ -158,14 +159,14 @@ test.describe('6.7 mobile overlay', () => {
     const sheetBox = await expectInside(page, sheet, 'sidebar sheet')
     expect(sheetBox.width, 'the sheet spans the viewport width').toBeGreaterThanOrEqual(vp.width - 16)
     expect(sheetBox.y, 'a bottom sheet, not a full-height right panel').toBeGreaterThan(vp.height * 0.25)
-    // The toolbar's own toggle stays on screen (and tappable) while the sheet
-    // is open — the sheet must not cover it.
-    const toolbarToggle = await expectInside(page, page.locator('.c11n-sidebar-toggle'), 'toolbar toggle with the sheet open')
-    expect(sheetBox.y + sheetBox.height, 'the sheet ends above the toolbar band').toBeLessThanOrEqual(
-      toolbarToggle.y + 1,
-    )
+    expect(Math.round(sheetBox.y + sheetBox.height), 'the sheet sits on the bottom edge').toBe(vp.height)
+    // The toolbar is hidden while the sheet is open; the sheet's own close
+    // button is the way back, and it is a touch target.
+    await expect(toolbar, 'no toolbar while the sheet is open').toHaveCount(0)
+    await expectTouchTarget(page.locator('.c11n-sidebar-close'), 'sheet close')
     await page.locator('.c11n-sidebar-close').tap()
     await expect(sheet).toHaveCount(0)
+    await expectInside(page, toolbar, 'toolbar after the sheet closes')
 
     // Thread popover from the pin: inside the viewport AND above the toolbar
     // band, so the toolbar stays visible and tappable while a thread is open.
